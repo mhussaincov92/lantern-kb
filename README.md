@@ -1,0 +1,122 @@
+# Lantern Knowledge Base — SQLite refactor
+
+This version keeps Lantern's existing Python-proxy endpoints while replacing
+the rebuildable `.npz` index with a durable SQLite database.
+
+## Files
+
+- `lantern_kb.py` — API server and document importer.
+- `pyproject.toml` — project dependencies for `uv`.
+- `docs/` — import folder. It is not the permanent store.
+- `lantern_knowledge.sqlite3` — permanent knowledge database, created automatically.
+
+## Install with uv
+
+Open a terminal in this folder:
+
+```powershell
+uv sync
+```
+
+This creates/uses the local `.venv` and installs the packages declared in
+`pyproject.toml`.
+
+If you do not already have uv, install it using the official Windows
+installation instructions at https://docs.astral.sh/uv/getting-started/installation/
+
+## Run
+
+```powershell
+uv run python lantern_kb.py
+```
+
+The service listens on `0.0.0.0:8080`, as the previous proxy did.
+
+Ollama must be running on `http://127.0.0.1:11434`, and the embedding model
+must be available:
+
+```powershell
+ollama pull nomic-embed-text
+```
+
+The chat model should also be installed in Ollama. The default is
+`huihui_ai/gemma-4-abliterated:E4b-qat`.
+
+## Import and search
+
+Put supported documents in `docs/`:
+
+- `.txt`, `.md`, `.log`
+- `.pdf`
+- `.docx`
+- `.csv`
+- `.json`
+
+The service imports new or changed files at startup and checks for changes
+when a chat request arrives. You can also request an import manually:
+
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:8080/reindex
+```
+
+Force a re-check of all files:
+
+```powershell
+Invoke-RestMethod -Method Post "http://127.0.0.1:8080/reindex?force=true"
+```
+
+Check the service and database:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/health
+```
+
+## Important storage behaviour
+
+- Extracted text and embeddings are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
+- After a successful import, the original file is not needed for searching.
+- Removing a file from `docs/` does **not** delete its imported knowledge.
+- Identical extracted text is stored only once, even if it is imported from
+  differently named files.
+- If a file changes, the new content is imported. The previous imported
+  content is retained in the database as an older record.
+- Back up `lantern_knowledge.sqlite3`. It is now the durable knowledge store.
+- The old `kb_index.npz` is not used or automatically deleted. Keep it until
+  you have verified the SQLite database, then remove it manually if desired.
+
+## Lantern compatibility
+
+The service retains:
+
+- `GET /v1/models`
+- `POST /v1/chat/completions`
+- `POST /reindex`
+
+The model IDs continue to use the `-kb` suffix expected by the existing proxy
+configuration. Streaming remains enabled by default, and other chat request
+options are passed through to Ollama. Image parts in multimodal messages are
+preserved; retrieval uses the text portion of the user's message.
+
+Direct Lantern-to-Ollama connections on port `11434` are unaffected.
+
+## Configuration (optional)
+
+Environment variables:
+
+- `OLLAMA_URL` (default `http://127.0.0.1:11434`)
+- `EMBED_MODEL` (default `nomic-embed-text`)
+- `DEFAULT_MODEL`
+- `LANTERN_KB_DIR` (default: directory containing this script)
+- `DOCS_DIR` (default: `<LANTERN_KB_DIR>/docs`)
+- `KB_DATABASE` (default: `<LANTERN_KB_DIR>/lantern_knowledge.sqlite3`)
+- `CHUNK_SIZE` (default `850`)
+- `CHUNK_STEP` (default `700`)
+- `AUTO_IMPORT_ON_CHAT` (default `true`)
+- `MIN_SIMILARITY_SCORE` (default `0.42`)
+- `TOP_K` (default `5`)
+
+## First-run safety
+
+Do not delete the old `.npz` index or original documents immediately.
+Run this version, import the documents, test several known questions through
+Lantern, check `/health`, and make a backup of the SQLite database first.
