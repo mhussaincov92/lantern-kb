@@ -365,6 +365,7 @@ The first implementation batch on Job 2:
 ### Job 2 items still open
 
 - Test model-list cache recovery after an outage and test the configured idle-read timeout with a controlled local HTTP server.
+- Add a focused `retrieve_async` regression test proving it uses the cancellable embedding path and preserves the existing cached retrieval result.
 - Decide whether the model-list metadata fields `cached` and `loaded` should retain their existing compatibility semantics; Android currently consumes these flags as model availability metadata.
 - Verify graceful Uvicorn shutdown while streams and embedding requests are active.
 - Measure Windows battery behaviour; no power-state root cause has been established.
