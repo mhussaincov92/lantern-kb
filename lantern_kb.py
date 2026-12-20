@@ -67,6 +67,7 @@ EMBED_COMMIT_BATCH_SIZE = max(1, int(os.getenv("EMBED_COMMIT_BATCH_SIZE", "4")))
 OLLAMA_CONNECT_TIMEOUT = max(0.1, float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "10")))
 OLLAMA_READ_TIMEOUT = max(1.0, float(os.getenv("OLLAMA_READ_TIMEOUT", "180")))
 MODEL_LIST_CACHE_TTL = max(0.0, float(os.getenv("MODEL_LIST_CACHE_TTL", "10")))
+QUERY_EMBED_TIMEOUT = max(1.0, float(os.getenv("QUERY_EMBED_TIMEOUT", "60")))
 
 SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json"
@@ -386,6 +387,56 @@ def embed_text(text: str, timeout: int | None = 120) -> np.ndarray:
                 raise
 
     raise RuntimeError(f"Embedding failed after {attempts} attempts: {last_exc}")
+
+
+async def embed_text_async(
+    text: str,
+    client: httpx.AsyncClient,
+    timeout: float = QUERY_EMBED_TIMEOUT,
+) -> np.ndarray:
+    """Generate a query embedding without occupying a worker thread."""
+    last_exc: Exception | None = None
+    attempts = max(1, EMBED_MAX_RETRIES)
+
+    for attempt in range(1, attempts + 1):
+        try:
+            response = await client.post(
+                f"{OLLAMA_URL}/api/embeddings",
+                json={"model": EMBED_MODEL, "prompt": text},
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            vector = payload.get("embedding")
+
+            if not isinstance(vector, list) or not vector:
+                raise ValueError(
+                    f"Ollama returned an invalid embedding response: {payload!r}"
+                )
+
+            result = np.asarray(vector, dtype=np.float32)
+            if result.ndim != 1 or not np.isfinite(result).all():
+                raise ValueError("Ollama returned an invalid or non-finite embedding.")
+            norm = float(np.linalg.norm(result))
+            if norm == 0.0 or not np.isfinite(norm):
+                raise ValueError("Ollama returned a zero or non-finite norm embedding.")
+            return result
+        except (httpx.RequestError, httpx.HTTPStatusError) as exc:
+            last_exc = exc
+            if attempt < attempts:
+                sleep_for = EMBED_RETRY_BACKOFF * (2 ** (attempt - 1))
+                log.warning(
+                    "Async query embedding attempt %d/%d failed (%s); retrying in %.1fs",
+                    attempt,
+                    attempts,
+                    exc,
+                    sleep_for,
+                )
+                await asyncio.sleep(sleep_for)
+            else:
+                raise
+
+    raise RuntimeError(f"Async embedding failed after {attempts} attempts: {last_exc}")
 
 
 def decode_and_normalize_blob(
@@ -1114,24 +1165,11 @@ def import_documents(force: bool = False) -> dict:
 # Retrieval (in-memory matrix scoring + SQLite text lookup for top_k only)
 # ---------------------------------------------------------------------------
 
-def retrieve(
-    query: str,
-    top_k: int = TOP_K,
-    min_score: float = MIN_SIMILARITY_SCORE,
-) -> tuple[str, int | None]:
-    """
-    Score query against one captured immutable CacheGeneration.
-    Never scans DOCS_DIR or generates document embeddings.
-    Returns (formatted_context, cache_generation_used).
-    """
-    clean_query = query.replace("/no_think", "").strip()
-    if len(clean_query) < 3:
-        return "", None
-
+def _get_retrieval_cache() -> CacheGeneration | None:
     cache_gen, _dirty, _err = get_active_cache()
     if cache_gen is None:
         log.warning("Retrieval skipped: no active cache generation loaded.")
-        return "", None
+        return None
 
     if cache_gen.embedding_model != EMBED_MODEL:
         log.warning(
@@ -1139,20 +1177,24 @@ def retrieve(
             cache_gen.embedding_model,
             EMBED_MODEL,
         )
-        return "", None
+        return None
 
+    return cache_gen
+
+
+def _search_cache(
+    clean_query: str,
+    query_vector: np.ndarray,
+    cache_gen: CacheGeneration,
+    top_k: int = TOP_K,
+    min_score: float = MIN_SIMILARITY_SCORE,
+) -> tuple[str, int | None]:
     if cache_gen.row_count == 0 or cache_gen.dimension == 0:
         log.info(
             "Knowledge cache generation=%d contains 0 searchable chunks.",
             cache_gen.generation,
         )
         return "", cache_gen.generation
-
-    try:
-        query_vector = embed_text(clean_query, timeout=60)
-    except Exception:
-        log.exception("Query embedding failed; continuing without RAG context.")
-        return "", None
 
     query_norm = float(np.linalg.norm(query_vector))
     if query_norm == 0.0 or not np.isfinite(query_norm):
@@ -1200,7 +1242,8 @@ def retrieve(
         ).fetchall()
 
     docs_by_id = {
-        int(r["id"]): (r["filename"], r["extracted_text"]) for r in doc_rows
+        int(row["id"]): (row["filename"], row["extracted_text"])
+        for row in doc_rows
     }
 
     formatted_parts = []
@@ -1227,10 +1270,71 @@ def retrieve(
             chunk_number,
         )
         formatted_parts.append(
-            f"[Source: {filename}, section {chunk_number}]\n{excerpt}"
+            f"[Source: {filename}, section {chunk_number}]\\n{excerpt}"
         )
 
-    return "\n\n---\n\n".join(formatted_parts), cache_gen.generation
+    return "\\n\\n---\\n\\n".join(formatted_parts), cache_gen.generation
+
+
+def retrieve(
+    query: str,
+    top_k: int = TOP_K,
+    min_score: float = MIN_SIMILARITY_SCORE,
+) -> tuple[str, int | None]:
+    """Synchronous retrieval retained for offline callers and legacy tests."""
+    clean_query = query.replace("/no_think", "").strip()
+    if len(clean_query) < 3:
+        return "", None
+
+    cache_gen = _get_retrieval_cache()
+    if cache_gen is None:
+        return "", None
+    if cache_gen.row_count == 0 or cache_gen.dimension == 0:
+        return "", cache_gen.generation
+
+    try:
+        query_vector = embed_text(clean_query, timeout=QUERY_EMBED_TIMEOUT)
+    except Exception:
+        log.exception("Query embedding failed; continuing without RAG context.")
+        return "", None
+
+    return _search_cache(clean_query, query_vector, cache_gen, top_k, min_score)
+
+
+async def retrieve_async(
+    query: str,
+    client: httpx.AsyncClient,
+    top_k: int = TOP_K,
+    min_score: float = MIN_SIMILARITY_SCORE,
+) -> tuple[str, int | None]:
+    """Cancellable query embedding followed by off-thread local vector search."""
+    clean_query = query.replace("/no_think", "").strip()
+    if len(clean_query) < 3:
+        return "", None
+
+    cache_gen = _get_retrieval_cache()
+    if cache_gen is None:
+        return "", None
+    if cache_gen.row_count == 0 or cache_gen.dimension == 0:
+        return "", cache_gen.generation
+
+    try:
+        query_vector = await embed_text_async(clean_query, client)
+    except asyncio.CancelledError:
+        log.info("Query embedding cancelled with downstream chat request")
+        raise
+    except Exception:
+        log.exception("Query embedding failed; continuing without RAG context.")
+        return "", None
+
+    return await asyncio.to_thread(
+        _search_cache,
+        clean_query,
+        query_vector,
+        cache_gen,
+        top_k,
+        min_score,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1485,7 +1589,8 @@ async def chat_completions(request: Request):
     )
 
     last_user_index, user_text = extract_user_text(messages)
-    context, used_generation = await asyncio.to_thread(retrieve, user_text)
+    client: httpx.AsyncClient = request.app.state.ollama_client
+    context, used_generation = await retrieve_async(user_text, client)
 
     log.info(
         "CHAT_RETRIEVAL: document_import=SKIPPED "
@@ -1529,7 +1634,6 @@ async def chat_completions(request: Request):
     payload["messages"] = outgoing_messages
     payload.setdefault("stream", True)
 
-    client: httpx.AsyncClient = request.app.state.ollama_client
     upstream_url = f"{OLLAMA_URL}/v1/chat/completions"
 
     if not payload["stream"]:
