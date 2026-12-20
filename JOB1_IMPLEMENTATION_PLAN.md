@@ -427,4 +427,5 @@ This section records the state after the original Job 1 and Job 2 work described
 - Added regression coverage for open mode, required/valid/invalid client credentials, upstream-key precedence, safe per-client forwarding, and preventing proxy-key leakage upstream.
 - Android source remains read-only. Its existing optional Bearer API-key field is compatible with manually configured proxy access; automatic discovery probes remain unauthenticated.
 - Security note: the default listener binds all interfaces, so deployments exposed beyond a trusted network should configure a proxy key and use HTTPS or a secure tunnel. Secrets remain environment-only, not JSON configuration.
-- Verification is pending the Windows CI run triggered by these commits; do not treat this milestone as complete until all jobs pass.
+- Windows CI run 50676558448 passed all 69 regression tests and the one-file PyInstaller smoke build. The packaged executable passed PDF/DOCX ingestion and SQLite restart-persistence checks; the smoke-build artifact was uploaded.
+- A follow-up static audit found that per-client credentials on a custom model-list endpoint must not share the process-wide model catalogue cache. The implementation now bypasses shared cache reads and writes for those requests, with regression tests; this follow-up change is awaiting its own Windows CI run.
