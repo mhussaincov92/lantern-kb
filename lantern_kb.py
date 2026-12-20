@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import hmac
 import html
 from html.parser import HTMLParser
 import json
@@ -241,6 +242,9 @@ MODEL_LIST_URL = _validated_http_url(
     allow_empty=True,
 )
 UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
+# Optional client-to-proxy credential. Kept separate from upstream provider auth.
+# Never place either secret in lantern_kb.json.
+PROXY_API_KEY = os.getenv("LANTERN_KB_API_KEY", "").strip()
 EMBED_MODEL = _setting(
     "upstream", "embedding_model", "EMBED_MODEL", "nomic-embed-text", str
 ).strip()
@@ -433,6 +437,60 @@ app = FastAPI(
     version="2.0.5",
     lifespan=app_lifespan,
 )
+
+
+def _bearer_token(authorization: str | None) -> str | None:
+    """Extract one well-formed HTTP Bearer token without logging its value."""
+    if not authorization:
+        return None
+    scheme, separator, token = authorization.partition(" ")
+    token = token.strip()
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not token
+        or any(character.isspace() for character in token)
+        or not token.isascii()
+    ):
+        return None
+    return token
+
+
+@app.middleware("http")
+async def require_proxy_api_key(request: Request, call_next):
+    """Protect every HTTP route when LANTERN_KB_API_KEY is configured."""
+    if PROXY_API_KEY:
+        supplied = _bearer_token(request.headers.get("authorization"))
+        if supplied is None or not hmac.compare_digest(supplied, PROXY_API_KEY):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid or missing Bearer API key."},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
+
+
+def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
+    """Choose upstream credentials without confusing proxy and provider keys.
+
+    A server-side UPSTREAM_API_KEY always wins. If proxy authentication is
+    enabled, its client token is consumed here and is never forwarded upstream.
+    Otherwise, a client Bearer token may be forwarded only to an explicitly
+    configured compatible-provider endpoint, never to default local Ollama.
+    """
+    if UPSTREAM_API_KEY:
+        return {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
+    if PROXY_API_KEY:
+        return None
+    custom_endpoint = (
+        bool(CHAT_COMPLETIONS_URL) if endpoint == "chat"
+        else bool(MODEL_LIST_URL)
+    )
+    if custom_endpoint:
+        token = _bearer_token(request.headers.get("authorization"))
+        if token:
+            return {"Authorization": f"Bearer {token}"}
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2052,10 +2110,7 @@ async def list_models(request: Request) -> dict:
                 response = await client.get(
                     model_list_url,
                     timeout=3.0,
-                    headers=(
-                        {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
-                        if UPSTREAM_API_KEY else None
-                    ),
+                    headers=_upstream_auth_headers(request, "models"),
                 )
                 response.raise_for_status()
                 payload = response.json()
@@ -2257,10 +2312,7 @@ async def chat_completions(request: Request):
             response = await client.post(
                 upstream_url,
                 json=payload,
-                headers=(
-                    {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
-                    if UPSTREAM_API_KEY else None
-                ),
+                headers=_upstream_auth_headers(request, "chat"),
             )
             response.raise_for_status()
             return JSONResponse(response.json())
@@ -2282,10 +2334,7 @@ async def chat_completions(request: Request):
             client,
             upstream_url,
             payload,
-            headers=(
-                {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
-                if UPSTREAM_API_KEY else None
-            ),
+            headers=_upstream_auth_headers(request, "chat"),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
