@@ -487,7 +487,8 @@ def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
         else bool(MODEL_LIST_URL)
     )
     if custom_endpoint:
-        token = _bearer_token(request.headers.get("authorization"))
+        incoming_headers = getattr(request, "headers", {})
+        token = _bearer_token(incoming_headers.get("authorization"))
         if token:
             return {"Authorization": f"Bearer {token}"}
     return None
