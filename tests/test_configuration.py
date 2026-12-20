@@ -11,6 +11,37 @@ import lantern_kb as kb
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_validated_http_url_accepts_http_and_https(self):
+        self.assertEqual(
+            kb._validated_http_url(" http://127.0.0.1:11434/ ", "test.url"),
+            "http://127.0.0.1:11434",
+        )
+        self.assertEqual(
+            kb._validated_http_url(
+                "https://models.example.test/v1/models", "test.url"
+            ),
+            "https://models.example.test/v1/models",
+        )
+
+    def test_optional_upstream_url_accepts_empty_value(self):
+        self.assertEqual(
+            kb._validated_http_url("  ", "test.optional_url", allow_empty=True),
+            "",
+        )
+
+    def test_invalid_upstream_urls_are_rejected(self):
+        invalid_urls = (
+            "ftp://models.example.test/v1/models",
+            "http:///missing-host",
+            "http://user:password@models.example.test/v1/models",
+            "http://models.example.test/v1/models#fragment",
+            "http://models.example.test:99999/v1/models",
+        )
+        for value in invalid_urls:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "test.url"):
+                    kb._validated_http_url(value, "test.url")
+
     def test_relative_document_path_resolves_from_application_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
