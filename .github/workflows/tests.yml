@@ -5,9 +5,16 @@ on:
     branches:
       - main
       - feature/transparent-proxy-api
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,6 +44,9 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
+    # Full packaging is reserved for main, pull requests, and deliberate manual runs.
+    # Feature-branch pushes still run the Windows regression suite above.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: windows-tests
     steps:
