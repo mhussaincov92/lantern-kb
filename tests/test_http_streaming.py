@@ -321,23 +321,20 @@ class UpstreamStreamingTests(unittest.TestCase):
 
     def test_configured_read_timeout_ends_stalled_upstream_stream(self):
         async def run():
-            disconnected = asyncio.Event()
-
             async def handle(reader, writer):
                 try:
-                    await reader.readuntil(b"\\r\\n\\r\\n")
+                    await reader.readuntil(b"\r\n\r\n")
                     writer.write(
-                        b"HTTP/1.1 200 OK\\r\\n"
-                        b"Content-Type: text/event-stream\\r\\n"
-                        b"Transfer-Encoding: chunked\\r\\n"
-                        b"Connection: close\\r\\n\\r\\n"
+                        b"HTTP/1.1 200 OK\r\n"
+                        b"Content-Type: text/event-stream\r\n"
+                        b"Transfer-Encoding: chunked\r\n"
+                        b"Connection: close\r\n\r\n"
                     )
                     await writer.drain()
                     await asyncio.sleep(0.2)
-                    writer.write(b"1\\r\\nx\\r\\n")
+                    writer.write(b"1\r\nx\r\n")
                     await writer.drain()
                 except (ConnectionError, asyncio.CancelledError):
-                    disconnected.set()
                 finally:
                     writer.close()
                     try:
@@ -360,7 +357,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                         )
                     )
                 self.assertIn("ReadTimeout", result)
-                self.assertTrue(result.endswith("data: [DONE]\\n\\n"))
+                self.assertTrue(result.endswith("data: [DONE]\n\n"))
             finally:
                 server.close()
                 await server.wait_closed()
