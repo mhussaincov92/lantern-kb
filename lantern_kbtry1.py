@@ -1,4 +1,9 @@
 """
+HISTORICAL DEVELOPMENT COPY — DO NOT USE AS THE SERVER ENTRY POINT.
+
+The maintained implementation is lantern_kb.py. This file is retained only
+for comparison and audit history; fixes must be made in lantern_kb.py.
+
 Lantern local knowledge-base service (Job 1: Validated In-Memory Cache).
 
 Lantern continues to use:
