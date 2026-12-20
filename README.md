@@ -121,7 +121,7 @@ Invoke-RestMethod http://127.0.0.1:8080/health
   and modification timestamp have not changed.
 - If a file changes, the new content is imported. The previous imported
   content is retained in the database as an older record.
-- Backing up `lantern_knowledge.sqlite3` is strongly recommended: it preserves the current index and avoids a lengthy re-embedding operation. If the original documents have also been lost, the database backup may be the only remaining copy of the imported knowledge.
+- Backing up `lantern_knowledge.sqlite3` is strongly recommended: it preserves the current index and avoids a lengthy re-embedding operation. If the original documents have also been lost, the database backup may be the only remaining copy of the imported knowledge. See [BACKUP_AND_RESTORE.md](BACKUP_AND_RESTORE.md) for a verified Windows PowerShell backup, integrity-check, and restore procedure.
 - The old `kb_index.npz` is not used or automatically deleted. Keep it until
   you have verified the SQLite database, then remove it manually if desired.
 
