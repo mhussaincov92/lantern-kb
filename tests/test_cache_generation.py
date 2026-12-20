@@ -1,6 +1,7 @@
 """Offline regression tests for the SQLite-backed cache lifecycle."""
 
 import hashlib
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -114,6 +115,46 @@ class CacheGenerationTests(unittest.TestCase):
             kb.rebuild_and_publish_cache("test-embed")
 
         self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_partial_reindex_keeps_old_cache_and_reports_degraded(self):
+        self.add_document("A passage already searchable before reindex.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        partial_result = {
+            "status": "partial",
+            "new_documents": 0,
+            "backfilled_documents": 0,
+            "backfilled_chunks": 0,
+            "duplicate_contents": 0,
+            "unchanged_sources": 0,
+            "skipped_sources": 0,
+            "failed_sources": 1,
+            "documents_in_database": 1,
+            "searchable_chunks": 1,
+            "database": str(kb.DATABASE_FILE),
+        }
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "import_documents", return_value=partial_result):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertTrue(payload["cache_dirty"])
+        self.assertFalse(payload["cache_ready"])
+        self.assertEqual(payload["cache_readiness"], "degraded")
+
+    def test_concurrent_reindex_is_rejected_without_waiting(self):
+        self.assertTrue(kb._ingest_lock.acquire(blocking=False))
+        try:
+            response = kb.reindex()
+        finally:
+            kb._ingest_lock.release()
+
+        self.assertEqual(response.status_code, 409)
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "busy")
+        self.assertIsNone(payload["cache_generation"])
 
     def test_health_reports_degraded_when_cache_is_dirty(self):
         self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
