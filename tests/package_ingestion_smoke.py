@@ -137,6 +137,9 @@ def main() -> int:
     stage.mkdir(parents=True)
     docs.mkdir(parents=True)
     data.mkdir(parents=True)
+    import shutil
+    staged_executable = stage / executable.name
+    shutil.copy2(executable, staged_executable)
 
     pdf_text = "Frozen executable PDF ingestion retained this sentence."
     docx_text = "Frozen executable DOCX ingestion retained this sentence."
@@ -219,7 +222,7 @@ def main() -> int:
             log_path = root / f"lanternkb-{launch_number}.log"
             log_handle = log_path.open("w", encoding="utf-8")
             process = subprocess.Popen(
-                [str(executable)],
+                [str(staged_executable)],
                 cwd=stage,
                 stdin=subprocess.DEVNULL,
                 stdout=log_handle,
