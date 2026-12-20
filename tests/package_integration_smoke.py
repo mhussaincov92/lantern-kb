@@ -521,14 +521,11 @@ def main() -> int:
         if not chat_client_started.wait(timeout=10):
             EmbeddingHandler.release_chat_stream.set()
             raise AssertionError("The downstream client never received the chat stream.")
-        if chat_status != 200 or         with sqlite3.connect(backup_path) as db:
-            final_integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-        if final_integrity != "ok":
-            raise AssertionError(f"SQLite backup integrity changed after chat-stream shutdown: {final_integrity}")
-        if not database_path.is_file():
-            raise AssertionError("The original SQLite database disappeared during backup recovery testing.")
-
-ors!r}"
+        if chat_status != 200 or b"stream-started" not in chat_body:
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError(
+                f"Packaged chat stream did not start successfully: "
+                f"status={chat_status}, body={bytes(chat_body)!r}, errors={chat_errors!r}"
             )
 
         stop_process(process)
@@ -552,10 +549,12 @@ ors!r}"
             )
         process = None
 
-        with sqlite3.connect(database_path) as db:
+        with sqlite3.connect(backup_path) as db:
             final_integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
         if final_integrity != "ok":
-            raise AssertionError(f"SQLite integrity changed after chat-stream shutdown: {final_integrity}")
+            raise AssertionError(f"SQLite backup integrity changed after chat-stream shutdown: {final_integrity}")
+        if not database_path.is_file():
+            raise AssertionError("The original SQLite database disappeared during backup recovery testing.")
 
         print("PASS: frozen EXE extracted and imported PDF and DOCX through /reindex")
         print("PASS: /reindex called the controlled local embedding endpoint")
