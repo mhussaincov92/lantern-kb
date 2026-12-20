@@ -175,3 +175,15 @@ These tests use temporary SQLite databases and do not touch the live `C:\\Lanter
 
 Do not delete the old `.npz` index or original documents immediately.
 Stop the proxy and make a verified SQLite backup before deploying a new version against the live database. Start the service, check `/health`, run an explicit `/reindex` if the cache reports missing chunks or dirty state, and test several known questions through Lantern. Do not delete source documents or the previous `.npz` index until the SQLite-backed retrieval has been verified.
+
+
+### Synchronous reindex I/O and shutdown
+
+Document-chunk embedding remains synchronous so explicit reindex preserves its
+incremental SQLite transaction and batch-commit behaviour. Its Ollama request
+uses a separate connect timeout and the configurable
+`DOCUMENT_EMBED_READ_TIMEOUT` (default 120 seconds). Retry backoff is
+interruptible. During application shutdown, the lifespan handler signals
+synchronous workers; they stop before starting another embedding attempt,
+chunk, or document. An already in-flight Requests call cannot be force-cancelled
+from another thread, so shutdown may wait for its bounded read timeout.

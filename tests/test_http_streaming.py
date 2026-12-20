@@ -4,7 +4,7 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
@@ -391,8 +391,46 @@ class UpstreamStreamingTests(unittest.TestCase):
                     self.assertFalse(second_client.is_closed)
                 self.assertTrue(second_client.is_closed)
                 self.assertTrue(replacement._lantern_kb_closed)
+                self.assertTrue(kb._shutdown_event.is_set())
 
         asyncio.run(run())
+
+    def test_document_embedding_uses_separate_connect_and_read_timeouts(self):
+        response = MagicMock()
+        response.json.return_value = {"embedding": [1.0, 0.0]}
+        session = MagicMock()
+        session.post.return_value = response
+        kb._shutdown_event.clear()
+        try:
+            with patch.object(kb, "get_http_session", return_value=session):
+                vector = kb.embed_text("document chunk")
+            self.assertEqual(vector.tolist(), [1.0, 0.0])
+            session.post.assert_called_once_with(
+                "http://127.0.0.1:11434/api/embeddings",
+                json={"model": kb.EMBED_MODEL, "prompt": "document chunk"},
+                timeout=(kb.OLLAMA_CONNECT_TIMEOUT, kb.DOCUMENT_EMBED_READ_TIMEOUT),
+            )
+        finally:
+            kb._shutdown_event.clear()
+
+    def test_document_embedding_stops_when_shutdown_is_signalled(self):
+        response = MagicMock()
+        response.json.return_value = {"embedding": [1.0, 0.0]}
+        session = MagicMock()
+
+        def complete_then_signal_shutdown(*args, **kwargs):
+            kb._shutdown_event.set()
+            return response
+
+        session.post.side_effect = complete_then_signal_shutdown
+        kb._shutdown_event.clear()
+        try:
+            with patch.object(kb, "get_http_session", return_value=session):
+                with self.assertRaises(kb.ServiceShuttingDown):
+                    kb.embed_text("document chunk")
+            session.post.assert_called_once()
+        finally:
+            kb._shutdown_event.clear()
 
     def test_downstream_cancellation_closes_upstream_response(self):
         async def run():
