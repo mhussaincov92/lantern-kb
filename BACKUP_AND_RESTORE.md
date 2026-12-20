@@ -25,7 +25,7 @@ are resolved from the application directory.
    No output means nothing is listening on that port. If you configured another
    port, use that port instead.
 4. Confirm the database path in `lantern_kb.json`. The examples below use
-   `C:\\LanternKB\\lantern_knowledge.sqlite3`.
+   `C:\LanternKB\lantern_knowledge.sqlite3`.
 
 ## Create a consistent backup
 
@@ -34,8 +34,8 @@ have active WAL state. Run this from the project directory where `uv` and the
 project dependencies are installed.
 
 ```powershell
-$Database = 'C:\\LanternKB\\lantern_knowledge.sqlite3'
-$BackupDirectory = 'C:\\LanternKB\\backups'
+$Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
+$BackupDirectory = 'C:\LanternKB\backups'
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Backup = Join-Path $BackupDirectory "lantern_knowledge-$Stamp.sqlite3"
 
@@ -72,8 +72,8 @@ print(f"Chunks: {chunks}")
 
 Get-Item -LiteralPath $Backup | Select-Object FullName, Length
 Get-FileHash -LiteralPath $Backup -Algorithm SHA256
-Remove-Item Env:\\LANTERN_KB_BACKUP_SOURCE
-Remove-Item Env:\\LANTERN_KB_BACKUP_DEST
+Remove-Item Env:\LANTERN_KB_BACKUP_SOURCE
+Remove-Item Env:\LANTERN_KB_BACKUP_DEST
 ```
 
 Keep the backup file and its SHA-256 result together. Store another copy on a
@@ -89,7 +89,7 @@ running.
 2. Verify the backup's SHA-256 against the value recorded when it was created:
 
    ```powershell
-   Get-FileHash -LiteralPath 'C:\\LanternKB\\backups\\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Algorithm SHA256
+   Get-FileHash -LiteralPath 'C:\LanternKB\backups\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Algorithm SHA256
    ```
 
 3. Create a separate safety backup of the current database before replacing it.
@@ -99,9 +99,9 @@ running.
    the database it replaces:
 
    ```powershell
-   $Database = 'C:\\LanternKB\\lantern_knowledge.sqlite3'
+   $Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
    $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-   $SidecarArchive = "C:\\LanternKB\\recovery-sidecars-$Stamp"
+   $SidecarArchive = "C:\LanternKB\recovery-sidecars-$Stamp"
    New-Item -ItemType Directory -Force -Path $SidecarArchive | Out-Null
 
    foreach ($Suffix in @('-wal', '-shm', '-journal')) {
@@ -115,7 +115,7 @@ running.
 5. Copy the verified backup to the configured database path:
 
    ```powershell
-   Copy-Item -LiteralPath 'C:\\LanternKB\\backups\\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Destination $Database -Force
+   Copy-Item -LiteralPath 'C:\LanternKB\backups\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Destination $Database -Force
    ```
 
 6. Run `PRAGMA integrity_check` against the restored database using the
@@ -145,5 +145,5 @@ has passed those checks.
 
 Use a separate database copy for destructive, migration, recovery, or
 write-capable acceptance tests. Do not run experimental tests against the live
-`C:\\LanternKB` database until the service is stopped and a backup has been
+`C:\LanternKB` database until the service is stopped and a backup has been
 created, integrity-checked, and hashed.
