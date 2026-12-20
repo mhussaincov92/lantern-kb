@@ -547,5 +547,65 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertFalse(generation.matrix.flags.writeable)
 
 
+    def test_restart_recovers_from_interrupted_embedding_batches(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "interrupted.txt"
+        source.write_text("0123456789abcdefghijKLMNO", encoding="utf-8")
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+        # One chunk per commit lets this test model a process interruption
+        # after durable progress but before the document is fully indexed.
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "CHUNK_SIZE", 10), patch.object(
+            kb, "CHUNK_STEP", 10
+        ), patch.object(kb, "EMBED_COMMIT_BATCH_SIZE", 1), patch.object(
+            kb, "embed_text",
+            side_effect=[vector, RuntimeError("simulated interruption"), RuntimeError("simulated interruption")],
+        ):
+            interrupted = kb.reindex()
+
+        interrupted_payload = json.loads(interrupted.body)
+        self.assertEqual(interrupted_payload["status"], "partial")
+        self.assertGreater(interrupted_payload["indexing_failures"], 0)
+        self.assertTrue(interrupted_payload["cache_dirty"])
+        with kb.database() as db:
+            persisted = db.execute(
+                "SELECT chunk_number FROM chunks WHERE embedding_model = ? "
+                "ORDER BY chunk_number",
+                ("test-embed",),
+            ).fetchall()
+        self.assertEqual([int(row["chunk_number"]) for row in persisted], [1])
+
+        # A new process has no in-memory cache generation. Startup must reject
+        # the incomplete SQLite index rather than publish a partial cache.
+        kb._cache_state = kb.CacheRuntimeState()
+        with self.assertRaisesRegex(ValueError, "stored chunk"):
+            kb.rebuild_and_publish_cache("test-embed")
+        self.assertIsNone(kb.get_active_cache()[0])
+
+        # A later reindex must reuse the committed first chunk, embed only the
+        # missing chunks, and publish a complete generation.
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "CHUNK_SIZE", 10), patch.object(
+            kb, "CHUNK_STEP", 10
+        ), patch.object(kb, "EMBED_COMMIT_BATCH_SIZE", 1), patch.object(
+            kb, "embed_text", return_value=vector
+        ) as embed:
+            repaired = kb.reindex()
+
+        repaired_payload = json.loads(repaired.body)
+        self.assertEqual(repaired_payload["indexing_failures"], 0)
+        self.assertTrue(repaired_payload["cache_published"])
+        self.assertTrue(repaired_payload["cache_ready"])
+        self.assertFalse(repaired_payload["cache_dirty"])
+        self.assertEqual(embed.call_count, 2)
+        generation = kb.get_active_cache()[0]
+        self.assertIsNotNone(generation)
+        self.assertEqual(generation.row_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
