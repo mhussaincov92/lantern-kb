@@ -70,6 +70,8 @@ class UpstreamStreamingTests(unittest.TestCase):
                 inbound = httpx.ASGITransport(app=kb.app)
                 with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("Reference excerpt [Source: notes.txt, section 2]", 4))), patch.object(
                     kb, "OLLAMA_URL", "http://ollama.test"
+                ), patch.object(
+                    kb, "CHAT_COMPLETIONS_URL", "http://compatible.test/v1/chat/completions"
                 ):
                     async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
                         response = await client.post(
@@ -96,6 +98,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                 self.assertEqual(response.text, raw.decode().replace("\r\n", "\n"))
                 sent = json.loads(transport.request.content)
                 self.assertEqual(sent["model"], "example-model")
+                self.assertEqual(str(transport.request.url), "http://compatible.test/v1/chat/completions")
                 self.assertEqual(sent["messages"][0]["role"], "system")
                 self.assertIn("Reference excerpt", sent["messages"][0]["content"])
                 self.assertEqual(sent["messages"][1]["role"], "user")
@@ -173,7 +176,40 @@ class UpstreamStreamingTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertEqual(first, second)
             self.assertEqual(first["data"][0]["id"], "qwen:test")
+            self.assertTrue(first["data"][0]["cached"])
+            self.assertTrue(first["data"][0]["loaded"])
             self.assertEqual(len(first["data"]), 1)
+
+        asyncio.run(run())
+
+    def test_model_list_supports_openai_compatible_data_array(self):
+        async def run():
+            class CompatibleTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        json={"data": [{"id": "provider-model"}, {"id": "nomic-embed-text"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=CompatibleTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(
+                    kb, "MODEL_LIST_URL", "http://compatible.test/v1/models"
+                ):
+                    result = await kb.list_models(request)
+            self.assertEqual(
+                [item["id"] for item in result["data"]],
+                ["provider-model"],
+            )
 
         asyncio.run(run())
 
