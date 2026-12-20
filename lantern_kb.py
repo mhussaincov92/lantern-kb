@@ -1545,8 +1545,7 @@ async def chat_completions(request: Request):
             raise HTTPException(status_code=502, detail=f"Chat failed: {exc}") from exc
 
     return StreamingResponse(
-        stream_ollama_chat(client, upstream_url, payload),    return StreamingResponse(
-        event_stream(),
+        stream_ollama_chat(client, upstream_url, payload),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
