@@ -1,0 +1,35 @@
+name: LanternKB tests
+
+on:
+  push:
+    branches:
+      - main
+      - feature/transparent-proxy-api
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  windows-tests:
+    name: Windows Python 3.11 tests
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run offline regression tests
+        run: uv run python -m unittest discover -s tests -v
