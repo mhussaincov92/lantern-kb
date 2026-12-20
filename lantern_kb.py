@@ -427,6 +427,22 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
             ).fetchone()
             total_rows = int(row_count_row["cnt"]) if row_count_row else 0
 
+            orphan_row = db.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM chunks AS c
+                LEFT JOIN documents AS d ON d.id = c.document_id
+                WHERE c.embedding_model = ? AND d.id IS NULL
+                """,
+                (model_name,),
+            ).fetchone()
+            orphan_count = int(orphan_row["cnt"]) if orphan_row else 0
+            if orphan_count:
+                raise ValueError(
+                    f"Found {orphan_count} orphaned chunk(s) for model={model_name}; "
+                    "refusing to publish a cache with missing source documents"
+                )
+
             # Validate document-to-chunk coverage in the same SQLite snapshot.
             # This catches interrupted imports and partially embedded documents,
             # not just the special case where the entire chunks table is empty.
