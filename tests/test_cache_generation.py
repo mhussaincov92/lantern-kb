@@ -100,6 +100,25 @@ class CacheGenerationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No valid embeddings"):
             kb.rebuild_and_publish_cache("test-embed")
 
+
+    def test_retrieval_uses_cache_without_running_ingestion(self):
+        self.add_document("The answer is stored in this local passage.", [1.0, 0.0, 0.0])
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        from unittest.mock import patch
+
+        with patch.object(
+            kb, "embed_text", return_value=np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        ), patch.object(
+            kb, "import_documents", side_effect=AssertionError("chat must not ingest")
+        ):
+            context, generation_used = kb.retrieve(
+                "where is the answer stored", top_k=1, min_score=0.1
+            )
+
+        self.assertIn("The answer is stored in this local passage.", context)
+        self.assertEqual(generation_used, generation.generation)
+
     def test_empty_database_publishes_explicit_empty_generation(self):
         generation = kb.rebuild_and_publish_cache("test-embed")
 
