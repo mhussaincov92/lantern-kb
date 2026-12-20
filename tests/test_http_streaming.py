@@ -2,6 +2,8 @@
 
 import asyncio
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 
@@ -55,6 +57,141 @@ async def _collect(generator):
 
 
 class UpstreamStreamingTests(unittest.TestCase):
+    def test_chat_route_strips_kb_suffix_and_preserves_multimodal_messages(self):
+        async def run():
+            raw = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+            stream = _BytesStream(raw)
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "retrieve", return_value=("", None)), patch.object(
+                    kb, "OLLAMA_URL", "http://ollama.test"
+                ):
+                    async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model-kb",
+                                "stream": True,
+                                "messages": [
+                                    {
+                                        "role": "user",
+                                        "content": [
+                                            {"type": "text", "text": "Describe this"},
+                                            {
+                                                "type": "image_url",
+                                                "image_url": {"url": "data:image/jpeg;base64,AAAA"},
+                                            },
+                                        ],
+                                    }
+                                ],
+                            },
+                        )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("text/event-stream", response.headers["content-type"])
+                self.assertEqual(response.text, raw.decode().replace("\r\n", "\n"))
+                sent = __import__("json").loads(transport.request.content)
+                self.assertEqual(sent["model"], "example-model")
+                self.assertEqual(sent["messages"][0]["content"][1]["type"], "image_url")
+                self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_chat_route_keeps_non_streaming_response_compatible(self):
+        async def run():
+            response_body = b'{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+            stream = _BytesStream(response_body)
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "retrieve", return_value=("", None)), patch.object(
+                    kb, "OLLAMA_URL", "http://ollama.test"
+                ):
+                    async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model-kb",
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["id"], "chatcmpl-test")
+                sent = __import__("json").loads(transport.request.content)
+                self.assertEqual(sent["model"], "example-model")
+                self.assertFalse(sent["stream"])
+                self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_model_list_is_cached_for_configured_ttl(self):
+        async def run():
+            calls = []
+
+            class ModelTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    calls.append(request.url.path)
+                    return httpx.Response(
+                        200,
+                        json={"models": [{"name": "qwen:test"}, {"name": "nomic-embed-text"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=ModelTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 10.0
+                ):
+                    first = await kb.list_models(request)
+                    second = await kb.list_models(request)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(first, second)
+            self.assertEqual(first["data"][0]["id"], "qwen:test-kb")
+            self.assertEqual(len(first["data"]), 1)
+
+        asyncio.run(run())
+
+    def test_model_list_serves_stale_cache_when_ollama_is_unavailable(self):
+        async def run():
+            calls = []
+
+            class OfflineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    calls.append(request.url.path)
+                    return httpx.Response(503, text="temporarily unavailable", request=request)
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=OfflineTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=(0.0, ("previous-model",)),
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 10.0
+                ):
+                    result = await kb.list_models(request)
+                    second = await kb.list_models(request)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(result, second)
+            self.assertEqual(result["data"][0]["id"], "previous-model-kb")
+
+        asyncio.run(run())
+
     def test_sse_blank_lines_and_done_marker_are_preserved(self):
         async def run():
             raw = (
