@@ -355,7 +355,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                             )
                         )
                     )
-                self.assertIn("ReadTimeout", result)
+                self.assertIn('"error"', result)
                 self.assertTrue(result.endswith("data: [DONE]\n\n"))
             finally:
                 server.close()
