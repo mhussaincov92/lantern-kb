@@ -187,6 +187,7 @@ class UpstreamStreamingTests(unittest.TestCase):
         async def run():
             class CompatibleTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
+                    self.request = request
                     return httpx.Response(
                         200,
                         json={"data": [{"id": "provider-model"}, {"id": "nomic-embed-text"}]},
