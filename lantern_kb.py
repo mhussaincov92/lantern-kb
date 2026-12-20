@@ -89,8 +89,6 @@ _publication_lock = threading.Lock()
 _thread_http = threading.local()
 _http_sessions_lock = threading.Lock()
 _http_sessions: set[requests.Session] = set()
-_models_cache_lock = asyncio.Lock()
-_models_cache: tuple[float, tuple[str, ...]] | None = None
 
 
 def get_http_session() -> requests.Session:
@@ -107,7 +105,6 @@ def get_http_session() -> requests.Session:
 @asynccontextmanager
 async def app_lifespan(application: FastAPI):
     """Own async upstream I/O and close all HTTP resources at shutdown."""
-    global _models_cache
     timeout = httpx.Timeout(
         connect=OLLAMA_CONNECT_TIMEOUT,
         read=OLLAMA_READ_TIMEOUT,
@@ -116,6 +113,8 @@ async def app_lifespan(application: FastAPI):
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
         application.state.ollama_client = client
+        application.state.models_cache = None
+        application.state.models_cache_lock = asyncio.Lock()
         initialise_database()
         try:
             rebuild_and_publish_cache(EMBED_MODEL)
@@ -128,7 +127,6 @@ async def app_lifespan(application: FastAPI):
         try:
             yield
         finally:
-            _models_cache = None
             with _http_sessions_lock:
                 sessions = tuple(_http_sessions)
                 _http_sessions.clear()
@@ -1357,10 +1355,9 @@ def reindex(force: bool = False):
 @app.get("/v1/models")
 async def list_models(request: Request) -> dict:
     """Return a short-lived cached model list, using stale data during outages."""
-    global _models_cache
     now = time.monotonic()
-    async with _models_cache_lock:
-        cached = _models_cache
+    async with request.app.state.models_cache_lock:
+        cached = request.app.state.models_cache
         if cached is not None and now - cached[0] < MODEL_LIST_CACHE_TTL:
             models = list(cached[1])
         else:
@@ -1376,7 +1373,7 @@ async def list_models(request: Request) -> dict:
                     and item.get("name")
                     and "embed" not in item["name"].lower()
                 ]
-                _models_cache = (time.monotonic(), tuple(models))
+                request.app.state.models_cache = (time.monotonic(), tuple(models))
             except Exception:
                 log.warning(
                     "Could not retrieve Ollama model list; using stale cache or fallback models.",
@@ -1385,10 +1382,10 @@ async def list_models(request: Request) -> dict:
                 if cached is not None and cached[1]:
                     # Back off failed discovery attempts for one cache TTL;
                     # keep serving the last known list without hammering Ollama.
-                    _models_cache = (time.monotonic(), cached[1])
+                    request.app.state.models_cache = (time.monotonic(), cached[1])
                     models = list(cached[1])
                 else:
-                    _models_cache = (time.monotonic(), tuple(FALLBACK_MODELS))
+                    request.app.state.models_cache = (time.monotonic(), tuple(FALLBACK_MODELS))
                     models = list(FALLBACK_MODELS)
 
     if not models:
