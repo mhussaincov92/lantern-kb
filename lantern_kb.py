@@ -1380,7 +1380,14 @@ async def list_models(request: Request) -> dict:
                     "Could not retrieve Ollama model list; using stale cache or fallback models.",
                     exc_info=True,
                 )
-                models = list(cached[1]) if cached is not None and cached[1] else list(FALLBACK_MODELS)
+                if cached is not None and cached[1]:
+                    # Back off failed discovery attempts for one cache TTL;
+                    # keep serving the last known list without hammering Ollama.
+                    _models_cache = (time.monotonic(), cached[1])
+                    models = list(cached[1])
+                else:
+                    _models_cache = (time.monotonic(), tuple(FALLBACK_MODELS))
+                    models = list(FALLBACK_MODELS)
 
     if not models:
         models = list(FALLBACK_MODELS)
