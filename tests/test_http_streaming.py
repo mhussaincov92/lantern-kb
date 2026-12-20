@@ -46,6 +46,9 @@ class _SingleResponseTransport(httpx.AsyncBaseTransport):
             request=request,
         )
 
+    async def aclose(self) -> None:
+        return None
+
 
 async def _collect(generator):
     return [part async for part in generator]
