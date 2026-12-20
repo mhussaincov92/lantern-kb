@@ -1,0 +1,580 @@
+"""Regression tests for cancellable upstream HTTP streaming."""
+
+import asyncio
+import json
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+
+import lantern_kb as kb
+
+
+class _BytesStream(httpx.AsyncByteStream):
+    def __init__(self, payload: bytes):
+        self.payload = payload
+        self.closed = False
+
+    async def __aiter__(self):
+        yield self.payload
+
+    async def aclose(self):
+        self.closed = True
+
+
+class _BlockingStream(httpx.AsyncByteStream):
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    async def __aiter__(self):
+        self.started.set()
+        await asyncio.Event().wait()
+        yield b"data: never reached\n\n"
+
+    async def aclose(self):
+        self.closed.set()
+
+
+class _SingleResponseTransport(httpx.AsyncBaseTransport):
+    def __init__(self, status_code: int, stream: httpx.AsyncByteStream):
+        self.status_code = status_code
+        self.stream = stream
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.request = request
+        return httpx.Response(
+            self.status_code,
+            stream=self.stream,
+            request=request,
+        )
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def _collect(generator):
+    return [part async for part in generator]
+
+
+class UpstreamStreamingTests(unittest.TestCase):
+    def test_chat_route_preserves_standard_model_ids_and_multimodal_messages(self):
+        async def run():
+            raw = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+            stream = _BytesStream(raw)
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("Reference excerpt [Source: notes.txt, section 2]", 4))), patch.object(
+                    kb, "OLLAMA_URL", "http://ollama.test"
+                ), patch.object(
+                    kb, "CHAT_COMPLETIONS_URL", "http://compatible.test/v1/chat/completions"
+                ), patch.object(kb, "UPSTREAM_API_KEY", "test-token"):
+                    async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model",
+                                "stream": True,
+                                "messages": [
+                                    {
+                                        "role": "user",
+                                        "content": [
+                                            {"type": "text", "text": "Describe this"},
+                                            {
+                                                "type": "image_url",
+                                                "image_url": {"url": "data:image/jpeg;base64,AAAA"},
+                                            },
+                                        ],
+                                    }
+                                ],
+                            },
+                        )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("text/event-stream", response.headers["content-type"])
+                self.assertEqual(response.text, raw.decode().replace("\r\n", "\n"))
+                sent = json.loads(transport.request.content)
+                self.assertEqual(sent["model"], "example-model")
+                self.assertEqual(str(transport.request.url), "http://compatible.test/v1/chat/completions")
+                self.assertEqual(transport.request.headers["authorization"], "Bearer test-token")
+                self.assertEqual(sent["messages"][0]["role"], "system")
+                self.assertIn("Reference excerpt", sent["messages"][0]["content"])
+                self.assertEqual(sent["messages"][1]["role"], "user")
+                self.assertEqual(
+                    sent["messages"][1]["content"],
+                    [
+                        {"type": "text", "text": "Describe this"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/jpeg;base64,AAAA"},
+                        },
+                    ],
+                )
+                self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_chat_route_keeps_non_streaming_response_compatible(self):
+        async def run():
+            response_body = b'{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+            stream = _BytesStream(response_body)
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("", None))), patch.object(
+                    kb, "OLLAMA_URL", "http://ollama.test"
+                ):
+                    async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model-kb",
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["id"], "chatcmpl-test")
+                sent = json.loads(transport.request.content)
+                self.assertEqual(sent["model"], "example-model")
+                self.assertFalse(sent["stream"])
+                self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_model_list_is_cached_for_configured_ttl(self):
+        async def run():
+            calls = []
+
+            class ModelTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    calls.append(request.url.path)
+                    return httpx.Response(
+                        200,
+                        json={"models": [{"name": "qwen:test"}, {"name": "nomic-embed-text"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=ModelTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 10.0
+                ):
+                    first = await kb.list_models(request)
+                    second = await kb.list_models(request)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(first, second)
+            self.assertEqual(first["data"][0]["id"], "qwen:test")
+            self.assertTrue(first["data"][0]["cached"])
+            self.assertTrue(first["data"][0]["loaded"])
+            self.assertEqual(len(first["data"]), 1)
+
+        asyncio.run(run())
+
+    def test_model_list_supports_openai_compatible_data_array(self):
+        async def run():
+            class CompatibleTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    self.request = request
+                    return httpx.Response(
+                        200,
+                        json={"data": [{"id": "provider-model"}, {"id": "nomic-embed-text"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=CompatibleTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(
+                    kb, "MODEL_LIST_URL", "http://compatible.test/v1/models"
+                ), patch.object(kb, "UPSTREAM_API_KEY", "model-token"):
+                    result = await kb.list_models(request)
+            self.assertEqual(
+                [item["id"] for item in result["data"]],
+                ["provider-model"],
+            )
+            self.assertEqual(
+                upstream._transport.request.headers["authorization"],
+                "Bearer model-token",
+            )
+
+        asyncio.run(run())
+
+    def test_model_list_serves_stale_cache_when_ollama_is_unavailable(self):
+        async def run():
+            calls = []
+
+            class OfflineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    calls.append(request.url.path)
+                    return httpx.Response(503, text="temporarily unavailable", request=request)
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=OfflineTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=(0.0, ("previous-model",)),
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 10.0
+                ):
+                    result = await kb.list_models(request)
+                    second = await kb.list_models(request)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(result, second)
+            self.assertEqual(result["data"][0]["id"], "previous-model")
+
+        asyncio.run(run())
+
+    def test_model_list_recovers_after_ollama_returns(self):
+        async def run():
+            class OfflineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(503, text="offline", request=request)
+
+                async def aclose(self):
+                    return None
+
+            class OnlineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        json={"models": [{"name": "recovered-model"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            state = SimpleNamespace(
+                ollama_client=None,
+                models_cache=(0.0, ("previous-model",)),
+                models_cache_lock=asyncio.Lock(),
+            )
+            request = SimpleNamespace(app=SimpleNamespace(state=state))
+            with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                kb, "MODEL_LIST_CACHE_TTL", 10.0
+            ):
+                async with httpx.AsyncClient(transport=OfflineTransport()) as offline:
+                    state.ollama_client = offline
+                    stale = await kb.list_models(request)
+                self.assertEqual(stale["data"][0]["id"], "previous-model")
+                state.models_cache = (0.0, state.models_cache[1])
+                async with httpx.AsyncClient(transport=OnlineTransport()) as online:
+                    state.ollama_client = online
+                    recovered = await kb.list_models(request)
+            self.assertEqual(recovered["data"][0]["id"], "recovered-model")
+
+        asyncio.run(run())
+
+    def test_sse_blank_lines_and_done_marker_are_preserved(self):
+        async def run():
+            raw = (
+                b'data: {"choices":[{"delta":{"content":"hello"}}]}\r\n'
+                b"\r\n"
+                b"data: [DONE]\r\n\r\n"
+            )
+            stream = _BytesStream(raw)
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as client:
+                result = "".join(
+                    await _collect(
+                        kb.stream_ollama_chat(
+                            client,
+                            "http://ollama.test/v1/chat/completions",
+                            {"stream": True},
+                        )
+                    )
+                )
+            self.assertEqual(
+                result,
+                'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+                "data: [DONE]\n\n",
+            )
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_upstream_http_error_becomes_openai_sse_error_and_done(self):
+        async def run():
+            stream = _BytesStream(b'{"error":"model unavailable"}')
+            transport = _SingleResponseTransport(503, stream)
+            async with httpx.AsyncClient(transport=transport) as client:
+                result = "".join(
+                    await _collect(
+                        kb.stream_ollama_chat(
+                            client,
+                            "http://ollama.test/v1/chat/completions",
+                            {"stream": True},
+                        )
+                    )
+                )
+            self.assertIn('"status": 503', result)
+            self.assertIn("model unavailable", result)
+            self.assertTrue(result.endswith("data: [DONE]\n\n"))
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_async_query_embedding_returns_valid_vector(self):
+        async def run():
+            class EmbeddingTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        json={"embedding": [3.0, 4.0, 0.0]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=EmbeddingTransport()) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    vector = await kb.embed_text_async("test query", client)
+            self.assertEqual(vector.tolist(), [3.0, 4.0, 0.0])
+
+        asyncio.run(run())
+
+    def test_async_query_embedding_cancels_and_closes_upstream(self):
+        async def run():
+            stream = _BlockingStream()
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    task = asyncio.create_task(kb.embed_text_async("test query", client))
+                    await asyncio.wait_for(stream.started.wait(), timeout=1.0)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    await asyncio.wait_for(stream.closed.wait(), timeout=1.0)
+
+        asyncio.run(run())
+
+    def test_configured_read_timeout_ends_stalled_upstream_stream(self):
+        async def run():
+            async def handle(reader, writer):
+                try:
+                    await reader.readuntil(b"\r\n\r\n")
+                    writer.write(
+                        b"HTTP/1.1 200 OK\r\n"
+                        b"Content-Type: text/event-stream\r\n"
+                        b"Transfer-Encoding: chunked\r\n"
+                        b"Connection: close\r\n\r\n"
+                    )
+                    await writer.drain()
+                    await asyncio.sleep(0.2)
+                    writer.write(b"1\r\nx\r\n")
+                    await writer.drain()
+                except ConnectionError:
+                    pass
+                finally:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except ConnectionError:
+                        pass
+
+            server = await asyncio.start_server(handle, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                timeout = httpx.Timeout(connect=1.0, read=0.05, write=1.0, pool=1.0)
+                async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                    result = "".join(
+                        await _collect(
+                            kb.stream_ollama_chat(
+                                client,
+                                f"http://127.0.0.1:{port}/v1/chat/completions",
+                                {"stream": True},
+                            )
+                        )
+                    )
+                self.assertIn('"error"', result)
+                self.assertTrue(result.endswith("data: [DONE]\n\n"))
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        asyncio.run(run())
+
+    def test_lifespan_closes_async_client_and_recreates_sync_sessions(self):
+        async def run():
+            application = SimpleNamespace(state=SimpleNamespace())
+            with patch.object(kb, "initialise_database"), patch.object(
+                kb, "rebuild_and_publish_cache"
+            ), patch.object(kb, "OLLAMA_READ_TIMEOUT", 0.125):
+                async with kb.app_lifespan(application):
+                    client = application.state.ollama_client
+                    self.assertFalse(client.is_closed)
+                    self.assertEqual(client.timeout.read, 0.125)
+                    old_session = kb.get_http_session()
+                    self.assertFalse(old_session._lantern_kb_closed)
+
+                self.assertTrue(client.is_closed)
+                self.assertTrue(old_session._lantern_kb_closed)
+
+                replacement = kb.get_http_session()
+                self.assertIsNot(replacement, old_session)
+                self.assertFalse(replacement._lantern_kb_closed)
+
+                # A second lifespan owns and closes the replacement session.
+                async with kb.app_lifespan(application):
+                    second_client = application.state.ollama_client
+                    self.assertFalse(second_client.is_closed)
+                self.assertTrue(second_client.is_closed)
+                self.assertTrue(replacement._lantern_kb_closed)
+                self.assertTrue(kb._shutdown_event.is_set())
+
+        asyncio.run(run())
+
+    def test_reindex_does_not_build_cache_after_shutdown_starts(self):
+        kb._shutdown_event.clear()
+        self.assertFalse(kb._ingest_lock.locked())
+
+        def import_then_signal_shutdown(force=False):
+            kb._shutdown_event.set()
+            return {"status": "imported"}
+
+        try:
+            with patch.object(kb, "import_documents", side_effect=import_then_signal_shutdown), patch.object(
+                kb, "rebuild_and_publish_cache"
+            ) as rebuild:
+                with self.assertRaises(kb.ServiceShuttingDown):
+                    kb.reindex()
+                rebuild.assert_not_called()
+            self.assertFalse(kb._ingest_lock.locked())
+        finally:
+            kb._shutdown_event.clear()
+
+    def test_cache_build_refuses_to_start_during_shutdown(self):
+        kb._shutdown_event.set()
+        try:
+            with patch.object(kb, "connect_db") as connect:
+                with self.assertRaises(kb.ServiceShuttingDown):
+                    kb.rebuild_and_publish_cache()
+                connect.assert_not_called()
+        finally:
+            kb._shutdown_event.clear()
+
+    def test_document_embedding_uses_separate_connect_and_read_timeouts(self):
+        response = MagicMock()
+        response.json.return_value = {"embedding": [1.0, 0.0]}
+        session = MagicMock()
+        session.post.return_value = response
+        kb._shutdown_event.clear()
+        try:
+            with patch.object(kb, "get_http_session", return_value=session):
+                vector = kb.embed_text("document chunk")
+            self.assertEqual(vector.tolist(), [1.0, 0.0])
+            session.post.assert_called_once_with(
+                "http://127.0.0.1:11434/api/embeddings",
+                json={"model": kb.EMBED_MODEL, "prompt": "document chunk"},
+                timeout=(kb.OLLAMA_CONNECT_TIMEOUT, kb.DOCUMENT_EMBED_READ_TIMEOUT),
+            )
+        finally:
+            kb._shutdown_event.clear()
+
+    def test_document_embedding_stops_when_shutdown_is_signalled(self):
+        response = MagicMock()
+        response.json.return_value = {"embedding": [1.0, 0.0]}
+        session = MagicMock()
+
+        def complete_then_signal_shutdown(*args, **kwargs):
+            kb._shutdown_event.set()
+            return response
+
+        session.post.side_effect = complete_then_signal_shutdown
+        kb._shutdown_event.clear()
+        try:
+            with patch.object(kb, "get_http_session", return_value=session):
+                with self.assertRaises(kb.ServiceShuttingDown):
+                    kb.embed_text("document chunk")
+            session.post.assert_called_once()
+        finally:
+            kb._shutdown_event.clear()
+
+    def test_lifespan_waits_to_close_session_until_active_embedding_returns(self):
+        async def run():
+            application = SimpleNamespace(state=SimpleNamespace())
+            request_started = threading.Event()
+            release_request = threading.Event()
+            session = kb.get_http_session()
+
+            def blocking_post(*args, **kwargs):
+                request_started.set()
+                release_request.wait(timeout=3.0)
+                response = MagicMock()
+                response.json.return_value = {"embedding": [1.0, 0.0]}
+                return response
+
+            with patch.object(kb, "initialise_database"), patch.object(
+                kb, "rebuild_and_publish_cache"
+            ), patch.object(session, "post", side_effect=blocking_post), patch.object(
+                kb, "get_http_session", return_value=session
+            ):
+                async with kb.app_lifespan(application):
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(kb.embed_text, "active document chunk")
+                    )
+                    self.assertTrue(
+                        await asyncio.to_thread(request_started.wait, 1.0)
+                    )
+
+                # Shutdown has been signalled, but the in-flight session is
+                # deliberately left open until its worker has returned.
+                self.assertFalse(session._lantern_kb_closed)
+                release_request.set()
+                with self.assertRaises(kb.ServiceShuttingDown):
+                    await worker
+                self.assertTrue(session._lantern_kb_closed)
+
+        asyncio.run(run())
+
+    def test_downstream_cancellation_closes_upstream_response(self):
+        async def run():
+            stream = _BlockingStream()
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as client:
+                task = asyncio.create_task(
+                    _collect(
+                        kb.stream_ollama_chat(
+                            client,
+                            "http://ollama.test/v1/chat/completions",
+                            {"stream": True},
+                        )
+                    )
+                )
+                await asyncio.wait_for(stream.started.wait(), timeout=1.0)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                await asyncio.wait_for(stream.closed.wait(), timeout=1.0)
+
+        asyncio.run(run())
+
+
+if __name__ == "__main__":
+    unittest.main()

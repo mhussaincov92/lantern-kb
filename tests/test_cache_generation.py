@@ -1,0 +1,403 @@
+"""Offline regression tests for the SQLite-backed cache lifecycle."""
+
+import asyncio
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import numpy as np
+
+import lantern_kb as kb
+
+
+class CacheGenerationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_database_file = kb.DATABASE_FILE
+        kb.DATABASE_FILE = Path(self.temp_dir.name) / "test.sqlite3"
+        kb._cache_state = kb.CacheRuntimeState()
+        kb.initialise_database()
+
+    def tearDown(self):
+        kb.DATABASE_FILE = self.original_database_file
+        self.temp_dir.cleanup()
+
+    def add_document(self, text, vector=None):
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        with kb.database() as db:
+            cursor = db.execute(
+                "INSERT INTO documents (content_hash, filename, extracted_text) "
+                "VALUES (?, ?, ?)",
+                (digest, "test.txt", text),
+            )
+            document_id = int(cursor.lastrowid)
+            if vector is not None:
+                pieces = kb.split_into_chunks(text)
+                self.assertEqual(len(pieces), 1)
+                start, end, _piece = pieces[0]
+                db.execute(
+                    """
+                    INSERT INTO chunks
+                        (document_id, chunk_number, start_offset, end_offset,
+                         embedding, embedding_model)
+                    VALUES (?, 1, ?, ?, ?, ?)
+                    """,
+                    (
+                        document_id,
+                        start,
+                        end,
+                        np.asarray(vector, dtype="<f4").tobytes(),
+                        "test-embed",
+                    ),
+                )
+        return document_id
+
+    def test_valid_vectors_publish_read_only_aligned_generation(self):
+        self.add_document("A single searchable test passage.", [3.0, 4.0, 0.0])
+
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 1)
+        self.assertEqual(generation.dimension, 3)
+        self.assertEqual(len(generation.chunk_ids), 1)
+        self.assertEqual(len(generation.document_ids), 1)
+        self.assertFalse(generation.matrix.flags.writeable)
+        self.assertTrue(np.allclose(np.linalg.norm(generation.matrix, axis=1), 1.0))
+        self.assertIs(kb.get_active_cache()[0], generation)
+
+    def test_missing_document_chunks_fail_without_replacing_active_generation(self):
+        self.add_document("An indexed passage already in the cache.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+
+        self.add_document("A second document whose embeddings were never written.")
+
+        with self.assertRaisesRegex(ValueError, "stored chunk"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_reindex_detects_changed_content_with_same_size_and_timestamp(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "same.txt"
+        original_text = "First version of a small knowledge note."
+        changed_text = "Other version of a small knowledge note."
+        self.assertEqual(len(original_text), len(changed_text))
+        source.write_text(original_text, encoding="utf-8")
+        original_stat = source.stat()
+
+        from unittest.mock import patch
+
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector):
+            first = kb.import_documents()
+            self.assertEqual(first["new_documents"], 1)
+
+            source.write_text(changed_text, encoding="utf-8")
+            os.utime(
+                source,
+                ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+            )
+            second = kb.import_documents()
+
+        self.assertEqual(second["new_documents"], 1)
+        self.assertEqual(second["documents_in_database"], 2)
+        self.assertEqual(second["searchable_chunks"], 2)
+
+        with kb.database() as db:
+            stored_texts = {
+                row["extracted_text"]
+                for row in db.execute("SELECT extracted_text FROM documents")
+            }
+        self.assertEqual(stored_texts, {original_text, changed_text})
+
+    def test_mixed_embedding_dimensions_fail_cache_generation(self):
+        self.add_document("First passage with a three-value vector.", [1.0, 0.0, 0.0])
+        self.add_document("Second passage with a four-value vector.", [1.0, 0.0, 0.0, 0.0])
+
+        with self.assertRaisesRegex(ValueError, "Mixed embedding dimensions"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIsNone(kb.get_active_cache()[0])
+
+    def test_missing_source_file_never_deletes_imported_knowledge(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "retained.txt"
+        source.write_text("This knowledge must survive source removal.", encoding="utf-8")
+
+        from unittest.mock import patch
+
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector):
+            imported = kb.import_documents()
+            self.assertEqual(imported["new_documents"], 1)
+            source.unlink()
+            after_removal = kb.import_documents()
+
+        self.assertEqual(after_removal["documents_in_database"], 1)
+        self.assertEqual(after_removal["searchable_chunks"], 1)
+        with kb.database() as db:
+            row = db.execute(
+                "SELECT extracted_text FROM documents"
+            ).fetchone()
+        self.assertEqual(row["extracted_text"], "This knowledge must survive source removal.")
+
+    def test_orphaned_chunk_fails_cache_generation(self):
+        # sqlite3.Connection's context manager commits/rolls back but does
+        # not close the connection. Explicitly close it so Windows can remove
+        # the temporary database during tearDown.
+        db = sqlite3.connect(kb.DATABASE_FILE)
+        try:
+            db.execute(
+                """
+                INSERT INTO chunks
+                    (document_id, chunk_number, start_offset, end_offset,
+                     embedding, embedding_model)
+                VALUES (999, 1, 0, 10, ?, ?)
+                """,
+                (np.asarray([1.0, 0.0, 0.0], dtype="<f4").tobytes(), "test-embed"),
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        with self.assertRaisesRegex(ValueError, "orphaned chunk"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIsNone(kb.get_active_cache()[0])
+
+    def test_wrong_chunk_offsets_fail_without_replacing_active_generation(self):
+        document_id = self.add_document(
+            "A passage with valid embedding metadata.", [1.0, 0.0, 0.0]
+        )
+        active = kb.rebuild_and_publish_cache("test-embed")
+
+        with kb.database() as db:
+            db.execute(
+                """
+                UPDATE chunks
+                SET start_offset = start_offset + 1
+                WHERE document_id = ? AND embedding_model = ?
+                """,
+                (document_id, "test-embed"),
+            )
+
+        with self.assertRaisesRegex(ValueError, "chunk metadata mismatch"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_partial_reindex_keeps_old_cache_and_reports_degraded(self):
+        self.add_document("A passage already searchable before reindex.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        partial_result = {
+            "status": "partial",
+            "new_documents": 0,
+            "backfilled_documents": 0,
+            "backfilled_chunks": 0,
+            "duplicate_contents": 0,
+            "unchanged_sources": 0,
+            "skipped_sources": 0,
+            "failed_sources": 1,
+            "documents_in_database": 1,
+            "searchable_chunks": 1,
+            "database": str(kb.DATABASE_FILE),
+        }
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "import_documents", return_value=partial_result):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertTrue(payload["cache_dirty"])
+        self.assertFalse(payload["cache_ready"])
+        self.assertEqual(payload["cache_readiness"], "degraded")
+
+    def test_concurrent_reindex_is_rejected_without_waiting(self):
+        self.assertTrue(kb._ingest_lock.acquire(blocking=False))
+        try:
+            response = kb.reindex()
+        finally:
+            kb._ingest_lock.release()
+
+        self.assertEqual(response.status_code, 409)
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "busy")
+        self.assertIsNone(payload["cache_generation"])
+
+    def test_health_reports_degraded_when_cache_is_dirty(self):
+        self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
+        kb.rebuild_and_publish_cache("test-embed")
+        kb.mark_cache_dirty("test-only stale state")
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "EMBED_MODEL", "test-embed"):
+            health = kb.health()
+
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(health["readiness"], "degraded")
+        self.assertFalse(health["cache_ready"])
+        self.assertTrue(health["cache_dirty"])
+
+    def test_corrupt_vector_fails_generation(self):
+        text = "A document with a corrupt vector."
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        with kb.database() as db:
+            cursor = db.execute(
+                "INSERT INTO documents (content_hash, filename, extracted_text) "
+                "VALUES (?, ?, ?)",
+                (digest, "corrupt.txt", text),
+            )
+            document_id = int(cursor.lastrowid)
+            start, end, _piece = kb.split_into_chunks(text)[0]
+            db.execute(
+                """
+                INSERT INTO chunks
+                    (document_id, chunk_number, start_offset, end_offset,
+                     embedding, embedding_model)
+                VALUES (?, 1, ?, ?, ?, ?)
+                """,
+                (document_id, start, end, b"bad", "test-embed"),
+            )
+
+        with self.assertRaisesRegex(ValueError, "No valid embeddings"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+
+    def test_retrieval_uses_cache_without_running_ingestion(self):
+        self.add_document("The answer is stored in this local passage.", [1.0, 0.0, 0.0])
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "EMBED_MODEL", "test-embed"), patch.object(
+            kb, "embed_text", return_value=np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        ), patch.object(
+            kb, "import_documents", side_effect=AssertionError("chat must not ingest")
+        ):
+            context, generation_used = kb.retrieve(
+                "where is the answer stored", top_k=1, min_score=0.1
+            )
+
+        self.assertIn("The answer is stored in this local passage.", context)
+        self.assertEqual(generation_used, generation.generation)
+
+    def test_async_retrieval_uses_cancellable_query_embedding(self):
+        self.add_document(
+            "The async retrieval path must return this stored answer.",
+            [1.0, 0.0, 0.0],
+        )
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        async def run():
+            with patch.object(kb, "EMBED_MODEL", "test-embed"), patch.object(
+                kb,
+                "embed_text_async",
+                new=AsyncMock(return_value=np.asarray([1.0, 0.0, 0.0], dtype=np.float32)),
+            ) as async_embed, patch.object(
+                kb,
+                "embed_text",
+                side_effect=AssertionError("async chat retrieval must not use Requests"),
+            ):
+                context, used_generation = await kb.retrieve_async(
+                    "where is the async retrieval answer", client=object()
+                )
+            async_embed.assert_awaited_once()
+            self.assertIn("The async retrieval path must return this stored answer.", context)
+            self.assertEqual(used_generation, generation.generation)
+
+        asyncio.run(run())
+
+    def test_reindex_prunes_obsolete_chunks_after_chunking_config_change(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "chunked.txt"
+        source.write_text("0123456789abcdefghijKLMNO", encoding="utf-8")
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector), patch.object(
+            kb, "CHUNK_SIZE", 10
+        ), patch.object(kb, "CHUNK_STEP", 10):
+            first = kb.import_documents()
+            self.assertEqual(first["searchable_chunks"], 3)
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector), patch.object(
+            kb, "CHUNK_SIZE", 15
+        ), patch.object(kb, "CHUNK_STEP", 15):
+            second = kb.import_documents()
+            self.assertEqual(second["searchable_chunks"], 2)
+            generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 2)
+        with kb.database() as db:
+            rows = db.execute(
+                "SELECT chunk_number FROM chunks WHERE embedding_model = ? "
+                "ORDER BY chunk_number",
+                ("test-embed",),
+            ).fetchall()
+        self.assertEqual([int(row["chunk_number"]) for row in rows], [1, 2])
+
+        with kb.database() as db:
+            document = db.execute(
+                "SELECT extracted_text FROM documents"
+            ).fetchone()
+        self.assertEqual(document["extracted_text"], "0123456789abcdefghijKLMNO")
+
+    def test_failed_rechunk_keeps_obsolete_rows_until_replacement_is_complete(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "chunked.txt"
+        source.write_text("0123456789abcdefghijKLMNO", encoding="utf-8")
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector), patch.object(
+            kb, "CHUNK_SIZE", 10
+        ), patch.object(kb, "CHUNK_STEP", 10):
+            kb.import_documents()
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "embed_text", side_effect=[RuntimeError("temporary embedding failure"), vector]
+        ), patch.object(kb, "CHUNK_SIZE", 15), patch.object(kb, "CHUNK_STEP", 15):
+            result = kb.import_documents()
+
+        self.assertGreater(result["failed_sources"], 0)
+        with kb.database() as db:
+            rows = db.execute(
+                "SELECT chunk_number FROM chunks WHERE embedding_model = ? "
+                "ORDER BY chunk_number",
+                ("test-embed",),
+            ).fetchall()
+        self.assertEqual([int(row["chunk_number"]) for row in rows], [1, 2, 3])
+
+    def test_empty_database_publishes_explicit_empty_generation(self):
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 0)
+        self.assertEqual(generation.dimension, 0)
+        self.assertEqual(generation.matrix.shape, (0, 0))
+        self.assertFalse(generation.matrix.flags.writeable)
+
+
+if __name__ == "__main__":
+    unittest.main()

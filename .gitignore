@@ -221,3 +221,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Lantern KB local data (never commit imported knowledge)
+lantern_knowledge.sqlite3
+lantern_knowledge.sqlite3-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+
+# Local document imports may contain private material
+/docs/*
+!/docs/.gitkeep
+
+# Local service logs
+*.log

@@ -1,0 +1,165 @@
+"""Tests for LanternKB's editable runtime configuration."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import lantern_kb as kb
+
+
+class RuntimeConfigurationTests(unittest.TestCase):
+    def test_relative_document_path_resolves_from_application_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"documents_directory": "My Documents"}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                result = kb._configured_path(
+                    "documents_directory", "DOCS_DIR", "docs", base
+                )
+            self.assertEqual(result, base / "My Documents")
+
+    def test_environment_document_path_overrides_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            override = base / "external-documents"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"documents_directory": "configured-documents"}},
+                clear=True,
+            ), patch.dict(os.environ, {"DOCS_DIR": str(override)}, clear=True):
+                result = kb._configured_path(
+                    "documents_directory", "DOCS_DIR", "docs", base
+                )
+            self.assertEqual(result, override)
+
+    def test_empty_document_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"documents_directory": "  "}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, "non-empty filesystem path"):
+                    kb._configured_path(
+                        "documents_directory", "DOCS_DIR", "docs", Path(temporary)
+                    )
+
+    def test_first_run_creates_default_config(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            with patch.object(kb, "CONFIG_FILE", config_path):
+                kb.ensure_config_file()
+            self.assertTrue(config_path.is_file())
+            created = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                created["paths"]["documents_directory"],
+                "docs",
+            )
+            self.assertEqual(created["server"]["port"], 8080)
+
+    def test_existing_config_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            original = '{"paths": {"documents_directory": "C:/Docs"}}'
+            config_path.write_text(original, encoding="utf-8")
+            with patch.object(kb, "CONFIG_FILE", config_path):
+                kb.ensure_config_file()
+            self.assertEqual(config_path.read_text(encoding="utf-8"), original)
+
+    def test_absolute_document_path_is_not_rebased(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            absolute = Path(temporary) / "external-documents"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"documents_directory": str(absolute)}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                result = kb._configured_path(
+                    "documents_directory", "DOCS_DIR", "docs", base
+                )
+            self.assertEqual(result, absolute)
+
+    def test_environment_variables_are_expanded_in_document_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            root = Path(temporary) / "user-documents"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"documents_directory": "$LANTERN_TEST_DOCS"}},
+                clear=True,
+            ), patch.dict(
+                os.environ, {"LANTERN_TEST_DOCS": str(root)}, clear=True
+            ):
+                result = kb._configured_path(
+                    "documents_directory", "DOCS_DIR", "docs", base
+                )
+            self.assertEqual(result, root)
+
+    def test_document_and_database_paths_are_independent(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            documents = Path(temporary) / "source-documents"
+            database = Path(temporary) / "persistent-data" / "lantern.sqlite3"
+            with patch.dict(
+                kb.CONFIG,
+                {
+                    "paths": {
+                        "documents_directory": str(documents),
+                        "database_file": str(database),
+                    }
+                },
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                documents_result = kb._configured_path(
+                    "documents_directory", "DOCS_DIR", "docs", base
+                )
+                database_result = kb._configured_path(
+                    "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", base
+                )
+            self.assertEqual(documents_result, documents)
+            self.assertEqual(database_result, database)
+            self.assertNotEqual(documents_result, database_result)
+
+
+    def test_relative_database_path_resolves_from_application_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"database_file": "persistent-data/lantern.sqlite3"}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                result = kb._configured_path(
+                    "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", base
+                )
+            self.assertEqual(
+                result, base / "persistent-data" / "lantern.sqlite3"
+            )
+
+    def test_environment_database_path_overrides_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            override = Path(temporary) / "external-data" / "knowledge.sqlite3"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"database_file": "configured.sqlite3"}},
+                clear=True,
+            ), patch.dict(
+                os.environ, {"KB_DATABASE": str(override)}, clear=True
+            ):
+                result = kb._configured_path(
+                    "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", base
+                )
+            self.assertEqual(result, override)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

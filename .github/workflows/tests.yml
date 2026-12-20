@@ -1,0 +1,146 @@
+name: LanternKB tests
+
+on:
+  push:
+    branches:
+      - main
+      - feature/transparent-proxy-api
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  windows-tests:
+    name: Windows Python 3.11 tests
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run offline regression tests
+        run: uv run python -m unittest discover -s tests -v
+
+
+  windows-package-build:
+    name: Windows PyInstaller package smoke build
+    runs-on: windows-latest
+    needs: windows-tests
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install runtime and packaging dependencies
+        run: uv sync --extra build
+
+      - name: Build one-file Windows executable
+        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB lantern_kb.py
+
+      - name: Verify executable was produced
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/LanternKB.exe")) {
+            throw "PyInstaller did not produce dist/LanternKB.exe"
+          }
+          $item = Get-Item "dist/LanternKB.exe"
+          if ($item.Length -le 0) {
+            throw "The generated executable is empty"
+          }
+          Write-Output "Verified dist/LanternKB.exe ($($item.Length) bytes)"
+
+      - name: Smoke-test executable startup and external paths
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "lanternkb-smoke"
+          $docs = Join-Path $env:RUNNER_TEMP "lanternkb-documents"
+          $data = Join-Path $env:RUNNER_TEMP "lanternkb-data"
+          New-Item -ItemType Directory -Force -Path $stage, $docs, $data | Out-Null
+          $exe = Join-Path $stage "LanternKB.exe"
+          Copy-Item "dist/LanternKB.exe" $exe
+
+          function Start-And-CheckServer([int]$Port, [string]$ExpectedDatabase) {
+            $stdout = Join-Path $stage "server-$Port.stdout.log"
+            $stderr = Join-Path $stage "server-$Port.stderr.log"
+            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            try {
+              $healthy = $false
+              for ($attempt = 0; $attempt -lt 45; $attempt++) {
+                if ($process.HasExited) {
+                  throw "LanternKB exited during startup with code $($process.ExitCode). stdout: $(Get-Content $stdout -Raw -ErrorAction SilentlyContinue) stderr: $(Get-Content $stderr -Raw -ErrorAction SilentlyContinue)"
+                }
+                try {
+                  $response = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+                  if ($response.status -eq "ok" -and $response.database -eq $ExpectedDatabase) {
+                    $healthy = $true
+                    break
+                  }
+                } catch {
+                  Start-Sleep -Seconds 1
+                }
+              }
+              if (-not $healthy) {
+                throw "LanternKB did not become healthy on port $Port. stdout: $(Get-Content $stdout -Raw -ErrorAction SilentlyContinue) stderr: $(Get-Content $stderr -Raw -ErrorAction SilentlyContinue)"
+              }
+            } finally {
+              if (-not $process.HasExited) {
+                Stop-Process -Id $process.Id -Force
+                $process.WaitForExit()
+              }
+            }
+          }
+
+          # First launch: the executable must create its default config and DB
+          # beside itself, not inside PyInstaller's temporary extraction folder.
+          Start-And-CheckServer 8080 (Join-Path $stage "lantern_knowledge.sqlite3")
+          $configPath = Join-Path $stage "lantern_kb.json"
+          $defaultDb = Join-Path $stage "lantern_knowledge.sqlite3"
+          if (-not (Test-Path $configPath)) { throw "First launch did not create lantern_kb.json beside the executable" }
+          if (-not (Test-Path $defaultDb)) { throw "First launch did not create the default SQLite database beside the executable" }
+
+          # Second launch: prove source and database locations can be configured
+          # independently and the DB can live outside the executable directory.
+          $config = Get-Content $configPath -Raw | ConvertFrom-Json
+          $customDb = Join-Path $data "custom-knowledge.sqlite3"
+          $config.paths.documents_directory = $docs
+          $config.paths.database_file = $customDb
+          $config.server.port = 18081
+          $config | ConvertTo-Json -Depth 20 | Set-Content -Path $configPath -Encoding utf8
+          Start-And-CheckServer 18081 $customDb
+          if (-not (Test-Path $customDb)) { throw "Configured SQLite database was not created at $customDb" }
+
+      - name: Test packaged PDF/DOCX ingestion and SQLite restart recovery
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "lanternkb-package-integration"
+          uv run python tests/package_integration_smoke.py --exe dist/LanternKB.exe --work-dir $work
+
+      - name: Exercise packaged PDF/DOCX ingestion and restart persistence
+        run: uv run python tests/package_ingestion_smoke.py dist/LanternKB.exe
+
+      - name: Upload Windows executable smoke-build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LanternKB-windows-smoke-build
+          path: dist/LanternKB.exe
+          if-no-files-found: error

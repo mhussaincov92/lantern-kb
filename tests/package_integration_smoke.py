@@ -1,0 +1,305 @@
+"""Exercise real document ingestion inside the frozen Windows executable.
+
+The harness supplies a tiny local Ollama-compatible embedding endpoint, so CI
+can test /reindex without downloading or running an actual language model.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from docx import Document
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+)
+
+
+PDF_TEXT = "Packaged PDF ingestion preserves this searchable sentence."
+DOCX_TEXT = "Packaged DOCX ingestion preserves this searchable sentence."
+TABLE_TEXT = "Frozen executable table content | extracted successfully"
+EMBEDDING = [1.0, 0.0, 0.0]
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def create_searchable_pdf(path: Path, text: str) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=300)
+
+    font = DictionaryObject()
+    font.update(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    fonts = DictionaryObject()
+    fonts[NameObject("/F1")] = writer._add_object(font)
+    resources = DictionaryObject()
+    resources[NameObject("/Font")] = fonts
+    page[NameObject("/Resources")] = resources
+
+    stream = DecodedStreamObject()
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream.set_data(
+        f"BT /F1 12 Tf 30 200 Td ({escaped}) Tj ET".encode("ascii")
+    )
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
+class EmbeddingHandler(BaseHTTPRequestHandler):
+    requests_seen = 0
+
+    def do_POST(self) -> None:
+        if self.path != "/api/embeddings":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        if not payload.get("prompt"):
+            self.send_error(400, "prompt is required")
+            return
+
+        type(self).requests_seen += 1
+        body = json.dumps({"embedding": EMBEDDING}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, _format: str, *_args) -> None:
+        pass
+
+
+def request_json(url: str, method: str = "GET") -> dict:
+    request = urllib.request.Request(url, method=method)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def wait_for_health(port: int, process: subprocess.Popen, log_path: Path) -> dict:
+    deadline = time.monotonic() + 60
+    last_error = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            detail = log_path.read_text(encoding="utf-8", errors="replace")
+            raise RuntimeError(
+                f"LanternKB exited with code {process.returncode}. Log:\n{detail}"
+            )
+        try:
+            payload = request_json(f"http://127.0.0.1:{port}/health")
+            if payload.get("status") == "ok":
+                return payload
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            last_error = exc
+        time.sleep(0.5)
+
+    detail = log_path.read_text(encoding="utf-8", errors="replace")
+    raise RuntimeError(
+        f"LanternKB did not become healthy: {last_error}. Log:\n{detail}"
+    )
+
+
+def stop_process(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", required=True, type=Path)
+    parser.add_argument("--work-dir", required=True, type=Path)
+    args = parser.parse_args()
+
+    exe = args.exe.resolve()
+    work_dir = args.work_dir.resolve()
+    if not exe.is_file():
+        raise FileNotFoundError(f"Packaged executable not found: {exe}")
+
+    app_dir = work_dir / "app"
+    docs_dir = work_dir / "documents"
+    data_dir = work_dir / "data"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    staged_exe = app_dir / "LanternKB.exe"
+    shutil.copy2(exe, staged_exe)
+
+    pdf_path = docs_dir / "package-reference.pdf"
+    docx_path = docs_dir / "package-reference.docx"
+    create_searchable_pdf(pdf_path, PDF_TEXT)
+    document = Document()
+    document.add_paragraph(DOCX_TEXT)
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Frozen executable table content"
+    table.cell(0, 1).text = "extracted successfully"
+    document.save(docx_path)
+
+    # Confirm the generated fixtures really contain extractable source text.
+    assert PDF_TEXT in (PdfReader(str(pdf_path)).pages[0].extract_text() or "")
+    assert DOCX_TEXT in "\n".join(
+        paragraph.text for paragraph in Document(str(docx_path)).paragraphs
+    )
+
+    mock_server = ThreadingHTTPServer(("127.0.0.1", 0), EmbeddingHandler)
+    mock_port = int(mock_server.server_address[1])
+    mock_thread = threading.Thread(target=mock_server.serve_forever, daemon=True)
+    mock_thread.start()
+
+    app_port = free_port()
+    database_path = data_dir / "packaged-knowledge.sqlite3"
+    config_path = app_dir / "lantern_kb.json"
+    config = {
+        "paths": {
+            "documents_directory": str(docs_dir),
+            "database_file": str(database_path),
+        },
+        "server": {"host": "127.0.0.1", "port": app_port},
+        "upstream": {
+            "ollama_url": f"http://127.0.0.1:{mock_port}",
+            "embedding_model": "lanternkb-package-smoke",
+            "default_model": "package-smoke-model",
+            "fallback_models": ["package-smoke-model"],
+        },
+        "retrieval": {
+            "embedding_retries": 1,
+            "retry_backoff_seconds": 0,
+            "embedding_commit_batch_size": 1,
+        },
+        "timeouts": {
+            "connect_seconds": 3,
+            "chat_read_seconds": 10,
+            "document_embedding_read_seconds": 10,
+        },
+    }
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+    log_path = work_dir / "packaged-server.log"
+    log_handle = log_path.open("w", encoding="utf-8")
+    process = None
+    try:
+        process = subprocess.Popen(
+            [str(staged_exe)],
+            cwd=str(app_dir),
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+        initial_health = wait_for_health(app_port, process, log_path)
+        if initial_health.get("documents") != 0:
+            raise AssertionError(f"Expected empty initial DB: {initial_health}")
+
+        result = request_json(
+            f"http://127.0.0.1:{app_port}/reindex", method="POST"
+        )
+        expected = {
+            "status": "imported",
+            "new_documents": 2,
+            "documents_in_database": 2,
+            "searchable_chunks": 2,
+            "cache_ready": True,
+            "cache_readiness": "ready",
+        }
+        for key, value in expected.items():
+            if result.get(key) != value:
+                raise AssertionError(
+                    f"/reindex {key}: expected {value!r}, got {result.get(key)!r}; "
+                    f"full response: {result}"
+                )
+        if EmbeddingHandler.requests_seen < 2:
+            raise AssertionError(
+                "The executable did not call the controlled embedding endpoint."
+            )
+
+        healthy = request_json(f"http://127.0.0.1:{app_port}/health")
+        if not healthy.get("cache_ready") or healthy.get("cached_rows") != 2:
+            raise AssertionError(f"Cache not ready after ingestion: {healthy}")
+
+        # Delete the originals and restart the frozen service. Startup must
+        # rebuild its cache from SQLite alone, not from the source directory.
+        pdf_path.unlink()
+        docx_path.unlink()
+        stop_process(process)
+        process = None
+
+        restarted_log = work_dir / "packaged-server-restarted.log"
+        with restarted_log.open("w", encoding="utf-8") as restarted_handle:
+            process = subprocess.Popen(
+                [str(staged_exe)],
+                cwd=str(app_dir),
+                stdout=restarted_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+            restarted_health = wait_for_health(app_port, process, restarted_log)
+
+        if (
+            restarted_health.get("documents") != 2
+            or restarted_health.get("chunks") != 2
+            or not restarted_health.get("cache_ready")
+            or restarted_health.get("cached_rows") != 2
+        ):
+            raise AssertionError(
+                f"SQLite-backed restart did not restore the cache: {restarted_health}"
+            )
+
+        with sqlite3.connect(database_path) as db:
+            stored = "\n".join(
+                row[0]
+                for row in db.execute(
+                    "SELECT extracted_text FROM documents ORDER BY filename"
+                )
+            )
+        for expected_text in (PDF_TEXT, DOCX_TEXT, TABLE_TEXT):
+            if expected_text not in stored:
+                raise AssertionError(
+                    f"SQLite did not retain {expected_text!r}. Stored text: {stored!r}"
+                )
+
+        print("PASS: frozen EXE extracted and imported PDF and DOCX through /reindex")
+        print("PASS: /reindex called the controlled local embedding endpoint")
+        print("PASS: SQLite retained extracted text after source-file deletion")
+        print("PASS: restarted frozen EXE rebuilt a ready cache from SQLite")
+        print(f"Verified database: {database_path}")
+        return 0
+    finally:
+        if process is not None:
+            stop_process(process)
+        log_handle.close()
+        mock_server.shutdown()
+        mock_server.server_close()
+        mock_thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
