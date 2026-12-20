@@ -543,6 +543,10 @@ def main() -> int:
         print(f"Verified database: {database_path}")
         return 0
     finally:
+        # Release controlled upstream handlers even when an assertion fails,
+        # so the test harness itself cannot leave non-daemon server threads.
+        EmbeddingHandler.release_request.set()
+        EmbeddingHandler.release_chat_stream.set()
         if process is not None:
             stop_process(process)
         log_handle.close()
