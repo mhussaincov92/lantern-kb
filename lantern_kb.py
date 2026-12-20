@@ -1745,6 +1745,9 @@ def import_documents(force: bool = False) -> dict:
                     failures += chunk_failures
                     indexing_failures += chunk_failures
                 if did_work:
+                    # Existing documents may gain embeddings or have obsolete
+                    # chunks pruned; either changes the indexed database view.
+                    mark_cache_dirty()
                     backfilled_docs += 1
                     backfilled_chunks += written
                     log.info(
