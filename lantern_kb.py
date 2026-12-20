@@ -375,6 +375,9 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     attempts = max(1, EMBED_MAX_RETRIES)
     session = get_http_session()
     with _http_sessions_lock:
+        # Recheck while holding the same lock used by lifespan shutdown so a
+        # worker cannot become active just after shutdown has selected sessions.
+        raise_if_shutting_down()
         _active_http_sessions.add(session)
 
     try:
