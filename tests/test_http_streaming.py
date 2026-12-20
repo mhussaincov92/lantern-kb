@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -431,6 +432,41 @@ class UpstreamStreamingTests(unittest.TestCase):
             session.post.assert_called_once()
         finally:
             kb._shutdown_event.clear()
+
+    def test_lifespan_waits_to_close_session_until_active_embedding_returns(self):
+        async def run():
+            application = SimpleNamespace(state=SimpleNamespace())
+            request_started = threading.Event()
+            release_request = threading.Event()
+            session = kb.get_http_session()
+
+            def blocking_post(*args, **kwargs):
+                request_started.set()
+                release_request.wait(timeout=3.0)
+                response = MagicMock()
+                response.json.return_value = {"embedding": [1.0, 0.0]}
+                return response
+
+            with patch.object(kb, "initialise_database"), patch.object(
+                kb, "rebuild_and_publish_cache"
+            ), patch.object(session, "post", side_effect=blocking_post):
+                async with kb.app_lifespan(application):
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(kb.embed_text, "active document chunk")
+                    )
+                    self.assertTrue(
+                        await asyncio.to_thread(request_started.wait, 1.0)
+                    )
+
+                # Shutdown has been signalled, but the in-flight session is
+                # deliberately left open until its worker has returned.
+                self.assertFalse(session._lantern_kb_closed)
+                release_request.set()
+                with self.assertRaises(kb.ServiceShuttingDown):
+                    await worker
+                self.assertTrue(session._lantern_kb_closed)
+
+        asyncio.run(run())
 
     def test_downstream_cancellation_closes_upstream_response(self):
         async def run():
