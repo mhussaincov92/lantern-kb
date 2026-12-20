@@ -136,6 +136,34 @@ def _setting(section: str, key: str, env_name: str, default, cast):
         ) from exc
 
 
+def _validated_http_url(value: str, setting_name: str, allow_empty: bool = False) -> str:
+    """Validate an explicitly configured HTTP(S) upstream URL at startup."""
+    value = value.strip()
+    if not value and allow_empty:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port  # Accessing this also validates the numeric port.
+    except ValueError as exc:
+        raise RuntimeError(f"{setting_name} must be a valid absolute HTTP(S) URL: {exc}") from exc
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or any(character.isspace() for character in parsed.netloc)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        raise RuntimeError(
+            f"{setting_name} must be an absolute HTTP(S) URL with a hostname, "
+            "no embedded credentials, and no fragment."
+        )
+    if port is not None and not 1 <= port <= 65535:
+        raise RuntimeError(f"{setting_name} contains an invalid port.")
+    return value.rstrip("/")
+
+
 def _configured_path(
     key: str, env_name: str, default: str, base_directory: Path
 ) -> Path:
@@ -190,26 +218,35 @@ DATABASE_FILE = _configured_path(
     "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", BASE_DIR
 )
 
-OLLAMA_URL = _setting(
-    "upstream", "ollama_url", "OLLAMA_URL", "http://127.0.0.1:11434", str
-).rstrip("/")
-CHAT_COMPLETIONS_URL = _setting(
-    "upstream", "chat_completions_url", "CHAT_COMPLETIONS_URL", "", str
-).rstrip("/")
-MODEL_LIST_URL = _setting(
-    "upstream", "model_list_url", "MODEL_LIST_URL", "", str
-).rstrip("/")
+OLLAMA_URL = _validated_http_url(
+    _setting("upstream", "ollama_url", "OLLAMA_URL", "http://127.0.0.1:11434", str),
+    "upstream.ollama_url",
+)
+CHAT_COMPLETIONS_URL = _validated_http_url(
+    _setting("upstream", "chat_completions_url", "CHAT_COMPLETIONS_URL", "", str),
+    "upstream.chat_completions_url",
+    allow_empty=True,
+)
+MODEL_LIST_URL = _validated_http_url(
+    _setting("upstream", "model_list_url", "MODEL_LIST_URL", "", str),
+    "upstream.model_list_url",
+    allow_empty=True,
+)
 UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
 EMBED_MODEL = _setting(
     "upstream", "embedding_model", "EMBED_MODEL", "nomic-embed-text", str
-)
+).strip()
 DEFAULT_MODEL = _setting(
     "upstream",
     "default_model",
     "DEFAULT_MODEL",
     "huihui_ai/gemma-4-abliterated:E4b-qat",
     str,
-)
+).strip()
+if not EMBED_MODEL:
+    raise RuntimeError("upstream.embedding_model must not be empty.")
+if not DEFAULT_MODEL:
+    raise RuntimeError("upstream.default_model must not be empty.")
 FALLBACK_MODELS = CONFIG.get("upstream", {}).get(
     "fallback_models",
     [
@@ -217,10 +254,13 @@ FALLBACK_MODELS = CONFIG.get("upstream", {}).get(
         "gemma4:e4b",
     ],
 )
-if not isinstance(FALLBACK_MODELS, list) or not all(
-    isinstance(model, str) and model.strip() for model in FALLBACK_MODELS
+if (
+    not isinstance(FALLBACK_MODELS, list)
+    or not FALLBACK_MODELS
+    or not all(isinstance(model, str) and model.strip() for model in FALLBACK_MODELS)
 ):
-    raise RuntimeError("upstream.fallback_models must be a list of non-empty strings.")
+    raise RuntimeError("upstream.fallback_models must be a non-empty list of non-empty strings.")
+FALLBACK_MODELS = list(dict.fromkeys(model.strip() for model in FALLBACK_MODELS))
 
 CHUNK_SIZE = _setting("retrieval", "chunk_size", "CHUNK_SIZE", 850, int)
 CHUNK_STEP = _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int)
@@ -234,6 +274,16 @@ EMBED_MAX_RETRIES = _setting(
 EMBED_RETRY_BACKOFF = _setting(
     "retrieval", "retry_backoff_seconds", "EMBED_RETRY_BACKOFF", 1.0, float
 )
+if CHUNK_SIZE < 1 or CHUNK_STEP < 1:
+    raise RuntimeError("retrieval.chunk_size and retrieval.chunk_step must be positive integers.")
+if TOP_K < 1:
+    raise RuntimeError("retrieval.top_k must be a positive integer.")
+if EMBED_MAX_RETRIES < 1:
+    raise RuntimeError("retrieval.embedding_retries must be at least 1.")
+if EMBED_RETRY_BACKOFF < 0:
+    raise RuntimeError("retrieval.retry_backoff_seconds must not be negative.")
+if not -1.0 <= MIN_SIMILARITY_SCORE <= 1.0:
+    raise RuntimeError("retrieval.minimum_similarity must be between -1.0 and 1.0.")
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
@@ -266,13 +316,15 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
         "DOCUMENT_EMBED_READ_TIMEOUT", 120, float
     ),
 )
-SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str)
+SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
 if not 1 <= SERVER_PORT <= 65535:
     raise RuntimeError("server.port must be between 1 and 65535.")
-if not SERVER_HOST.strip():
+if not SERVER_HOST:
     raise RuntimeError("server.host must not be empty.")
 LOG_LEVEL = _setting("logging", "level", "LOG_LEVEL", "INFO", str).upper()
+if not isinstance(logging.getLevelName(LOG_LEVEL), int):
+    raise RuntimeError("logging.level must be DEBUG, INFO, WARNING, ERROR, or CRITICAL.")
 
 SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm", ".epub"
