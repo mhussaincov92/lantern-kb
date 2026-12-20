@@ -5,7 +5,8 @@ the rebuildable `.npz` index with a durable SQLite database.
 
 ## Files
 
-- `lantern_kb.py` — API server and document importer.
+- `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
+- `lantern_kbtry1.py` — earlier Job 1 development copy retained for comparison; do not use it as the launch target.
 - `pyproject.toml` — project dependencies for `uv`.
 - `docs/` — import folder. It is not the permanent store.
 - `lantern_knowledge.sqlite3` — permanent knowledge database, created automatically.
@@ -52,8 +53,12 @@ Put supported documents in `docs/`:
 - `.csv`
 - `.json`
 
-The service imports new or changed files at startup and checks for changes
-when a chat request arrives. You can also request an import manually:
+The service does **not** scan or import documents at startup or during chat.
+Startup loads the active embedding model's vectors from SQLite into a validated,
+read-only in-memory cache. Ordinary chat embeds only the incoming query and
+scores it against that cache.
+
+New or changed files become searchable only after an explicit reindex:
 
 ```powershell
 Invoke-RestMethod -Method Post http://127.0.0.1:8080/reindex
@@ -99,6 +104,15 @@ preserved; retrieval uses the text portion of the user's message.
 
 Direct Lantern-to-Ollama connections on port `11434` are unaffected.
 
+## Cache and reindex behaviour
+
+- SQLite is the authoritative knowledge store; the in-memory vector cache is disposable and rebuilt from SQLite at startup.
+- `/reindex` is the only route that scans `docs/`, imports changed files, or backfills missing embeddings.
+- Concurrent `/reindex` requests are rejected with HTTP 409 rather than waiting behind another ingestion run.
+- A replacement cache is published only after ingestion completes without partial failures and the complete replacement validates. A failed rebuild leaves the previous cache generation in service and reports it as dirty.
+- `/health` reports cache readiness, generation, model, dimensions, row count, and dirty/error state in addition to the existing database counts.
+- An imported non-empty document set with no stored chunks is treated as an indexing problem, not as a healthy empty cache. Run `/reindex` to repair it.
+
 ## Configuration (optional)
 
 Environment variables:
@@ -111,12 +125,10 @@ Environment variables:
 - `KB_DATABASE` (default: `<LANTERN_KB_DIR>/lantern_knowledge.sqlite3`)
 - `CHUNK_SIZE` (default `850`)
 - `CHUNK_STEP` (default `700`)
-- `AUTO_IMPORT_ON_CHAT` (default `true`)
 - `MIN_SIMILARITY_SCORE` (default `0.42`)
 - `TOP_K` (default `5`)
 
 ## First-run safety
 
 Do not delete the old `.npz` index or original documents immediately.
-Run this version, import the documents, test several known questions through
-Lantern, check `/health`, and make a backup of the SQLite database first.
+Stop the proxy and make a verified SQLite backup before deploying a new version against the live database. Start the service, check `/health`, run an explicit `/reindex` if the cache reports missing chunks or dirty state, and test several known questions through Lantern. Do not delete source documents or the previous `.npz` index until the SQLite-backed retrieval has been verified.
