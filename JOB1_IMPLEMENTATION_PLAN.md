@@ -409,11 +409,11 @@ This section records the state after the original Job 1 and Job 2 work described
 
 ### Remaining release gates
 
-1. Continue static review of configuration paths, endpoint compatibility, model-list metadata, and packaging edge cases. The Windows CI suite currently passes 55 offline regression tests.
+1. Core configuration and upstream URL validation has received a first static-review pass: malformed HTTP(S) URLs, embedded credentials, invalid JSON types, non-finite numeric values, empty model names, and invalid retrieval settings are rejected at startup. The latest Windows CI unit-test job passed 61 offline regression tests. The packaged executable smoke test for this exact code revision is still running; its result must be checked before treating packaging as verified.
 2. The PowerShell backup/restore procedure is now documented in `BACKUP_AND_RESTORE.md`; it uses SQLite's online-backup API, integrity checks, SHA-256 verification, and safe sidecar handling.
 3. Packaged CI now validates a separate SQLite backup copy, source-file deletion, restart, cache reconstruction, and representative retrieval from the restored copy. This does not replace a controlled Acer acceptance run.
 4. Plan a controlled Acer acceptance run only after a stopped-service backup is created and verified. Capture baseline and post-change memory, startup time, retrieval correctness, and response latency. Keep the battery/power-state investigation separate until a repeatable test is available.
 5. Do not overwrite, migrate, or deploy against the live `C:\\LanternKB` database merely because CI passes.
 6. The project is licensed under MIT, matching the Android Lantern client. The root `LICENSE` file and README license declaration are now present.
-7. Resolve the existing version mismatch (`pyproject.toml` 2.0.0 versus FastAPI application version 2.0.5) only after agreeing the project's versioning policy. It remains deliberately untouched.
+7. Decide whether the distribution metadata version (`pyproject.toml` 2.0.0) should track the FastAPI application version (2.0.5). They currently differ; this has deliberately not been changed without an agreed versioning policy.
 8. Keep the repository private until the separate historical-content/privacy audit and any required GitHub history cleanup are complete.
