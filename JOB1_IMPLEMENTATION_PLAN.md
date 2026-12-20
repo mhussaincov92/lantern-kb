@@ -356,7 +356,7 @@ The first implementation batch on Job 2:
 - Uses the same managed client for non-streaming chat and model discovery.
 - Adds a 10-second per-application model-list cache, serving the last known model list or existing fallback models during Ollama outages.
 - Registers thread-local Requests sessions used by synchronous embedding operations and closes them at application shutdown. Closed sessions are recreated if a worker thread is reused after a lifespan restart.
-- Adds nine offline Job 2 tests covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, and stale-model fallback during an Ollama outage.
+- Adds ten offline Job 2 tests covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, stale-model fallback and recovery after an Ollama outage, and async retrieval through the cancellable query-embedding path.
 
 **Current verification status:** source has been committed and refetched for static review. The new Job 2 tests have not yet been executed on Windows or against a running Ollama instance. No live SQLite database has been opened or changed. No Android source was modified.
 
@@ -364,8 +364,7 @@ The first implementation batch on Job 2:
 
 ### Job 2 items still open
 
-- Test model-list cache recovery after an outage and test the configured idle-read timeout with a controlled local HTTP server.
-- Add a focused `retrieve_async` regression test proving it uses the cancellable embedding path and preserves the existing cached retrieval result.
+- Test the configured idle-read timeout with a controlled local HTTP server.
 - Decide whether the model-list metadata fields `cached` and `loaded` should retain their existing compatibility semantics; Android currently consumes these flags as model availability metadata.
 - Verify graceful Uvicorn shutdown while streams and embedding requests are active.
 - Measure Windows battery behaviour; no power-state root cause has been established.
