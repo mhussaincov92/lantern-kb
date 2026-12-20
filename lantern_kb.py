@@ -23,12 +23,13 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+import httpx
 import numpy as np
 import requests
 from docx import Document
@@ -63,6 +64,9 @@ TOP_K = int(os.getenv("TOP_K", "5"))
 EMBED_MAX_RETRIES = int(os.getenv("EMBED_MAX_RETRIES", "3"))
 EMBED_RETRY_BACKOFF = float(os.getenv("EMBED_RETRY_BACKOFF", "1.0"))
 EMBED_COMMIT_BATCH_SIZE = max(1, int(os.getenv("EMBED_COMMIT_BATCH_SIZE", "4")))
+OLLAMA_CONNECT_TIMEOUT = max(0.1, float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "10")))
+OLLAMA_READ_TIMEOUT = max(1.0, float(os.getenv("OLLAMA_READ_TIMEOUT", "180")))
+MODEL_LIST_CACHE_TTL = max(0.0, float(os.getenv("MODEL_LIST_CACHE_TTL", "10")))
 
 SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json"
@@ -74,8 +78,6 @@ logging.basicConfig(
 )
 log = logging.getLogger("lantern-kb")
 
-app = FastAPI(title="Lantern Knowledge Base", version="2.0.5")
-
 # Lock acquisition order (strictly enforced to prevent deadlocks):
 #   1. _ingest_lock      (non-blocking guard for POST /reindex)
 #   2. _cache_build_lock (serialises snapshot reads and cache construction)
@@ -85,6 +87,10 @@ _cache_build_lock = threading.Lock()
 _publication_lock = threading.Lock()
 
 _thread_http = threading.local()
+_http_sessions_lock = threading.Lock()
+_http_sessions: set[requests.Session] = set()
+_models_cache_lock = asyncio.Lock()
+_models_cache: tuple[float, tuple[str, ...]] | None = None
 
 
 def get_http_session() -> requests.Session:
@@ -92,7 +98,51 @@ def get_http_session() -> requests.Session:
     if session is None:
         session = requests.Session()
         _thread_http.session = session
+        with _http_sessions_lock:
+            _http_sessions.add(session)
     return session
+
+
+@asynccontextmanager
+async def app_lifespan(application: FastAPI):
+    """Own async upstream I/O and close all HTTP resources at shutdown."""
+    global _models_cache
+    timeout = httpx.Timeout(
+        connect=OLLAMA_CONNECT_TIMEOUT,
+        read=OLLAMA_READ_TIMEOUT,
+        write=30.0,
+        pool=10.0,
+    )
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        application.state.ollama_client = client
+        initialise_database()
+        try:
+            rebuild_and_publish_cache(EMBED_MODEL)
+        except Exception as exc:
+            err = f"Initial cache load failed: {exc}"
+            record_cache_error(err)
+            log.exception(
+                "Initial cache load failed; retrieval unavailable until valid cache is built."
+            )
+        try:
+            yield
+        finally:
+            _models_cache = None
+            with _http_sessions_lock:
+                sessions = tuple(_http_sessions)
+                _http_sessions.clear()
+            for session in sessions:
+                try:
+                    session.close()
+                except Exception:
+                    log.exception("Failed to close an Ollama HTTP session")
+
+
+app = FastAPI(
+    title="Lantern Knowledge Base",
+    version="2.0.5",
+    lifespan=app_lifespan,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1187,17 +1237,6 @@ def retrieve(
 # Lantern-compatible API
 # ---------------------------------------------------------------------------
 
-@app.on_event("startup")
-def startup() -> None:
-    initialise_database()
-    try:
-        rebuild_and_publish_cache(EMBED_MODEL)
-    except Exception as exc:
-        err = f"Initial cache load failed: {exc}"
-        record_cache_error(err)
-        log.exception("Initial cache load failed; retrieval unavailable until valid cache is built.")
-
-
 @app.get("/health")
 def health() -> dict:
     with database() as db:
@@ -1314,20 +1353,37 @@ def reindex(force: bool = False):
 
 
 @app.get("/v1/models")
-def list_models() -> dict:
-    models = []
-    try:
-        response = get_http_session().get(f"{OLLAMA_URL}/api/tags", timeout=3)
-        response.raise_for_status()
-        for model in response.json().get("models", []):
-            name = model.get("name", "")
-            if name and "embed" not in name.lower():
-                models.append(name)
-    except Exception:
-        log.warning("Could not retrieve Ollama model list; using fallback models.")
+async def list_models(request: Request) -> dict:
+    """Return a short-lived cached model list, using stale data during outages."""
+    global _models_cache
+    now = time.monotonic()
+    async with _models_cache_lock:
+        cached = _models_cache
+        if cached is not None and now - cached[0] < MODEL_LIST_CACHE_TTL:
+            models = list(cached[1])
+        else:
+            try:
+                client: httpx.AsyncClient = request.app.state.ollama_client
+                response = await client.get(f"{OLLAMA_URL}/api/tags", timeout=3.0)
+                response.raise_for_status()
+                payload = response.json()
+                models = [
+                    item.get("name", "")
+                    for item in payload.get("models", [])
+                    if isinstance(item, dict)
+                    and item.get("name")
+                    and "embed" not in item["name"].lower()
+                ]
+                _models_cache = (time.monotonic(), tuple(models))
+            except Exception:
+                log.warning(
+                    "Could not retrieve Ollama model list; using stale cache or fallback models.",
+                    exc_info=True,
+                )
+                models = list(cached[1]) if cached is not None and cached[1] else list(FALLBACK_MODELS)
 
     if not models:
-        models = FALLBACK_MODELS
+        models = list(FALLBACK_MODELS)
 
     return {
         "object": "list",
@@ -1431,40 +1487,32 @@ async def chat_completions(request: Request):
     payload["messages"] = outgoing_messages
     payload.setdefault("stream", True)
 
-    if not payload["stream"]:
-        def synchronous_chat():
-            response = get_http_session().post(
-                f"{OLLAMA_URL}/v1/chat/completions",
-                json=payload,
-                timeout=(10, None),
-            )
-            response.raise_for_status()
-            return response.json()
+    client: httpx.AsyncClient = request.app.state.ollama_client
+    upstream_url = f"{OLLAMA_URL}/v1/chat/completions"
 
+    if not payload["stream"]:
         try:
-            result = await asyncio.to_thread(synchronous_chat)
-            return JSONResponse(result)
-        except requests.RequestException as exc:
-            detail = str(exc)
-            if getattr(exc, "response", None) is not None:
-                detail = exc.response.text[:1000]
+            response = await client.post(upstream_url, json=payload)
+            response.raise_for_status()
+            return JSONResponse(response.json())
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text[:1000]
             raise HTTPException(
                 status_code=502, detail=f"Upstream Ollama error: {detail}"
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=502, detail=f"Upstream Ollama connection failed: {exc}"
             ) from exc
         except Exception as exc:
             log.exception("Non-streaming chat failed")
             raise HTTPException(status_code=502, detail=f"Chat failed: {exc}") from exc
 
-    def event_stream():
+    async def event_stream():
         try:
-            with get_http_session().post(
-                f"{OLLAMA_URL}/v1/chat/completions",
-                json=payload,
-                stream=True,
-                timeout=(10, None),
-            ) as response:
-                if not response.ok:
-                    error_text = response.text[:1000]
+            async with client.stream("POST", upstream_url, json=payload) as response:
+                if not response.is_success:
+                    error_text = (await response.aread()).decode("utf-8", errors="replace")[:1000]
                     yield (
                         "data: "
                         + json.dumps(
@@ -1480,16 +1528,15 @@ async def chat_completions(request: Request):
                     yield "data: [DONE]\n\n"
                     return
 
-                for line in response.iter_lines(decode_unicode=True):
-                    if line is None:
-                        continue
-                    # Requests may still yield bytes when the upstream response
-                    # has no declared encoding, even with decode_unicode=True.
-                    if isinstance(line, bytes):
-                        line = line.decode("utf-8", errors="replace")
+                async for line in response.aiter_lines():
+                    # Preserve SSE event boundaries: an empty upstream line
+                    # must remain an empty line in the downstream stream.
                     yield line + "\n"
-        except requests.RequestException as exc:
-            log.exception("Streaming request to Ollama failed")
+        except asyncio.CancelledError:
+            log.info("Downstream chat stream cancelled; upstream request closed")
+            raise
+        except httpx.RequestError as exc:
+            log.warning("Streaming request to Ollama failed: %s", exc)
             yield (
                 "data: "
                 + json.dumps({"error": {"message": str(exc)}})
