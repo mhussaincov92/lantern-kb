@@ -123,11 +123,13 @@ Model discovery is cached for 10 seconds by default. If Ollama becomes
 unavailable, the proxy serves the last known model list during the cache
 backoff window, or the existing fallback list when no successful list exists.
 
-The synchronous Requests sessions still used by embedding calls are registered
-and closed during application shutdown.
+Query embeddings now use the same cancellable async client. Synchronous Requests
+sessions remain for document-embedding work during explicit reindexing; those
+sessions are registered and closed during application shutdown.
 
-Job 2 regression tests cover SSE framing, upstream HTTP error conversion, and
-downstream cancellation closing the upstream response. They are offline tests;
+Job 2 regression tests cover query-embedding cancellation, SSE framing, upstream
+HTTP error conversion, model discovery caching, API compatibility, and downstream
+cancellation closing the upstream response. They are offline tests;
 they do not contact Ollama or the live knowledge database.
 
 ## Cache and reindex behaviour
@@ -156,6 +158,7 @@ Environment variables:
 - `OLLAMA_CONNECT_TIMEOUT` (default `10` seconds)
 - `OLLAMA_READ_TIMEOUT` (default `180` seconds between upstream data reads)
 - `MODEL_LIST_CACHE_TTL` (default `10` seconds)
+- `QUERY_EMBED_TIMEOUT` (default `60` seconds per attempt)
 
 ## Regression tests
 
