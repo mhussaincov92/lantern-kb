@@ -351,12 +351,12 @@ The first implementation batch on Job 2:
 - Adds HTTPX as a direct project dependency.
 - Replaces the deprecated FastAPI startup event with an application lifespan handler. Database initialisation and cache loading still occur before the application begins serving requests.
 - Creates one lifespan-owned HTTPX async client for chat and model discovery, with configurable connect and idle-read timeouts.
-- Replaces blocking Requests-based chat streaming with an async HTTPX stream. A downstream cancellation propagates through the async generator and the upstream response context manager closes the Ollama response.
+- Replaces blocking Requests-based chat streaming with an async HTTPX stream. Query embeddings also use cancellable async HTTPX requests; vector scoring and SQLite excerpt lookup remain off the event loop. A downstream cancellation propagates through the async generator and the upstream response context manager closes the Ollama response.
 - Preserves SSE line payloads and blank-line event boundaries, and preserves the upstream `[DONE]` event.
 - Uses the same managed client for non-streaming chat and model discovery.
 - Adds a 10-second per-application model-list cache, serving the last known model list or existing fallback models during Ollama outages.
 - Registers thread-local Requests sessions used by synchronous embedding operations and closes them at application shutdown. Closed sessions are recreated if a worker thread is reused after a lifespan restart.
-- Adds seven offline Job 2 tests covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, and stale-model fallback during an Ollama outage.
+- Adds nine offline Job 2 tests covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, and stale-model fallback during an Ollama outage.
 
 **Current verification status:** source has been committed and refetched for static review. The new Job 2 tests have not yet been executed on Windows or against a running Ollama instance. No live SQLite database has been opened or changed. No Android source was modified.
 
@@ -364,8 +364,7 @@ The first implementation batch on Job 2:
 
 ### Job 2 items still open
 
-- Test and bound the query-embedding path; `asyncio.to_thread(retrieve, ...)` cannot forcibly stop its synchronous Requests call merely because the phone disconnects.
-- Add explicit model-list cache recovery tests after an outage and test the actual configured read-timeout behaviour with a controlled local HTTP server.
+- Test model-list cache recovery after an outage and test the configured idle-read timeout with a controlled local HTTP server.
 - Decide whether the model-list metadata fields `cached` and `loaded` should retain their existing compatibility semantics; Android currently consumes these flags as model availability metadata.
 - Verify graceful Uvicorn shutdown while streams and embedding requests are active.
 - Measure Windows battery behaviour; no power-state root cause has been established.
