@@ -108,7 +108,7 @@ Direct Lantern-to-Ollama connections on port `11434` are unaffected.
 
 ## Upstream HTTP lifecycle (Job 2)
 
-The proxy uses a lifespan-managed HTTPX async client for chat and model discovery.
+The proxy uses a lifespan-managed HTTPX async client for chat, query embeddings, and model discovery.
 Streaming chat is forwarded asynchronously so cancellation of the downstream
 Lantern request can cancel and close the upstream Ollama response. SSE lines,
 blank event separators, and the upstream `[DONE]` marker are forwarded without
@@ -158,6 +158,7 @@ Environment variables:
 - `OLLAMA_CONNECT_TIMEOUT` (default `10` seconds)
 - `OLLAMA_READ_TIMEOUT` (default `180` seconds between upstream data reads)
 - `MODEL_LIST_CACHE_TTL` (default `10` seconds)
+- `QUERY_EMBED_TIMEOUT` (default `60` seconds per query-embedding attempt)
 - `QUERY_EMBED_TIMEOUT` (default `60` seconds per attempt)
 
 ## Regression tests
