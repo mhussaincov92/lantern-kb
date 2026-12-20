@@ -306,6 +306,46 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertTrue(payload["cache_ready"])
         self.assertEqual(payload["cache_readiness"], "ready")
 
+    def test_valid_import_is_published_despite_unrelated_source_failure(self):
+        self.add_document("Existing searchable knowledge.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "good.txt").write_text(
+            "A valid new document should become searchable.", encoding="utf-8"
+        )
+        (docs_dir / "bad.txt").write_text(
+            "This source will fail extraction.", encoding="utf-8"
+        )
+
+        from unittest.mock import patch
+
+        original_extract = kb.extract_file_text
+
+        def extract_with_one_failure(path):
+            if path.name == "bad.txt":
+                raise OSError("simulated read failure")
+            return original_extract(path)
+
+        vector = np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "extract_file_text", side_effect=extract_with_one_failure
+        ), patch.object(kb, "embed_text", return_value=vector):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["source_failures"], 1)
+        self.assertEqual(payload["indexing_failures"], 0)
+        self.assertTrue(payload["cache_published"])
+        self.assertTrue(payload["cache_ready"])
+        self.assertFalse(payload["cache_dirty"])
+        self.assertEqual(payload["cache_readiness"], "ready")
+        self.assertIsNot(kb.get_active_cache()[0], active)
+        self.assertEqual(kb.get_active_cache()[0].row_count, 2)
+
     def test_partial_embedding_failure_keeps_cache_degraded_until_repaired(self):
         self.add_document("Previously searchable knowledge remains available.", [1.0, 0.0, 0.0])
         active = kb.rebuild_and_publish_cache("test-embed")
