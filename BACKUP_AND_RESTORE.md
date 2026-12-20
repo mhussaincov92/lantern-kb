@@ -50,8 +50,8 @@ from contextlib import closing
 source_path = os.environ["LANTERN_KB_BACKUP_SOURCE"]
 backup_path = os.environ["LANTERN_KB_BACKUP_DEST"]
 
-with closing(sqlite3.connect(source_path)) as source, closing(
-    sqlite3.connect(backup_path)
+with closing(sqlite3.connect(source_path, timeout=30)) as source, closing(
+    sqlite3.connect(backup_path, timeout=30)
 ) as backup:
     source.backup(backup)
 
@@ -143,7 +143,7 @@ running.
    if integrity != "ok" or foreign_key_errors:
        raise SystemExit("Restored database failed its integrity checks.")
    '@ | uv run python -
-   Remove-Item Env:\\LANTERN_KB_VERIFY_DATABASE
+   Remove-Item Env:\LANTERN_KB_VERIFY_DATABASE
    ```
 
    The integrity result must be `ok`, and the document/chunk counts should
