@@ -185,7 +185,7 @@ Edit `lantern_kb.json`; restart LanternKB after changing it. Document and databa
 ```json
 {
   "paths": {
-    "documents_directory": "C:\\Users\\Majid\\Documents",
+    "documents_directory": "C:\\Users\\YourName\\Documents",
     "database_file": "C:\\LanternKB\\lantern_knowledge.sqlite3"
   }
 }
