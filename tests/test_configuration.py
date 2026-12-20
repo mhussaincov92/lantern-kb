@@ -159,6 +159,40 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 )
             self.assertEqual(result, override)
 
+    def test_empty_database_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"database_file": "  "}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, "non-empty filesystem path"):
+                    kb._configured_path(
+                        "database_file",
+                        "KB_DATABASE",
+                        "lantern_knowledge.sqlite3",
+                        Path(temporary),
+                    )
+
+    def test_environment_variables_are_expanded_in_database_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            root = Path(temporary) / "persistent-data"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"database_file": "$LANTERN_TEST_DATABASE/knowledge.sqlite3"}},
+                clear=True,
+            ), patch.dict(
+                os.environ, {"LANTERN_TEST_DATABASE": str(root)}, clear=True
+            ):
+                result = kb._configured_path(
+                    "database_file",
+                    "KB_DATABASE",
+                    "lantern_knowledge.sqlite3",
+                    base,
+                )
+            self.assertEqual(result, root / "knowledge.sqlite3")
+
 
 
 if __name__ == "__main__":
