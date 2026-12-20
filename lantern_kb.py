@@ -127,7 +127,8 @@ async def app_lifespan(application: FastAPI):
         pool=10.0,
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
-        _shutdown_event.clear()
+        with _publication_lock:
+            _shutdown_event.clear()
         application.state.ollama_client = client
         application.state.models_cache = None
         application.state.models_cache_lock = asyncio.Lock()
@@ -146,7 +147,10 @@ async def app_lifespan(application: FastAPI):
             # Signal synchronous reindex workers before closing their sessions.
             # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
             # workers stop before starting another chunk or retry once they return.
-            _shutdown_event.set()
+            # Share the publication lock with cache swaps. This makes the
+            # shutdown signal atomic relative to a final cache publication.
+            with _publication_lock:
+                _shutdown_event.set()
             # Do not close a Requests session while its worker is using it.
             # Active workers close their own session as soon as the bounded
             # request returns and observes the shutdown signal.

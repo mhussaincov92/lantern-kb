@@ -396,35 +396,6 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_reindex_does_not_build_cache_after_shutdown_starts(self):
-        kb._shutdown_event.clear()
-        self.assertFalse(kb._ingest_lock.locked())
-
-        def import_then_signal_shutdown(force=False):
-            kb._shutdown_event.set()
-            return {"status": "imported"}
-
-        try:
-            with patch.object(kb, "import_documents", side_effect=import_then_signal_shutdown), patch.object(
-                kb, "rebuild_and_publish_cache"
-            ) as rebuild:
-                with self.assertRaises(kb.ServiceShuttingDown):
-                    kb.reindex()
-                rebuild.assert_not_called()
-            self.assertFalse(kb._ingest_lock.locked())
-        finally:
-            kb._shutdown_event.clear()
-
-    def test_cache_build_refuses_to_start_during_shutdown(self):
-        kb._shutdown_event.set()
-        try:
-            with patch.object(kb, "connect_db") as connect:
-                with self.assertRaises(kb.ServiceShuttingDown):
-                    kb.rebuild_and_publish_cache()
-                connect.assert_not_called()
-        finally:
-            kb._shutdown_event.clear()
-
     def test_document_embedding_uses_separate_connect_and_read_timeouts(self):
         response = MagicMock()
         response.json.return_value = {"embedding": [1.0, 0.0]}

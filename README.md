@@ -159,7 +159,7 @@ Environment variables:
 - `OLLAMA_READ_TIMEOUT` (default `180` seconds between upstream data reads)
 - `MODEL_LIST_CACHE_TTL` (default `10` seconds)
 - `QUERY_EMBED_TIMEOUT` (default `60` seconds per query-embedding attempt)
-- `DOCUMENT_EMBED_READ_TIMEOUT` (default `120` seconds between document-embedding response data)
+- `QUERY_EMBED_TIMEOUT` (default `60` seconds per attempt)
 
 ## Regression tests
 
@@ -186,4 +186,4 @@ uses a separate connect timeout and the configurable
 interruptible. During application shutdown, the lifespan handler signals
 synchronous workers; they stop before starting another embedding attempt,
 chunk, or document. An already in-flight Requests call cannot be force-cancelled
-from another thread, so shutdown may wait for the configured read-inactivity timeout (not a total wall-clock deadline).
+from another thread, so shutdown may wait for its bounded read timeout.
