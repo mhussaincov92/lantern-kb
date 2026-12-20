@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -77,6 +78,43 @@ class CacheGenerationTests(unittest.TestCase):
             kb.rebuild_and_publish_cache("test-embed")
 
         self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_reindex_detects_changed_content_with_same_size_and_timestamp(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "same.txt"
+        original_text = "First version of a small knowledge note."
+        changed_text = "Other version of a small knowledge note."
+        self.assertEqual(len(original_text), len(changed_text))
+        source.write_text(original_text, encoding="utf-8")
+        original_stat = source.stat()
+
+        from unittest.mock import patch
+
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector):
+            first = kb.import_documents()
+            self.assertEqual(first["new_documents"], 1)
+
+            source.write_text(changed_text, encoding="utf-8")
+            os.utime(
+                source,
+                ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+            )
+            second = kb.import_documents()
+
+        self.assertEqual(second["new_documents"], 1)
+        self.assertEqual(second["documents_in_database"], 2)
+        self.assertEqual(second["searchable_chunks"], 2)
+
+        with kb.database() as db:
+            stored_texts = {
+                row["extracted_text"]
+                for row in db.execute("SELECT extracted_text FROM documents")
+            }
+        self.assertEqual(stored_texts, {original_text, changed_text})
 
     def test_orphaned_chunk_fails_cache_generation(self):
         with sqlite3.connect(kb.DATABASE_FILE) as db:
