@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -126,13 +127,25 @@ def wait_for_health(port: int, process: subprocess.Popen, log_path: Path) -> dic
 
 
 def stop_process(process: subprocess.Popen) -> None:
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=10)
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            # Exercise Uvicorn's real console-signal shutdown path. The process
+            # is launched in its own process group so the frozen executable
+            # and its one-file child receive the same graceful signal.
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            process.terminate()
+        process.wait(timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
 
 
 def main() -> int:
