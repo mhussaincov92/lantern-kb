@@ -1614,6 +1614,8 @@ def import_documents(force: bool = False) -> dict:
     duplicates = 0
     skipped = 0
     failures = 0
+    source_failures = 0
+    indexing_failures = 0
     backfilled_docs = 0
     backfilled_chunks = 0
 
@@ -1716,6 +1718,7 @@ def import_documents(force: bool = False) -> dict:
                 raise
             except Exception:
                 failures += 1
+                source_failures += 1
                 log.exception("Could not import %s", path)
 
         docs_to_check = db.execute(
@@ -1740,6 +1743,7 @@ def import_documents(force: bool = False) -> dict:
                 )
                 if chunk_failures:
                     failures += chunk_failures
+                    indexing_failures += chunk_failures
                 if did_work:
                     backfilled_docs += 1
                     backfilled_chunks += written
@@ -1754,6 +1758,7 @@ def import_documents(force: bool = False) -> dict:
                 raise
             except Exception:
                 failures += 1
+                indexing_failures += 1
                 log.exception(
                     "Failed backfilling embeddings for doc=%d (%s)",
                     doc_id,
@@ -1787,6 +1792,8 @@ def import_documents(force: bool = False) -> dict:
         "unchanged_sources": unchanged,
         "skipped_sources": skipped,
         "failed_sources": failures,
+        "source_failures": source_failures,
+        "indexing_failures": indexing_failures,
         "documents_in_database": document_count,
         "searchable_chunks": chunk_count,
         "database": str(DATABASE_FILE),
@@ -2035,14 +2042,25 @@ def reindex(force: bool = False):
         raise_if_shutting_down()
         published = False
 
-        if ingest_result["status"] in {"imported", "unchanged"}:
+        indexing_incomplete = ingest_result.get("indexing_failures", 0) > 0
+        if indexing_incomplete:
+            # SQLite contains durable but incompletely indexed knowledge. Keep
+            # the old generation available, but report degraded readiness until
+            # a later reindex repairs the missing embeddings.
+            mark_cache_dirty(
+                "Ingestion left one or more documents incompletely indexed."
+            )
+        else:
+            # Source extraction failures do not invalidate a cache when they
+            # made no corresponding change to SQLite. If other documents were
+            # successfully registered/backfilled, their dirty state still
+            # triggers a rebuild even when an unrelated source failed.
             cache_gen, dirty, _err = get_active_cache()
             needs_rebuild = (
                 force
                 or dirty
                 or cache_gen is None
                 or cache_gen.embedding_model != EMBED_MODEL
-                or ingest_result["status"] == "imported"
             )
             if needs_rebuild:
                 try:
@@ -2053,12 +2071,6 @@ def reindex(force: bool = False):
                     record_cache_error(err)
                     log.exception("Cache rebuild failed after ingestion; retaining previous cache.")
                     ingest_result["cache_error"] = err
-        else:
-            cache_gen, _dirty, _err = get_active_cache()
-            if cache_gen is not None:
-                mark_cache_dirty(
-                    f"Ingestion completed with status={ingest_result['status']}; active cache retained."
-                )
 
         cache_gen, dirty, last_error = get_active_cache()
         model_matches = (
