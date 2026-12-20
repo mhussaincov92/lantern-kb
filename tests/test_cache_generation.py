@@ -151,7 +151,11 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(row["extracted_text"], "This knowledge must survive source removal.")
 
     def test_orphaned_chunk_fails_cache_generation(self):
-        with sqlite3.connect(kb.DATABASE_FILE) as db:
+        # sqlite3.Connection's context manager commits/rolls back but does
+        # not close the connection. Explicitly close it so Windows can remove
+        # the temporary database during tearDown.
+        db = sqlite3.connect(kb.DATABASE_FILE)
+        try:
             db.execute(
                 """
                 INSERT INTO chunks
@@ -161,6 +165,9 @@ class CacheGenerationTests(unittest.TestCase):
                 """,
                 (np.asarray([1.0, 0.0, 0.0], dtype="<f4").tobytes(), "test-embed"),
             )
+            db.commit()
+        finally:
+            db.close()
 
         with self.assertRaisesRegex(ValueError, "orphaned chunk"):
             kb.rebuild_and_publish_cache("test-embed")
