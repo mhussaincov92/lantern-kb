@@ -578,6 +578,10 @@ class CacheGenerationTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual([int(row["chunk_number"]) for row in persisted], [1])
 
+        # The original source is no longer available; SQLite must still be
+        # sufficient to repair the incomplete index after restart.
+        source.unlink()
+
         # A new process has no in-memory cache generation. Startup must reject
         # the incomplete SQLite index rather than publish a partial cache.
         kb._cache_state = kb.CacheRuntimeState()
