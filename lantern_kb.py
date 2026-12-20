@@ -68,6 +68,9 @@ OLLAMA_CONNECT_TIMEOUT = max(0.1, float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "10"
 OLLAMA_READ_TIMEOUT = max(1.0, float(os.getenv("OLLAMA_READ_TIMEOUT", "180")))
 MODEL_LIST_CACHE_TTL = max(0.0, float(os.getenv("MODEL_LIST_CACHE_TTL", "10")))
 QUERY_EMBED_TIMEOUT = max(1.0, float(os.getenv("QUERY_EMBED_TIMEOUT", "60")))
+DOCUMENT_EMBED_READ_TIMEOUT = max(
+    1.0, float(os.getenv("DOCUMENT_EMBED_READ_TIMEOUT", "120"))
+)
 
 SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json"
@@ -90,6 +93,16 @@ _publication_lock = threading.Lock()
 _thread_http = threading.local()
 _http_sessions_lock = threading.Lock()
 _http_sessions: set[requests.Session] = set()
+_shutdown_event = threading.Event()
+
+
+class ServiceShuttingDown(RuntimeError):
+    """Raised when a synchronous ingestion worker observes service shutdown."""
+
+
+def raise_if_shutting_down() -> None:
+    if _shutdown_event.is_set():
+        raise ServiceShuttingDown("Lantern KB is shutting down; ingestion stopped.")
 
 
 def get_http_session() -> requests.Session:
@@ -113,6 +126,7 @@ async def app_lifespan(application: FastAPI):
         pool=10.0,
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
+        _shutdown_event.clear()
         application.state.ollama_client = client
         application.state.models_cache = None
         application.state.models_cache_lock = asyncio.Lock()
@@ -128,6 +142,10 @@ async def app_lifespan(application: FastAPI):
         try:
             yield
         finally:
+            # Signal synchronous reindex workers before closing their sessions.
+            # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
+            # workers stop before starting another chunk or retry once they return.
+            _shutdown_event.set()
             with _http_sessions_lock:
                 sessions = tuple(_http_sessions)
                 _http_sessions.clear()
@@ -343,18 +361,25 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
 # Ollama embeddings & vector helpers
 # ---------------------------------------------------------------------------
 
-def embed_text(text: str, timeout: int | None = 120) -> np.ndarray:
+def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
+    """Embed one document chunk with bounded I/O and cooperative shutdown."""
+    raise_if_shutting_down()
+    read_timeout = (
+        DOCUMENT_EMBED_READ_TIMEOUT if timeout is None else max(0.1, float(timeout))
+    )
     last_exc: Exception | None = None
     attempts = max(1, EMBED_MAX_RETRIES)
     session = get_http_session()
 
     for attempt in range(1, attempts + 1):
+        raise_if_shutting_down()
         try:
             response = session.post(
                 f"{OLLAMA_URL}/api/embeddings",
                 json={"model": EMBED_MODEL, "prompt": text},
-                timeout=timeout,
+                timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
             )
+            raise_if_shutting_down()
             response.raise_for_status()
             payload = response.json()
             vector = payload.get("embedding")
@@ -382,7 +407,8 @@ def embed_text(text: str, timeout: int | None = 120) -> np.ndarray:
                     exc,
                     sleep_for,
                 )
-                time.sleep(sleep_for)
+                if _shutdown_event.wait(sleep_for):
+                    raise_if_shutting_down()
             else:
                 raise
 
@@ -975,8 +1001,11 @@ def _ensure_document_chunks(
     chunk_failures = 0
 
     for number, start_offset, end_offset, piece in pending_work:
+        raise_if_shutting_down()
         try:
             vec = embed_text(piece).astype("<f4")
+        except ServiceShuttingDown:
+            raise
             if dim_ref is None:
                 dim_ref = int(vec.shape[0])
             elif vec.shape[0] != dim_ref:
@@ -1067,6 +1096,7 @@ def import_documents(force: bool = False) -> dict:
     db = connect_db(read_only=False)
     try:
         for path in paths:
+            raise_if_shutting_down()
             try:
                 stat = path.stat()
                 source_path = str(path.resolve())
@@ -1153,6 +1183,8 @@ def import_documents(force: bool = False) -> dict:
 
                 log.info("Registered/verified: %s", path.name)
 
+            except ServiceShuttingDown:
+                raise
             except Exception:
                 failures += 1
                 log.exception("Could not import %s", path)
@@ -1163,6 +1195,7 @@ def import_documents(force: bool = False) -> dict:
 
         reference_dim: int | None = None
         for doc_row in docs_to_check:
+            raise_if_shutting_down()
             doc_id = int(doc_row["id"])
             try:
                 did_work, written, chunk_failures, reference_dim = (
@@ -1188,6 +1221,8 @@ def import_documents(force: bool = False) -> dict:
                         doc_row["filename"],
                         EMBED_MODEL,
                     )
+            except ServiceShuttingDown:
+                raise
             except Exception:
                 failures += 1
                 log.exception(
@@ -1519,6 +1554,8 @@ def reindex(force: bool = False):
             ingest_result["cache_error"] = last_error
 
         return JSONResponse(ingest_result)
+    except ServiceShuttingDown:
+        raise
     except Exception as exc:
         log.exception("Import/reindex failed")
         raise HTTPException(status_code=502, detail=f"Import failed: {exc}") from exc
