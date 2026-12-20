@@ -373,15 +373,20 @@ The first implementation batch on Job 2:
 
 **Next verification gate:** run the complete unittest suite on the user's Windows environment after pulling this branch. If tests pass, perform a controlled runtime check against the proxy with a normal streamed response and a deliberately disconnected downstream client. Only then consider the cancellation path runtime-verified.
 
-### Job 2 items still open
+### Job 2 items still open — reviewed 2026-12-20
 
-- Test the configured idle-read timeout with a controlled local HTTP server.
-- Decide whether the model-list metadata fields `cached` and `loaded` should retain their existing compatibility semantics; Android currently consumes these flags as model availability metadata.
-- Verify graceful Uvicorn shutdown while streams and embedding requests are active.
-- Measure Windows battery behaviour; no power-state root cause has been established.
-- Review chunk-size/step configuration changes: the importer currently upserts expected chunks but does not remove obsolete higher-numbered chunk rows. A changed chunking configuration can therefore leave a cache that fails exact coverage validation. Do not delete stored rows as a quick fix; define a safe, explicitly tested repair policy.
+- **Active-request graceful shutdown:** an executable-level Windows integration test now holds an embedding request open, signals the packaged server to stop, releases the request, and checks that reindex completes and SQLite remains intact. The latest Windows CI run is still pending; do not call this verified until that run passes.
+- **Active chat-stream shutdown:** downstream cancellation and upstream response closure are covered by offline tests, but a separate packaged-process test that shuts down during an active chat stream remains outstanding.
+- **Windows battery behaviour:** still unverified; no power-state root cause has been established.
+- **Packaging version mismatch:** `pyproject.toml` says 2.0.0 while FastAPI reports 2.0.5. Keep deferred until separately addressed.
 
-Job 2 is intentionally not merged into `main` and has not been deployed to `C:\\LanternKB`.
+The following historical Job 2 items are now covered:
+
+- Configured upstream idle-read timeout is exercised against a controlled local HTTP server.
+- The model-list tests assert the compatibility `cached` and `loaded` metadata fields.
+- Chunk-size/step changes are handled by pruning obsolete chunk rows only after replacement chunks have been successfully created; regression tests cover both successful rechunking and preservation of old rows after a failed rechunk.
+
+The dedicated `job2-http-lifecycle` branch remains available as a historical development branch. Its core lifecycle implementation is present in the current `main` source; this was reconciled by source comparison rather than merging the branch wholesale. No deployment to `C:\\LanternKB` has occurred.
 
 
 ## 13. Current transparent-proxy and configuration milestone
