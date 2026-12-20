@@ -21,6 +21,7 @@ import html
 from html.parser import HTMLParser
 import json
 import logging
+import math
 import os
 import sqlite3
 import sys
@@ -129,7 +130,14 @@ def _setting(section: str, key: str, env_name: str, default, cast):
     if raw is None:
         raw = CONFIG.get(section, {}).get(key, default)
     try:
-        return cast(raw)
+        if cast is str and not isinstance(raw, str):
+            raise TypeError("expected a string")
+        if cast in (int, float) and isinstance(raw, bool):
+            raise TypeError("boolean values are not numeric settings")
+        value = cast(raw)
+        if cast is float and not math.isfinite(value):
+            raise ValueError("value must be finite")
+        return value
     except (TypeError, ValueError) as exc:
         raise RuntimeError(
             f"Invalid value for {section}.{key} ({env_name}): {raw!r}"
