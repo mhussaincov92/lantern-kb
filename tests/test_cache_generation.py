@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -612,6 +614,97 @@ class CacheGenerationTests(unittest.TestCase):
         generation = kb.get_active_cache()[0]
         self.assertIsNotNone(generation)
         self.assertEqual(generation.row_count, 3)
+
+
+    def test_database_context_rolls_back_all_uncommitted_changes(self):
+        with self.assertRaisesRegex(RuntimeError, "simulated failure"):
+            with kb.database() as db:
+                db.execute(
+                    "INSERT INTO documents (content_hash, filename, extracted_text) "
+                    "VALUES (?, ?, ?)",
+                    ("rollback-test", "rollback.txt", "must not persist"),
+                )
+                raise RuntimeError("simulated failure")
+
+        with kb.database() as db:
+            count = db.execute(
+                "SELECT COUNT(*) FROM documents WHERE content_hash = ?",
+                ("rollback-test",),
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_wal_recovers_committed_data_and_discards_uncommitted_data_after_process_exit(self):
+        database_path = Path(self.temp_dir.name) / "abrupt-exit.sqlite3"
+        child_script = """
+import os
+import sqlite3
+import sys
+
+connection = sqlite3.connect(sys.argv[1])
+connection.execute("PRAGMA journal_mode = WAL")
+connection.execute("CREATE TABLE recovery_probe (value TEXT NOT NULL)")
+connection.commit()
+connection.execute("INSERT INTO recovery_probe VALUES ('committed-before-exit')")
+connection.commit()
+connection.execute("INSERT INTO recovery_probe VALUES ('never-committed')")
+os._exit(0)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", child_script, str(database_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(database_path.is_file())
+
+        with sqlite3.connect(database_path, timeout=10) as recovered:
+            integrity = recovered.execute("PRAGMA integrity_check").fetchone()[0]
+            values = [
+                row[0]
+                for row in recovered.execute(
+                    "SELECT value FROM recovery_probe ORDER BY value"
+                )
+            ]
+
+        self.assertEqual(integrity, "ok")
+        self.assertEqual(values, ["committed-before-exit"])
+
+    def test_online_backup_includes_committed_wal_data_without_copying_sidecars(self):
+        source_path = kb.DATABASE_FILE
+        backup_path = Path(self.temp_dir.name) / "online-backup.sqlite3"
+        source = sqlite3.connect(source_path, timeout=10)
+        backup = sqlite3.connect(backup_path, timeout=10)
+        try:
+            with kb.database() as db:
+                db.execute(
+                    "INSERT INTO documents (content_hash, filename, extracted_text) "
+                    "VALUES (?, ?, ?)",
+                    ("wal-backup-test", "wal-backup.txt", "committed WAL content"),
+                )
+
+            # Keep a source connection open so the committed WAL remains part
+            # of the live database while the online backup takes its snapshot.
+            source.backup(backup)
+        finally:
+            backup.close()
+            source.close()
+
+        with sqlite3.connect(backup_path) as restored:
+            integrity = restored.execute("PRAGMA integrity_check").fetchone()[0]
+            row = restored.execute(
+                "SELECT extracted_text FROM documents WHERE content_hash = ?",
+                ("wal-backup-test",),
+            ).fetchone()
+            journal_mode = restored.execute("PRAGMA journal_mode").fetchone()[0]
+
+        self.assertEqual(integrity, "ok")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "committed WAL content")
+        self.assertEqual(journal_mode.lower(), "delete")
+        self.assertFalse(Path(str(backup_path) + "-wal").exists())
+        self.assertFalse(Path(str(backup_path) + "-shm").exists())
 
 
 if __name__ == "__main__":
