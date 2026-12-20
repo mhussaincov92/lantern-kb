@@ -108,7 +108,7 @@ class UpstreamStreamingTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=transport) as upstream:
                 kb.app.state.ollama_client = upstream
                 inbound = httpx.ASGITransport(app=kb.app)
-                with patch.object(kb, "retrieve", return_value=("", None)), patch.object(
+                with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("", None))), patch.object(
                     kb, "OLLAMA_URL", "http://ollama.test"
                 ):
                     async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
