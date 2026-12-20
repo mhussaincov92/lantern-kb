@@ -325,3 +325,18 @@ The first implementation pass is committed on `job1-cache-refactor`:
 - Offline regression tests are present in `tests/test_cache_generation.py`.
 
 **Verification still outstanding:** the repository connector can commit and retrieve source, but this pass has not executed Python or the test suite in the user's Windows environment. Run `uv run python -m unittest discover -s tests -v` in a local checkout before deploying. No live database has been opened, modified, backed up, or migrated by this repository work.
+
+
+## 11. Second audit pass — additional integrity hardening
+
+A second source review identified and addressed several cases not covered by a simple chunk-count check:
+
+- Cache loading now rejects orphaned chunks whose document row is missing.
+- Cache loading validates exact chunk numbers and start/end offsets against the current extracted document text, not merely the number of rows. This prevents a cache from being published when the metadata would retrieve the wrong excerpt.
+- `/health` preserves `status: ok` as a process-liveness signal and adds `readiness: ready|degraded`. `cache_ready` is false if no matching clean generation is active.
+- `/reindex` now reports `cache_readiness` and does not claim the cache is ready after partial ingestion.
+- Explicit reindex now hashes extracted source content even when file size and modification timestamp are unchanged. This catches same-size edits with preserved timestamps while retaining previous imported content.
+- Source-file metadata-only updates no longer dirty the vector cache unless a new document is inserted; actual embedding writes still mark it dirty.
+- Regression coverage has expanded to include orphan chunks, incorrect offsets, same-size/same-timestamp source edits, partial reindex cache retention/readiness, and non-blocking HTTP 409 behaviour.
+
+**Current test count:** 11 offline tests. The earlier five-test run passed against the preceding commit; the expanded suite must be run locally after pulling the latest branch commit. No live database was accessed or changed.
