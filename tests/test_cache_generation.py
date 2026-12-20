@@ -107,7 +107,7 @@ class CacheGenerationTests(unittest.TestCase):
 
         from unittest.mock import patch
 
-        with patch.object(
+        with patch.object(kb, "EMBED_MODEL", "test-embed"), patch.object(
             kb, "embed_text", return_value=np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
         ), patch.object(
             kb, "import_documents", side_effect=AssertionError("chat must not ingest")
