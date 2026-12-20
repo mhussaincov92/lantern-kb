@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from docx import Document as DocxDocument
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import lantern_kb as kb
 
