@@ -54,10 +54,11 @@ documents remain wherever `paths.documents_directory` points.
 PyInstaller builds are platform-specific: create the Windows executable on
 Windows. This is packaging preparation, not a release-certified binary yet.
 Windows CI now exercises first-run configuration/database creation, independent
-source and database paths, PDF/DOCX/HTML/EPUB ingestion, SQLite recovery after
-source-file deletion, an in-flight reindex during shutdown, and shutdown during
-an active chat stream. These are automated smoke tests, not release
-certification or a substitute for final host-specific acceptance. Keep the JSON
+source and database paths, PDF/DOCX/HTML/EPUB ingestion, restoration from a
+separate SQLite backup after source-file deletion, an in-flight reindex during
+shutdown, and shutdown during an active chat stream. These are automated smoke
+tests, not release certification or a substitute for final host-specific
+acceptance. Keep the JSON
 and SQLite files outside the executable so settings and imported data survive
 executable upgrades.
 
