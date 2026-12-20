@@ -128,6 +128,16 @@ Environment variables:
 - `MIN_SIMILARITY_SCORE` (default `0.42`)
 - `TOP_K` (default `5`)
 
+## Regression tests
+
+Run the offline cache lifecycle tests from the repository root:
+
+```powershell
+uv run python -m unittest discover -s tests -v
+```
+
+These tests use temporary SQLite databases and do not touch the live `C:\\LanternKB` database or require Ollama.
+
 ## First-run safety
 
 Do not delete the old `.npz` index or original documents immediately.
