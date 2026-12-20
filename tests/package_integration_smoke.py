@@ -7,6 +7,7 @@ can test /reindex without downloading or running an actual language model.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import http.client
 import json
 import os
@@ -406,7 +407,7 @@ def main() -> int:
             )
         process = None
 
-        with sqlite3.connect(database_path) as db:
+        with closing(sqlite3.connect(database_path)) as db:
             integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
             stored_count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         if integrity != "ok" or stored_count != 3:
@@ -419,9 +420,9 @@ def main() -> int:
         # restart against that copy. This verifies recovery from a separate DB
         # file rather than merely reopening the original working database.
         backup_path = data_dir / "packaged-knowledge-backup.sqlite3"
-        with sqlite3.connect(database_path) as source_db, sqlite3.connect(backup_path) as backup_db:
+        with closing(sqlite3.connect(database_path)) as source_db, closing(sqlite3.connect(backup_path)) as backup_db:
             source_db.backup(backup_db)
-        with sqlite3.connect(backup_path) as backup_db:
+        with closing(sqlite3.connect(backup_path)) as backup_db:
             backup_integrity = backup_db.execute("PRAGMA integrity_check").fetchone()[0]
             backup_count = backup_db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         if backup_integrity != "ok" or backup_count != 3:
@@ -463,7 +464,7 @@ def main() -> int:
                 f"SQLite-backup restart did not restore the cache: {restarted_health}"
             )
 
-        with sqlite3.connect(backup_path) as db:
+        with closing(sqlite3.connect(backup_path)) as db:
             stored = "\n".join(
                 row[0]
                 for row in db.execute(
