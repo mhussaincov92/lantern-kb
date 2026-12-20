@@ -14,7 +14,9 @@
     "fallback_models": [
       "huihui_ai/gemma-4-abliterated:E4b-qat",
       "gemma4:e4b"
-    ]
+    ],
+    "chat_completions_url": "",
+    "model_list_url": ""
   },
   "retrieval": {
     "chunk_size": 850,
@@ -22,7 +24,7 @@
     "minimum_similarity": 0.42,
     "top_k": 5,
     "embedding_retries": 3,
-    "retry_backoff_seconds": 1.0,
+    "retry_backoff_seconds": 1,
     "embedding_commit_batch_size": 4
   },
   "timeouts": {
