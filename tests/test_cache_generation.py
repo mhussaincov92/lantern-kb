@@ -1,6 +1,7 @@
 """Offline regression tests for the SQLite-backed cache lifecycle."""
 
 import hashlib
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +76,23 @@ class CacheGenerationTests(unittest.TestCase):
             kb.rebuild_and_publish_cache("test-embed")
 
         self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_orphaned_chunk_fails_cache_generation(self):
+        with sqlite3.connect(kb.DATABASE_FILE) as db:
+            db.execute(
+                """
+                INSERT INTO chunks
+                    (document_id, chunk_number, start_offset, end_offset,
+                     embedding, embedding_model)
+                VALUES (999, 1, 0, 10, ?, ?)
+                """,
+                (np.asarray([1.0, 0.0, 0.0], dtype="<f4").tobytes(), "test-embed"),
+            )
+
+        with self.assertRaisesRegex(ValueError, "orphaned chunk"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIsNone(kb.get_active_cache()[0])
 
     def test_wrong_chunk_offsets_fail_without_replacing_active_generation(self):
         document_id = self.add_document(
