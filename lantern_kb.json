@@ -11,10 +11,6 @@
     "ollama_url": "http://127.0.0.1:11434",
     "embedding_model": "nomic-embed-text",
     "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
-    "fallback_models": [
-      "huihui_ai/gemma-4-abliterated:E4b-qat",
-      "gemma4:e4b"
-    ],
     "chat_completions_url": "",
     "model_list_url": ""
   },
@@ -31,6 +27,7 @@
     "connect_seconds": 10,
     "chat_read_seconds": 180,
     "model_list_cache_seconds": 10,
+    "model_list_seconds": 10,
     "query_embedding_seconds": 60,
     "document_embedding_read_seconds": 120
   },
