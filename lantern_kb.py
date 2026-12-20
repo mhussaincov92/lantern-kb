@@ -49,7 +49,9 @@ APP_DIR = Path(
     sys.executable if getattr(sys, "frozen", False) else __file__
 ).resolve().parent
 CONFIG_FILE = Path(
-    os.getenv("LANTERN_KB_CONFIG", str(APP_DIR / "lantern_kb.json"))
+    os.path.expandvars(
+        os.getenv("LANTERN_KB_CONFIG", str(APP_DIR / "lantern_kb.json"))
+    )
 ).expanduser()
 if not CONFIG_FILE.is_absolute():
     CONFIG_FILE = APP_DIR / CONFIG_FILE
@@ -132,6 +134,10 @@ def _configured_path(
     raw = os.getenv(env_name)
     if raw is None:
         raw = CONFIG.get("paths", {}).get(key, default)
+    if not isinstance(raw, (str, os.PathLike)) or not str(raw).strip():
+        raise RuntimeError(
+            f"paths.{key} must be a non-empty filesystem path."
+        )
     path = Path(os.path.expandvars(os.path.expanduser(str(raw))))
     return path if path.is_absolute() else base_directory / path
 
@@ -247,6 +253,10 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
 )
 SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str)
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
+if not 1 <= SERVER_PORT <= 65535:
+    raise RuntimeError("server.port must be between 1 and 65535.")
+if not SERVER_HOST.strip():
+    raise RuntimeError("server.host must not be empty.")
 LOG_LEVEL = _setting("logging", "level", "LOG_LEVEL", "INFO", str).upper()
 
 SUPPORTED_EXTS = {
