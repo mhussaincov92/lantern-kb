@@ -1004,8 +1004,6 @@ def _ensure_document_chunks(
         raise_if_shutting_down()
         try:
             vec = embed_text(piece).astype("<f4")
-        except ServiceShuttingDown:
-            raise
             if dim_ref is None:
                 dim_ref = int(vec.shape[0])
             elif vec.shape[0] != dim_ref:
@@ -1028,6 +1026,8 @@ def _ensure_document_chunks(
                 _flush_chunk_batch(db, batch)
                 written += len(batch)
                 batch.clear()
+        except ServiceShuttingDown:
+            raise
         except Exception:
             chunk_failures += 1
             log.exception(
