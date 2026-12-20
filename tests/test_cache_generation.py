@@ -321,6 +321,45 @@ class CacheGenerationTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_reindex_prunes_obsolete_chunks_after_chunking_config_change(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "chunked.txt"
+        source.write_text("0123456789abcdefghijKLMNO", encoding="utf-8")
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector), patch.object(
+            kb, "CHUNK_SIZE", 10
+        ), patch.object(kb, "CHUNK_STEP", 10):
+            first = kb.import_documents()
+            self.assertEqual(first["searchable_chunks"], 3)
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector), patch.object(
+            kb, "CHUNK_SIZE", 15
+        ), patch.object(kb, "CHUNK_STEP", 15):
+            second = kb.import_documents()
+            self.assertEqual(second["searchable_chunks"], 2)
+            generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 2)
+        with kb.database() as db:
+            rows = db.execute(
+                "SELECT chunk_number FROM chunks WHERE embedding_model = ? "
+                "ORDER BY chunk_number",
+                ("test-embed",),
+            ).fetchall()
+        self.assertEqual([int(row["chunk_number"]) for row in rows], [1, 2])
+
+        with kb.database() as db:
+            document = db.execute(
+                "SELECT extracted_text FROM documents"
+            ).fetchone()
+        self.assertEqual(document["extracted_text"], "0123456789abcdefghijKLMNO")
+
     def test_empty_database_publishes_explicit_empty_generation(self):
         generation = kb.rebuild_and_publish_cache("test-embed")
 
