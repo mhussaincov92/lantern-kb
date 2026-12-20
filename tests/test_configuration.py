@@ -11,6 +11,31 @@ import lantern_kb as kb
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_numeric_settings_reject_boolean_json_values(self):
+        with patch.dict(kb.CONFIG, {"server": {"port": True}}, clear=True), patch.dict(
+            os.environ, {}, clear=True
+        ):
+            with self.assertRaisesRegex(RuntimeError, "server.port"):
+                kb._setting("server", "port", "TEST_PORT", 8080, int)
+
+    def test_float_settings_reject_non_finite_values(self):
+        for value in ("nan", "inf", "-inf"):
+            with self.subTest(value=value):
+                with patch.dict(
+                    kb.CONFIG, {"timeouts": {"connect_seconds": value}}, clear=True
+                ), patch.dict(os.environ, {}, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, "timeouts.connect_seconds"):
+                        kb._setting(
+                            "timeouts", "connect_seconds", "TEST_TIMEOUT", 10, float
+                        )
+
+    def test_string_settings_reject_non_string_json_values(self):
+        with patch.dict(kb.CONFIG, {"upstream": {"embedding_model": None}}, clear=True), patch.dict(
+            os.environ, {}, clear=True
+        ):
+            with self.assertRaisesRegex(RuntimeError, "upstream.embedding_model"):
+                kb._setting("upstream", "embedding_model", "TEST_MODEL", "nomic-embed-text", str)
+
     def test_validated_http_url_accepts_http_and_https(self):
         self.assertEqual(
             kb._validated_http_url(" http://127.0.0.1:11434/ ", "test.url"),
