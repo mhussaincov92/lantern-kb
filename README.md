@@ -53,10 +53,13 @@ documents remain wherever `paths.documents_directory` points.
 
 PyInstaller builds are platform-specific: create the Windows executable on
 Windows. This is packaging preparation, not a release-certified binary yet.
-Before distributing it, verify a clean-machine launch, first-run config
-creation, custom document/database paths, PDF/DOCX/HTML/EPUB imports, HTTP streaming,
-and graceful shutdown. Keep the JSON and SQLite files outside the executable
-so settings and imported data survive executable upgrades.
+Windows CI now exercises first-run configuration/database creation, independent
+source and database paths, PDF/DOCX/HTML/EPUB ingestion, SQLite recovery after
+source-file deletion, an in-flight reindex during shutdown, and shutdown during
+an active chat stream. These are automated smoke tests, not release
+certification or a substitute for final host-specific acceptance. Keep the JSON
+and SQLite files outside the executable so settings and imported data survive
+executable upgrades.
 
 
 Ollama must be running on `http://127.0.0.1:11434`, and the embedding model
