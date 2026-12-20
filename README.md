@@ -33,6 +33,32 @@ uv run python lantern_kb.py
 
 The service listens on `0.0.0.0:8080`, as the previous proxy did.
 
+## Optional Windows executable build (PyInstaller)
+
+The normal development/runtime path remains the three-file arrangement:
+`lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3`.
+For a Windows one-file executable, build on Windows using the optional
+PyInstaller dependency:
+
+```powershell
+uv sync --extra build
+uv run pyinstaller --noconfirm --clean --onefile --name LanternKB lantern_kb.py
+```
+
+The executable is written to `dist\\LanternKB.exe`. Run it from the folder
+where you want its external configuration and database to live. On first
+launch it creates `lantern_kb.json` beside the executable; the configured
+SQLite database is created at its independently configured path. The source
+documents remain wherever `paths.documents_directory` points.
+
+PyInstaller builds are platform-specific: create the Windows executable on
+Windows. This is packaging preparation, not a release-certified binary yet.
+Before distributing it, verify a clean-machine launch, first-run config
+creation, custom document/database paths, PDF/DOCX imports, HTTP streaming,
+and graceful shutdown. Keep the JSON and SQLite files outside the executable
+so settings and imported data survive executable upgrades.
+
+
 Ollama must be running on `http://127.0.0.1:11434`, and the embedding model
 must be available:
 
