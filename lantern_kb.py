@@ -28,7 +28,7 @@ import threading
 import zipfile
 import posixpath
 import xml.etree.ElementTree as ET
-from urllib.parse import unquote, urldefrag
+from urllib.parse import unquote, urldefrag, urlsplit
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -647,7 +647,13 @@ def _extract_epub_text(path: Path) -> str:
             href = manifest.get(item_id)
             if not href:
                 continue
-            href_path = unquote(urldefrag(href)[0])
+            # EPUB manifest hrefs are URI references, not raw ZIP paths:
+            # discard query/fragment components, decode escaped path characters,
+            # and reject external or archive-absolute references before joining.
+            href_parts = urlsplit(href)
+            if href_parts.scheme or href_parts.netloc or href_parts.path.startswith("/"):
+                raise ValueError(f"EPUB chapter path is invalid or missing: {href}")
+            href_path = unquote(href_parts.path)
             member = posixpath.normpath(posixpath.join(package_dir, href_path))
             if member.startswith("../") or member.startswith("/") or member not in names:
                 raise ValueError(f"EPUB chapter path is invalid or missing: {href}")
