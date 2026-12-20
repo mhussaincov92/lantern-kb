@@ -125,8 +125,9 @@ running.
 
    ```powershell
    $Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
+   $DatabaseDirectory = Split-Path -Parent $Database
    $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-   $SidecarArchive = "C:\LanternKB\recovery-sidecars-$Stamp"
+   $SidecarArchive = Join-Path $DatabaseDirectory "recovery-sidecars-$Stamp"
    New-Item -ItemType Directory -Force -Path $SidecarArchive | Out-Null
 
    foreach ($Suffix in @('-wal', '-shm', '-journal')) {
