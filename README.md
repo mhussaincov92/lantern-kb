@@ -1,13 +1,12 @@
 # Lantern Knowledge Base — SQLite refactor
 
-This version keeps Lantern's existing Python-proxy endpoints while replacing
-the rebuildable `.npz` index with a durable SQLite database.
+This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for imported document text, chunk metadata, and embeddings. SQLite is rebuildable from the configured source documents; the original documents remain the recovery source.
 
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
-- `lantern_knowledge.sqlite3` — permanent knowledge database, created automatically at the configured path.
+- `lantern_knowledge.sqlite3` — rebuildable SQLite knowledge store, created automatically at the configured path.
 - The document source folder — defaults to `docs/`, but can be set to any accessible folder in the JSON configuration.
 
 Development-only files such as tests, `pyproject.toml`, and the retired comparison copy are not part of the three-file runtime.
@@ -80,6 +79,7 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 ## Important storage behaviour
 
 - Extracted text and embeddings are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
+- The configured source documents are the recovery source. If the SQLite database is lost or deliberately recreated, run `/reindex` to re-import documents and rebuild embeddings.
 - After a successful import, the original file is not needed for searching.
 - Removing a file from `docs/` does **not** delete its imported knowledge.
 - Identical extracted text is stored only once, even if it is imported from
@@ -88,7 +88,7 @@ Invoke-RestMethod http://127.0.0.1:8080/health
   and modification timestamp have not changed.
 - If a file changes, the new content is imported. The previous imported
   content is retained in the database as an older record.
-- Back up `lantern_knowledge.sqlite3`. It is now the durable knowledge store.
+- Backing up `lantern_knowledge.sqlite3` preserves the current index and avoids a lengthy rebuild, but it is recoverable from the original documents and a successful reindex.
 - The old `kb_index.npz` is not used or automatically deleted. Keep it until
   you have verified the SQLite database, then remove it manually if desired.
 
@@ -164,7 +164,7 @@ Edit `lantern_kb.json`; restart LanternKB after changing it. Document and databa
 
 Absolute Windows paths such as `C:\Docs`, `C:\Documents`, and `C:\Users\Majid\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file.
 
-Changing the document source directory never deletes previously imported knowledge. SQLite remains the permanent store. Changing `database_file` points the service at a different database; it does not move or copy the old database, so back up and deliberately migrate it before changing that setting.
+Changing the document source directory never deletes previously imported SQLite records. The configured source documents remain the recovery source: if a database is lost, point `documents_directory` at the original documents and run `/reindex` to rebuild it. Changing `database_file` points the service at a different database; it does not move or copy the old database. The old database can be retained as a faster recovery option, but it is not the only copy of the knowledge.
 
 The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings.
 
@@ -193,8 +193,7 @@ These tests use temporary SQLite databases and do not touch the live `C:\\Lanter
 
 ## First-run safety
 
-Do not delete the old `.npz` index or original documents immediately.
-Stop the proxy and make a verified SQLite backup before deploying a new version against the live database. Start the service, check `/health`, run an explicit `/reindex` if the cache reports missing chunks or dirty state, and test several known questions through Lantern. Do not delete source documents or the previous `.npz` index until the SQLite-backed retrieval has been verified.
+Keep the original source documents available. A SQLite backup is recommended because it avoids re-importing and re-embedding the entire collection, but the database can be recreated from those documents if necessary. For a clean rebuild, stop the proxy, preserve the existing database under a different filename if you want rollback, initialise a fresh database, and run an explicit `/reindex` against the configured source directory. Check `/health` and test representative questions before switching clients to the rebuilt instance.
 
 
 ### Synchronous reindex I/O and shutdown
