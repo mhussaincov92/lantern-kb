@@ -319,6 +319,83 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_configured_read_timeout_ends_stalled_upstream_stream(self):
+        async def run():
+            disconnected = asyncio.Event()
+
+            async def handle(reader, writer):
+                try:
+                    await reader.readuntil(b"\\r\\n\\r\\n")
+                    writer.write(
+                        b"HTTP/1.1 200 OK\\r\\n"
+                        b"Content-Type: text/event-stream\\r\\n"
+                        b"Transfer-Encoding: chunked\\r\\n"
+                        b"Connection: close\\r\\n\\r\\n"
+                    )
+                    await writer.drain()
+                    await asyncio.sleep(0.2)
+                    writer.write(b"1\\r\\nx\\r\\n")
+                    await writer.drain()
+                except (ConnectionError, asyncio.CancelledError):
+                    disconnected.set()
+                finally:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except ConnectionError:
+                        pass
+
+            server = await asyncio.start_server(handle, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            try:
+                timeout = httpx.Timeout(connect=1.0, read=0.05, write=1.0, pool=1.0)
+                async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                    result = "".join(
+                        await _collect(
+                            kb.stream_ollama_chat(
+                                client,
+                                f"http://127.0.0.1:{port}/v1/chat/completions",
+                                {"stream": True},
+                            )
+                        )
+                    )
+                self.assertIn("ReadTimeout", result)
+                self.assertTrue(result.endswith("data: [DONE]\\n\\n"))
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        asyncio.run(run())
+
+    def test_lifespan_closes_async_client_and_recreates_sync_sessions(self):
+        async def run():
+            application = SimpleNamespace(state=SimpleNamespace())
+            with patch.object(kb, "initialise_database"), patch.object(
+                kb, "rebuild_and_publish_cache"
+            ), patch.object(kb, "OLLAMA_READ_TIMEOUT", 0.125):
+                async with kb.app_lifespan(application):
+                    client = application.state.ollama_client
+                    self.assertFalse(client.is_closed)
+                    self.assertEqual(client.timeout.read, 0.125)
+                    old_session = kb.get_http_session()
+                    self.assertFalse(old_session._lantern_kb_closed)
+
+                self.assertTrue(client.is_closed)
+                self.assertTrue(old_session._lantern_kb_closed)
+
+                replacement = kb.get_http_session()
+                self.assertIsNot(replacement, old_session)
+                self.assertFalse(replacement._lantern_kb_closed)
+
+                # A second lifespan owns and closes the replacement session.
+                async with kb.app_lifespan(application):
+                    second_client = application.state.ollama_client
+                    self.assertFalse(second_client.is_closed)
+                self.assertTrue(second_client.is_closed)
+                self.assertTrue(replacement._lantern_kb_closed)
+
+        asyncio.run(run())
+
     def test_downstream_cancellation_closes_upstream_response(self):
         async def run():
             stream = _BlockingStream()
