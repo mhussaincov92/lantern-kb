@@ -1,8 +1,8 @@
 # Job 1 — Source-Specific Implementation Plan
 
-**Status:** PROPOSED IMPLEMENTATION PLAN — awaiting project-owner review  
+**Status:** IMPLEMENTATION IN PROGRESS — initial Job 1 implementation committed; local verification pending  
 **Working branch:** `job1-cache-refactor`  
-**Code status:** No implementation changes made  
+**Code status:** Initial cache-based implementation is now canonical in `lantern_kb.py`; regression tests added but not yet executed  
 **Database status:** No database changes made  
 **Scope:** Job 1 only — controlled ingestion, validated in-memory embedding cache, atomic cache generations, and retrieval performance.
 
@@ -308,3 +308,20 @@ These are implementation-review items, not permission to expand scope:
 - SQLite has not been modified.
 - No migration, deployment, or merge has occurred.
 - Next gate: project-owner review of this plan, especially corrupt-row policy and the live-database backup procedure. Only then begin implementation commits.
+
+
+## 10. Implementation progress
+
+The first implementation pass is committed on `job1-cache-refactor`:
+
+- `lantern_kb.py` is now the canonical server entry point and uses the immutable in-memory cache-generation implementation previously developed in `lantern_kbtry1.py`.
+- Startup initialises the existing schema and loads vectors from SQLite; it does not scan or import the documents folder.
+- Ordinary chat no longer calls document ingestion or rebuilds document embeddings. It embeds the query and searches one captured cache generation.
+- `/reindex` is the explicit ingestion route, rejects overlapping ingestion with HTTP 409, and publishes a replacement cache only after a successful ingestion and cache build.
+- Cache construction checks document-to-chunk coverage and rejects corrupt or dimension-incompatible vectors rather than publishing a silently incomplete index.
+- Streaming response lines are decoded safely when Requests yields bytes.
+- `lantern_kbtry1.py` is retained as a historical comparison copy and explicitly marked as not being the server entry point.
+- README instructions now describe explicit reindexing and the cache lifecycle.
+- Offline regression tests are present in `tests/test_cache_generation.py`.
+
+**Verification still outstanding:** the repository connector can commit and retrieve source, but this pass has not executed Python or the test suite in the user's Windows environment. Run `uv run python -m unittest discover -s tests -v` in a local checkout before deploying. No live database has been opened, modified, backed up, or migrated by this repository work.
