@@ -1377,8 +1377,13 @@ async def chat_completions(request: Request):
                     return
 
                 for line in response.iter_lines(decode_unicode=True):
-                    if line is not None:
-                        yield line + "\n"
+                    if line is None:
+                        continue
+                    # Requests may still yield bytes when the upstream response
+                    # has no declared encoding, even with decode_unicode=True.
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8", errors="replace")
+                    yield line + "\n"
         except requests.RequestException as exc:
             log.exception("Streaming request to Ollama failed")
             yield (
@@ -1398,5 +1403,5 @@ async def chat_completions(request: Request):
 if __name__ == "__main__":
     import uvicorn
 
-    initialise_database()
+    # FastAPI startup performs schema initialisation and cache loading.
     uvicorn.run(app, host="0.0.0.0", port=8080)
