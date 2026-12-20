@@ -417,3 +417,14 @@ This section records the state after the original Job 1 and Job 2 work described
 6. The project is licensed under MIT, matching the Android Lantern client. The root `LICENSE` file and README license declaration are now present.
 7. Decide whether the distribution metadata version (`pyproject.toml` 2.0.0) should track the FastAPI application version (2.0.5). They currently differ; this has deliberately not been changed without an agreed versioning policy.
 8. Keep the repository private until the separate historical-content/privacy audit and any required GitHub history cleanup are complete.
+
+
+### Optional Bearer authentication milestone — 2026-12-20
+
+- Added optional inbound proxy authentication through the `LANTERN_KB_API_KEY` environment variable. When configured, every HTTP route requires a matching Bearer token and returns HTTP 401 with a Bearer challenge when absent or invalid.
+- Kept inbound proxy access credentials separate from upstream provider credentials. `UPSTREAM_API_KEY` takes precedence for upstream calls and is never sourced from the proxy-access token.
+- When proxy authentication is disabled and no server-side upstream key is configured, an incoming client Bearer token may be forwarded only to explicitly configured compatible chat/model-list endpoints. It is not forwarded to default local Ollama endpoints.
+- Added regression coverage for open mode, required/valid/invalid client credentials, upstream-key precedence, safe per-client forwarding, and preventing proxy-key leakage upstream.
+- Android source remains read-only. Its existing optional Bearer API-key field is compatible with manually configured proxy access; automatic discovery probes remain unauthenticated.
+- Security note: the default listener binds all interfaces, so deployments exposed beyond a trusted network should configure a proxy key and use HTTPS or a secure tunnel. Secrets remain environment-only, not JSON configuration.
+- Verification is pending the Windows CI run triggered by these commits; do not treat this milestone as complete until all jobs pass.
