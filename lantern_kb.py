@@ -95,8 +95,9 @@ _models_cache: tuple[float, tuple[str, ...]] | None = None
 
 def get_http_session() -> requests.Session:
     session = getattr(_thread_http, "session", None)
-    if session is None:
+    if session is None or getattr(session, "_lantern_kb_closed", False):
         session = requests.Session()
+        session._lantern_kb_closed = False
         _thread_http.session = session
         with _http_sessions_lock:
             _http_sessions.add(session)
@@ -133,6 +134,7 @@ async def app_lifespan(application: FastAPI):
                 _http_sessions.clear()
             for session in sessions:
                 try:
+                    session._lantern_kb_closed = True
                     session.close()
                 except Exception:
                     log.exception("Failed to close an Ollama HTTP session")
