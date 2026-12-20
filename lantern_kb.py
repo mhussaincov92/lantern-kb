@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -41,43 +42,219 @@ from pypdf import PdfReader
 # Configuration
 # ---------------------------------------------------------------------------
 
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
-DEFAULT_MODEL = os.getenv(
-    "DEFAULT_MODEL", "huihui_ai/gemma-4-abliterated:E4b-qat"
+# Resolve paths beside the script during development and beside the executable
+# when packaged (for example, by PyInstaller). This keeps config and data out
+# of PyInstaller's temporary extraction directory.
+APP_DIR = Path(
+    sys.executable if getattr(sys, "frozen", False) else __file__
+).resolve().parent
+CONFIG_FILE = Path(
+    os.getenv("LANTERN_KB_CONFIG", str(APP_DIR / "lantern_kb.json"))
+).expanduser()
+if not CONFIG_FILE.is_absolute():
+    CONFIG_FILE = APP_DIR / CONFIG_FILE
+
+DEFAULT_CONFIG = {
+    "paths": {
+        "documents_directory": "docs",
+        "database_file": "lantern_knowledge.sqlite3",
+    },
+    "server": {"host": "0.0.0.0", "port": 8080},
+    "upstream": {
+        "ollama_url": "http://127.0.0.1:11434",
+        "embedding_model": "nomic-embed-text",
+        "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
+        "fallback_models": [
+            "huihui_ai/gemma-4-abliterated:E4b-qat",
+            "gemma4:e4b",
+        ],
+    },
+    "retrieval": {
+        "chunk_size": 850,
+        "chunk_step": 700,
+        "minimum_similarity": 0.42,
+        "top_k": 5,
+        "embedding_retries": 3,
+        "retry_backoff_seconds": 1.0,
+        "embedding_commit_batch_size": 4,
+    },
+    "timeouts": {
+        "connect_seconds": 10,
+        "chat_read_seconds": 180,
+        "model_list_cache_seconds": 10,
+        "query_embedding_seconds": 60,
+        "document_embedding_read_seconds": 120,
+    },
+    "logging": {"level": "INFO"},
+}
+
+
+def _load_config() -> dict:
+    if not CONFIG_FILE.is_file():
+        return {}
+    try:
+        with CONFIG_FILE.open("r", encoding="utf-8") as handle:
+            loaded = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Could not read configuration file {CONFIG_FILE}: {exc}"
+        ) from exc
+    if not isinstance(loaded, dict):
+        raise RuntimeError(
+            f"Configuration file {CONFIG_FILE} must contain a JSON object."
+        )
+    for section in ("paths", "server", "upstream", "retrieval", "timeouts", "logging"):
+        if section in loaded and not isinstance(loaded[section], dict):
+            raise RuntimeError(
+                f"Configuration section '{section}' in {CONFIG_FILE} must be an object."
+            )
+    return loaded
+
+
+CONFIG = _load_config()
+
+
+def _setting(section: str, key: str, env_name: str, default, cast):
+    raw = os.getenv(env_name)
+    if raw is None:
+        raw = CONFIG.get(section, {}).get(key, default)
+    try:
+        return cast(raw)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Invalid value for {section}.{key} ({env_name}): {raw!r}"
+        ) from exc
+
+
+def _configured_path(
+    key: str, env_name: str, default: str, base_directory: Path
+) -> Path:
+    raw = os.getenv(env_name)
+    if raw is None:
+        raw = CONFIG.get("paths", {}).get(key, default)
+    path = Path(os.path.expandvars(os.path.expanduser(str(raw))))
+    return path if path.is_absolute() else base_directory / path
+
+
+def ensure_config_file() -> None:
+    """Create the starter config on first run without overwriting user settings."""
+    if CONFIG_FILE.exists():
+        return
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = CONFIG_FILE.with_name(
+        f"{CONFIG_FILE.name}.{os.getpid()}.tmp"
+    )
+    try:
+        temporary.write_text(
+            json.dumps(DEFAULT_CONFIG, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            temporary.replace(CONFIG_FILE)
+        except FileExistsError:
+            # Another instance created the file at the same time.
+            pass
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            log.warning("Could not remove temporary config file %s", temporary)
+
+
+BASE_DIR = Path(
+    os.path.expandvars(
+        os.path.expanduser(os.getenv("LANTERN_KB_DIR", str(APP_DIR)))
+    )
 )
-FALLBACK_MODELS = [
+if not BASE_DIR.is_absolute():
+    BASE_DIR = APP_DIR / BASE_DIR
+
+DOCS_DIR = _configured_path(
+    "documents_directory", "DOCS_DIR", "docs", BASE_DIR
+)
+DATABASE_FILE = _configured_path(
+    "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", BASE_DIR
+)
+
+OLLAMA_URL = _setting(
+    "upstream", "ollama_url", "OLLAMA_URL", "http://127.0.0.1:11434", str
+).rstrip("/")
+EMBED_MODEL = _setting(
+    "upstream", "embedding_model", "EMBED_MODEL", "nomic-embed-text", str
+)
+DEFAULT_MODEL = _setting(
+    "upstream",
+    "default_model",
+    "DEFAULT_MODEL",
     "huihui_ai/gemma-4-abliterated:E4b-qat",
-    "gemma4:e4b",
-]
-
-BASE_DIR = Path(os.getenv("LANTERN_KB_DIR", Path(__file__).resolve().parent))
-DOCS_DIR = Path(os.getenv("DOCS_DIR", BASE_DIR / "docs"))
-DATABASE_FILE = Path(
-    os.getenv("KB_DATABASE", BASE_DIR / "lantern_knowledge.sqlite3")
+    str,
 )
+FALLBACK_MODELS = CONFIG.get("upstream", {}).get(
+    "fallback_models",
+    [
+        "huihui_ai/gemma-4-abliterated:E4b-qat",
+        "gemma4:e4b",
+    ],
+)
+if not isinstance(FALLBACK_MODELS, list) or not all(
+    isinstance(model, str) and model.strip() for model in FALLBACK_MODELS
+):
+    raise RuntimeError("upstream.fallback_models must be a list of non-empty strings.")
 
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "850"))
-CHUNK_STEP = int(os.getenv("CHUNK_STEP", "700"))
-MIN_SIMILARITY_SCORE = float(os.getenv("MIN_SIMILARITY_SCORE", "0.42"))
-TOP_K = int(os.getenv("TOP_K", "5"))
-EMBED_MAX_RETRIES = int(os.getenv("EMBED_MAX_RETRIES", "3"))
-EMBED_RETRY_BACKOFF = float(os.getenv("EMBED_RETRY_BACKOFF", "1.0"))
-EMBED_COMMIT_BATCH_SIZE = max(1, int(os.getenv("EMBED_COMMIT_BATCH_SIZE", "4")))
-OLLAMA_CONNECT_TIMEOUT = max(0.1, float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "10")))
-OLLAMA_READ_TIMEOUT = max(1.0, float(os.getenv("OLLAMA_READ_TIMEOUT", "180")))
-MODEL_LIST_CACHE_TTL = max(0.0, float(os.getenv("MODEL_LIST_CACHE_TTL", "10")))
-QUERY_EMBED_TIMEOUT = max(1.0, float(os.getenv("QUERY_EMBED_TIMEOUT", "60")))
+CHUNK_SIZE = _setting("retrieval", "chunk_size", "CHUNK_SIZE", 850, int)
+CHUNK_STEP = _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int)
+MIN_SIMILARITY_SCORE = _setting(
+    "retrieval", "minimum_similarity", "MIN_SIMILARITY_SCORE", 0.42, float
+)
+TOP_K = _setting("retrieval", "top_k", "TOP_K", 5, int)
+EMBED_MAX_RETRIES = _setting(
+    "retrieval", "embedding_retries", "EMBED_MAX_RETRIES", 3, int
+)
+EMBED_RETRY_BACKOFF = _setting(
+    "retrieval", "retry_backoff_seconds", "EMBED_RETRY_BACKOFF", 1.0, float
+)
+EMBED_COMMIT_BATCH_SIZE = max(
+    1,
+    _setting(
+        "retrieval", "embedding_commit_batch_size",
+        "EMBED_COMMIT_BATCH_SIZE", 4, int
+    ),
+)
+OLLAMA_CONNECT_TIMEOUT = max(
+    0.1, _setting("timeouts", "connect_seconds", "OLLAMA_CONNECT_TIMEOUT", 10, float)
+)
+OLLAMA_READ_TIMEOUT = max(
+    1.0, _setting("timeouts", "chat_read_seconds", "OLLAMA_READ_TIMEOUT", 180, float)
+)
+MODEL_LIST_CACHE_TTL = max(
+    0.0,
+    _setting(
+        "timeouts", "model_list_cache_seconds", "MODEL_LIST_CACHE_TTL", 10, float
+    ),
+)
+QUERY_EMBED_TIMEOUT = max(
+    1.0,
+    _setting(
+        "timeouts", "query_embedding_seconds", "QUERY_EMBED_TIMEOUT", 60, float
+    ),
+)
 DOCUMENT_EMBED_READ_TIMEOUT = max(
-    1.0, float(os.getenv("DOCUMENT_EMBED_READ_TIMEOUT", "120"))
+    1.0,
+    _setting(
+        "timeouts", "document_embedding_read_seconds",
+        "DOCUMENT_EMBED_READ_TIMEOUT", 120, float
+    ),
 )
+SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str)
+SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
+LOG_LEVEL = _setting("logging", "level", "LOG_LEVEL", "INFO", str).upper()
 
 SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json"
 }
 
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    level=LOG_LEVEL,
     format="%(asctime)s %(levelname)s %(message)s",
 )
 log = logging.getLogger("lantern-kb")
@@ -132,6 +309,7 @@ async def app_lifespan(application: FastAPI):
         application.state.ollama_client = client
         application.state.models_cache = None
         application.state.models_cache_lock = asyncio.Lock()
+        ensure_config_file()
         initialise_database()
         try:
             rebuild_and_publish_cache(EMBED_MODEL)
@@ -1822,4 +2000,5 @@ if __name__ == "__main__":
     import uvicorn
 
     # FastAPI startup performs schema initialisation and cache loading.
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    ensure_config_file()
+    uvicorn.run(app, host=SERVER_HOST, port=SERVER_PORT)
