@@ -4,7 +4,7 @@ import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -67,7 +67,7 @@ class UpstreamStreamingTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=transport) as upstream:
                 kb.app.state.ollama_client = upstream
                 inbound = httpx.ASGITransport(app=kb.app)
-                with patch.object(kb, "retrieve", return_value=("", None)), patch.object(
+                with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("", None))), patch.object(
                     kb, "OLLAMA_URL", "http://ollama.test"
                 ):
                     async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
@@ -240,6 +240,41 @@ class UpstreamStreamingTests(unittest.TestCase):
             self.assertIn("model unavailable", result)
             self.assertTrue(result.endswith("data: [DONE]\n\n"))
             self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_async_query_embedding_returns_valid_vector(self):
+        async def run():
+            class EmbeddingTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        json={"embedding": [3.0, 4.0, 0.0]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=EmbeddingTransport()) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    vector = await kb.embed_text_async("test query", client)
+            self.assertEqual(vector.tolist(), [3.0, 4.0, 0.0])
+
+        asyncio.run(run())
+
+    def test_async_query_embedding_cancels_and_closes_upstream(self):
+        async def run():
+            stream = _BlockingStream()
+            transport = _SingleResponseTransport(200, stream)
+            async with httpx.AsyncClient(transport=transport) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    task = asyncio.create_task(kb.embed_text_async("test query", client))
+                    await asyncio.wait_for(stream.started.wait(), timeout=1.0)
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    await asyncio.wait_for(stream.closed.wait(), timeout=1.0)
 
         asyncio.run(run())
 
