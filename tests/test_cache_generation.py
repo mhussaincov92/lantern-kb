@@ -581,8 +581,11 @@ class CacheGenerationTests(unittest.TestCase):
         # A new process has no in-memory cache generation. Startup must reject
         # the incomplete SQLite index rather than publish a partial cache.
         kb._cache_state = kb.CacheRuntimeState()
-        with self.assertRaisesRegex(ValueError, "stored chunk"):
-            kb.rebuild_and_publish_cache("test-embed")
+        with patch.object(kb, "CHUNK_SIZE", 10), patch.object(
+            kb, "CHUNK_STEP", 10
+        ):
+            with self.assertRaisesRegex(ValueError, "stored chunk"):
+                kb.rebuild_and_publish_cache("test-embed")
         self.assertIsNone(kb.get_active_cache()[0])
 
         # A later reindex must reuse the committed first chunk, embed only the
