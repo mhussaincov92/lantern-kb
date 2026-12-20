@@ -159,7 +159,7 @@ Environment variables:
 - `OLLAMA_READ_TIMEOUT` (default `180` seconds between upstream data reads)
 - `MODEL_LIST_CACHE_TTL` (default `10` seconds)
 - `QUERY_EMBED_TIMEOUT` (default `60` seconds per query-embedding attempt)
-- `QUERY_EMBED_TIMEOUT` (default `60` seconds per attempt)
+- `DOCUMENT_EMBED_READ_TIMEOUT` (default `120` seconds between document-embedding response data)
 
 ## Regression tests
 

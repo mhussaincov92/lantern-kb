@@ -575,6 +575,7 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
     generation rather than silently publishing a reduced search index.
     """
     with _cache_build_lock:
+        raise_if_shutting_down()
         db = connect_db(read_only=True)
         try:
             db.execute("BEGIN DEFERRED")
@@ -620,6 +621,7 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 (model_name,),
             )
             for document_row in coverage_cursor:
+                raise_if_shutting_down()
                 document_id = int(document_row["id"])
                 expected_pieces = split_into_chunks(document_row["extracted_text"])
                 stored_chunks = int(document_row["stored_chunks"])
@@ -683,7 +685,9 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 db.execute("COMMIT")
                 empty_matrix = np.empty((0, 0), dtype=np.float32)
                 empty_matrix.flags.writeable = False
+                raise_if_shutting_down()
                 with _publication_lock:
+                    raise_if_shutting_down()
                     gen_num = _cache_state.next_generation
                     _cache_state.next_generation += 1
                     generation = CacheGeneration(
@@ -722,6 +726,7 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 (model_name,),
             )
             for probe_row in probe_cursor:
+                raise_if_shutting_down()
                 probe_vec = decode_and_normalize_blob(
                     probe_row["embedding"],
                     None,
@@ -759,6 +764,7 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 (model_name,),
             )
             for row in scan_cursor:
+                raise_if_shutting_down()
                 cid = int(row["id"])
                 did = int(row["document_id"])
                 raw_blob = row["embedding"]
@@ -831,7 +837,9 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
         # Seal matrix as read-only before publication
         final_matrix.flags.writeable = False
 
+        raise_if_shutting_down()
         with _publication_lock:
+            raise_if_shutting_down()
             gen_num = _cache_state.next_generation
             _cache_state.next_generation += 1
             generation = CacheGeneration(
@@ -1534,6 +1542,7 @@ def reindex(force: bool = False):
 
     try:
         ingest_result = import_documents(force=force)
+        raise_if_shutting_down()
         published = False
 
         if ingest_result["status"] in {"imported", "unchanged"}:
