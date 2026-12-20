@@ -290,6 +290,100 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_model_list_returns_empty_catalogue_without_inventing_fallbacks(self):
+        async def run():
+            calls = []
+
+            class EmptyTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    calls.append(request.url.path)
+                    return httpx.Response(200, json={"models": []}, request=request)
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=EmptyTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 10.0
+                ):
+                    first = await kb.list_models(request)
+                    second = await kb.list_models(request)
+
+            self.assertEqual(first, {"object": "list", "data": []})
+            self.assertEqual(second, first)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(state.models_cache[1], ())
+
+        asyncio.run(run())
+
+    def test_model_list_failure_without_successful_cache_returns_502(self):
+        async def run():
+            class OfflineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(503, text="offline", request=request)
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=OfflineTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    with self.assertRaises(kb.HTTPException) as raised:
+                        await kb.list_models(request)
+
+            self.assertEqual(raised.exception.status_code, 502)
+            self.assertEqual(
+                raised.exception.detail,
+                "Could not retrieve the upstream model catalogue.",
+            )
+            self.assertIsNone(state.models_cache)
+
+        asyncio.run(run())
+
+    def test_model_list_uses_configured_timeout(self):
+        async def run():
+            class CaptureTimeoutTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    self.timeout = request.extensions["timeout"]
+                    return httpx.Response(
+                        200,
+                        json={"data": [{"id": "confirmed-model"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            transport = CaptureTimeoutTransport()
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "MODEL_LIST_URL", "https://provider.test/v1/models"), patch.object(
+                    kb, "MODEL_LIST_TIMEOUT", 17.0
+                ):
+                    result = await kb.list_models(request)
+
+            self.assertEqual(result["data"][0]["id"], "confirmed-model")
+            self.assertEqual(transport.timeout["read"], 17.0)
+            self.assertEqual(transport.timeout["connect"], 17.0)
+
+        asyncio.run(run())
+
     def test_sse_blank_lines_and_done_marker_are_preserved(self):
         async def run():
             raw = (
