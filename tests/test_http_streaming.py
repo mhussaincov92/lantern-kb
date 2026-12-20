@@ -334,7 +334,6 @@ class UpstreamStreamingTests(unittest.TestCase):
                     await asyncio.sleep(0.2)
                     writer.write(b"1\r\nx\r\n")
                     await writer.drain()
-                except (ConnectionError, asyncio.CancelledError):
                 finally:
                     writer.close()
                     try:
