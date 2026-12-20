@@ -414,6 +414,6 @@ This section records the state after the original Job 1 and Job 2 work described
 3. Packaged CI now validates a separate SQLite backup copy, source-file deletion, restart, cache reconstruction, and representative retrieval from the restored copy. This does not replace a controlled Acer acceptance run.
 4. Plan a controlled Acer acceptance run only after a stopped-service backup is created and verified. Capture baseline and post-change memory, startup time, retrieval correctness, and response latency. Keep the battery/power-state investigation separate until a repeatable test is available.
 5. Do not overwrite, migrate, or deploy against the live `C:\\LanternKB` database merely because CI passes.
-6. Before a public release, choose and add an explicit project license. The repository currently has no `LICENSE` file and GitHub reports no license metadata; do not choose one on the owner's behalf.
+6. The project is licensed under MIT, matching the Android Lantern client. The root `LICENSE` file and README license declaration are now present.
 7. Resolve the existing version mismatch (`pyproject.toml` 2.0.0 versus FastAPI application version 2.0.5) only after agreeing the project's versioning policy. It remains deliberately untouched.
 8. Keep the repository private until the separate historical-content/privacy audit and any required GitHub history cleanup are complete.
