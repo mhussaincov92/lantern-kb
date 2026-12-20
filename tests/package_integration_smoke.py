@@ -85,12 +85,14 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
     chat_stream_started = threading.Event()
     chat_stream_closed = threading.Event()
     release_chat_stream = threading.Event()
+    chat_payload: dict | None = None
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
 
         if self.path == "/v1/chat/completions":
+            type(self).chat_payload = payload
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Transfer-Encoding", "chunked")
@@ -527,6 +529,17 @@ def main() -> int:
             raise AssertionError(
                 f"Packaged chat stream did not start successfully: "
                 f"status={chat_status}, body={bytes(chat_body)!r}, errors={chat_errors!r}"
+            )
+        captured_payload = EmbeddingHandler.chat_payload or {}
+        system_context = "\\n".join(
+            str(message.get("content", ""))
+            for message in captured_payload.get("messages", [])
+            if isinstance(message, dict) and message.get("role") == "system"
+        )
+        if not any(text in system_context for text in (PDF_TEXT, DOCX_TEXT, SHUTDOWN_TEXT)):
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError(
+                "The restarted service did not retrieve imported text from the separate SQLite backup copy."
             )
 
         stop_process(process)
