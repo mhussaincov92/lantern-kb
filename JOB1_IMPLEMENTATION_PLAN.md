@@ -375,14 +375,14 @@ The first implementation batch on Job 2:
 
 ### Job 2 items still open — reviewed 2026-12-20
 
-- **Active-request graceful shutdown:** verified by Windows CI run 50673306742 (commit `97fccad`). The packaged executable held an embedding request open, received Ctrl+Break, completed `/reindex`, published the replacement cache, passed SQLite `PRAGMA integrity_check`, retained all three documents, and logged application shutdown completion.
-- **Active chat-stream shutdown:** verified by Windows CI run 50673306742 (commit `97fccad`). The packaged executable was shut down with a chat response actively streaming; the downstream client disconnected, the HTTPX upstream response closed, Uvicorn completed application shutdown, and SQLite integrity remained OK. The completed runner log reported no orphan processes.
+- **Active-request graceful shutdown:** verified by Windows CI run 50673730626 (commit `85e9935`). The packaged executable held an embedding request open, received Ctrl+Break, completed `/reindex`, published the replacement cache, passed SQLite `PRAGMA integrity_check`, retained all three documents, and logged application shutdown completion.
+- **Active chat-stream shutdown:** verified by Windows CI run 50673730626 (commit `85e9935`). The packaged executable was shut down with a chat response actively streaming; the downstream client disconnected, the HTTPX upstream response closed, Uvicorn completed application shutdown, and SQLite integrity remained OK. The completed runner log reported no orphan processes.
 - **Windows battery behaviour:** still unverified; no power-state root cause has been established.
 - **Packaging version mismatch:** `pyproject.toml` says 2.0.0 while FastAPI reports 2.0.5. Keep deferred until separately addressed.
 
 The following acceptance scenario is also verified:
 
-- **Separate SQLite backup recovery:** after stopping the packaged server, the test uses SQLite's online backup API to create a separate database copy. It deletes the original source documents, changes the runtime config to point to the backup copy, restarts the executable, and verifies all three documents, chunks, extracted text, and cache vectors are available. The original database remains present and the backup passes `PRAGMA integrity_check`. This is isolated CI data; the user's live database is never touched.
+- **Separate SQLite backup recovery and retrieval:** after stopping the packaged server, the test uses SQLite's online backup API to create a separate database copy. It deletes the original source documents, changes the runtime config to point to the backup copy, restarts the executable, and verifies all three documents, chunks, extracted text, and cache vectors are available. It then sends a real chat request and verifies that retrieved source text from the backup is injected as reference context. The original database remains present and the backup passes `PRAGMA integrity_check`. This is isolated CI data; the user's live database is never touched.
 
 The following historical Job 2 items are now covered:
 
@@ -409,8 +409,8 @@ This section records the state after the original Job 1 and Job 2 work described
 
 ### Remaining release gates
 
-1. Continue offline regression and static review, including configuration path handling, endpoint compatibility, startup/shutdown, and packaging preparation.
-2. Prepare a documented backup and rollback procedure for the authoritative SQLite database. The live service must be stopped and its SQLite state backed up coherently; verify the backup and SHA-256 before any experimental write-capable test. Source documents provide a rebuild route only while they still exist; they are not a substitute for protecting the database.
-3. Validate the database on a separate read-only copy first: integrity, schema, document/chunk counts, embedding model and dimensions, cache loading, and representative retrieval queries.
-4. Only after those gates pass, plan a controlled Acer acceptance run with baseline and post-change memory, startup time, retrieval correctness, and response latency measurements.
-5. Do not overwrite, migrate, or deploy against the live `C:\\LanternKB` database merely because offline tests pass.
+1. Continue static review of configuration paths, endpoint compatibility, model-list metadata, and packaging edge cases. The Windows CI suite currently passes 53 offline regression tests.
+2. The PowerShell backup/restore procedure is now documented in `BACKUP_AND_RESTORE.md`; it uses SQLite's online-backup API, integrity checks, SHA-256 verification, and safe sidecar handling.
+3. Packaged CI now validates a separate SQLite backup copy, source-file deletion, restart, cache reconstruction, and representative retrieval from the restored copy. This does not replace a controlled Acer acceptance run.
+4. Plan a controlled Acer acceptance run only after a stopped-service backup is created and verified. Capture baseline and post-change memory, startup time, retrieval correctness, and response latency. Keep the battery/power-state investigation separate until a repeatable test is available.
+5. Do not overwrite, migrate, or deploy against the live `C:\\LanternKB` database merely because CI passes.
