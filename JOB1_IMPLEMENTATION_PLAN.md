@@ -409,7 +409,7 @@ This section records the state after the original Job 1 and Job 2 work described
 
 ### Remaining release gates
 
-1. Continue static review of configuration paths, endpoint compatibility, model-list metadata, and packaging edge cases. The Windows CI suite currently passes 53 offline regression tests.
+1. Continue static review of configuration paths, endpoint compatibility, model-list metadata, and packaging edge cases. The Windows CI suite currently passes 55 offline regression tests.
 2. The PowerShell backup/restore procedure is now documented in `BACKUP_AND_RESTORE.md`; it uses SQLite's online-backup API, integrity checks, SHA-256 verification, and safe sidecar handling.
 3. Packaged CI now validates a separate SQLite backup copy, source-file deletion, restart, cache reconstruction, and representative retrieval from the restored copy. This does not replace a controlled Acer acceptance run.
 4. Plan a controlled Acer acceptance run only after a stopped-service backup is created and verified. Capture baseline and post-change memory, startup time, retrieval correctness, and response latency. Keep the battery/power-state investigation separate until a repeatable test is available.
