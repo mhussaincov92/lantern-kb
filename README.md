@@ -83,6 +83,8 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 - Removing a file from `docs/` does **not** delete its imported knowledge.
 - Identical extracted text is stored only once, even if it is imported from
   differently named files.
+- Explicit reindex verifies extracted content hashes even when a file's size
+  and modification timestamp have not changed.
 - If a file changes, the new content is imported. The previous imported
   content is retained in the database as an older record.
 - Back up `lantern_knowledge.sqlite3`. It is now the durable knowledge store.
