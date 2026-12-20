@@ -16,6 +16,12 @@ on:
       - "**/*.md"
   workflow_dispatch:
 
+# Keep only the newest run for a branch/ref; this avoids spending Windows
+# runner minutes finishing builds for commits that have already been superseded.
+concurrency:
+  group: lanternkb-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
