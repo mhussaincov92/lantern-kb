@@ -35,7 +35,7 @@ installed.
 ```powershell
 $Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
 $BackupDirectory = 'C:\LanternKB\backups'
-$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $Backup = Join-Path $BackupDirectory "lantern_knowledge-$Stamp.sqlite3"
 
 New-Item -ItemType Directory -Force -Path $BackupDirectory | Out-Null
@@ -120,7 +120,7 @@ running.
 
    ```powershell
    $Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
-   $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+   $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
    $SidecarArchive = "C:\LanternKB\recovery-sidecars-$Stamp"
    New-Item -ItemType Directory -Force -Path $SidecarArchive | Out-Null
 
