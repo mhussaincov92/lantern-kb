@@ -1,5 +1,7 @@
 # Lantern Knowledge Base — SQLite refactor
 
+**License:** MIT. See [LICENSE](LICENSE). LanternKB is intended to be usable, modifiable, redistributable, and extensible, subject to the MIT copyright and permission notice.
+
 This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for imported document text, chunk metadata, and embeddings. **SQLite is the authoritative knowledge store.** Once documents have been imported, their extracted content, chunks, and embeddings remain in SQLite independently of the original files. The source documents are an additional import/rebuild source while they remain available.
 
 ## Files
