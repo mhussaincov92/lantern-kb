@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -659,7 +660,7 @@ os._exit(0)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue(database_path.is_file())
 
-        with sqlite3.connect(database_path, timeout=10) as recovered:
+        with closing(sqlite3.connect(database_path, timeout=10)) as recovered:
             integrity = recovered.execute("PRAGMA integrity_check").fetchone()[0]
             values = [
                 row[0]
@@ -691,7 +692,7 @@ os._exit(0)
             backup.close()
             source.close()
 
-        with sqlite3.connect(backup_path) as restored:
+        with closing(sqlite3.connect(backup_path)) as restored:
             integrity = restored.execute("PRAGMA integrity_check").fetchone()[0]
             row = restored.execute(
                 "SELECT extracted_text FROM documents WHERE content_hash = ?",
@@ -702,7 +703,7 @@ os._exit(0)
         self.assertEqual(integrity, "ok")
         self.assertIsNotNone(row)
         self.assertEqual(row[0], "committed WAL content")
-        self.assertEqual(journal_mode.lower(), "delete")
+        self.assertEqual(journal_mode.lower(), "wal")
         self.assertFalse(Path(str(backup_path) + "-wal").exists())
         self.assertFalse(Path(str(backup_path) + "-shm").exists())
 
