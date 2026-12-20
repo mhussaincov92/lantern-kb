@@ -411,9 +411,10 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
     Construct a validated, immutable CacheGeneration from one consistent SQLite
     read transaction and atomically publish it.
 
-    Policy: isolated malformed/non-finite/zero-norm rows are skipped with a
-    warning (counted in skipped_corrupt_rows); mixed vector dimensions across
-    valid rows fail the generation rather than silently mixing dimensions.
+    Every non-empty document must have exactly the expected number of
+    chunks for the configured chunking settings. Every stored vector must be
+    valid and dimension-consistent; incomplete or corrupt data fails the
+    generation rather than silently publishing a reduced search index.
     """
     with _cache_build_lock:
         db = connect_db(read_only=True)
@@ -425,6 +426,30 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 (model_name,),
             ).fetchone()
             total_rows = int(row_count_row["cnt"]) if row_count_row else 0
+
+            # Validate document-to-chunk coverage in the same SQLite snapshot.
+            # This catches interrupted imports and partially embedded documents,
+            # not just the special case where the entire chunks table is empty.
+            coverage_cursor = db.execute(
+                """
+                SELECT d.id, d.extracted_text, COUNT(c.id) AS stored_chunks
+                FROM documents AS d
+                LEFT JOIN chunks AS c
+                    ON c.document_id = d.id AND c.embedding_model = ?
+                GROUP BY d.id, d.extracted_text
+                ORDER BY d.id
+                """,
+                (model_name,),
+            )
+            for document_row in coverage_cursor:
+                expected_chunks = len(split_into_chunks(document_row["extracted_text"]))
+                stored_chunks = int(document_row["stored_chunks"])
+                if stored_chunks != expected_chunks:
+                    raise ValueError(
+                        f"Document {int(document_row['id'])} has {stored_chunks} "
+                        f"stored chunk(s), expected {expected_chunks} for model="
+                        f"{model_name}; run POST /reindex"
+                    )
 
             if total_rows == 0:
                 # An empty chunks table is only a valid empty cache when there
@@ -497,7 +522,6 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                     break
 
             if expected_dim is None or expected_dim <= 0:
-                db.execute("COMMIT")
                 raise ValueError(
                     f"No valid embeddings found among {total_rows} row(s) for model={model_name}"
                 )
@@ -534,7 +558,6 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                     if len(raw_bytes) > 0 and (len(raw_bytes) % 4) == 0:
                         row_dim = len(raw_bytes) // 4
                         if row_dim != expected_dim:
-                            db.execute("COMMIT")
                             raise ValueError(
                                 f"Mixed embedding dimensions in SQLite for model={model_name}: "
                                 f"expected {expected_dim}, got {row_dim} at chunk={cid}"
@@ -544,8 +567,10 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                     raw_blob, expected_dim, cid, did
                 )
                 if norm_vec is None:
-                    skipped_corrupt += 1
-                    continue
+                    raise ValueError(
+                        f"Corrupt embedding at chunk={cid}, document={did}; "
+                        f"refusing to publish an incomplete cache"
+                    )
 
                 if valid_idx >= total_rows:
                     db.execute("COMMIT")
