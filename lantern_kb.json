@@ -1,0 +1,38 @@
+{
+  "paths": {
+    "documents_directory": "docs",
+    "database_file": "lantern_knowledge.sqlite3"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8080
+  },
+  "upstream": {
+    "ollama_url": "http://127.0.0.1:11434",
+    "embedding_model": "nomic-embed-text",
+    "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
+    "fallback_models": [
+      "huihui_ai/gemma-4-abliterated:E4b-qat",
+      "gemma4:e4b"
+    ]
+  },
+  "retrieval": {
+    "chunk_size": 850,
+    "chunk_step": 700,
+    "minimum_similarity": 0.42,
+    "top_k": 5,
+    "embedding_retries": 3,
+    "retry_backoff_seconds": 1.0,
+    "embedding_commit_batch_size": 4
+  },
+  "timeouts": {
+    "connect_seconds": 10,
+    "chat_read_seconds": 180,
+    "model_list_cache_seconds": 10,
+    "query_embedding_seconds": 60,
+    "document_embedding_read_seconds": 120
+  },
+  "logging": {
+    "level": "INFO"
+  }
+}
