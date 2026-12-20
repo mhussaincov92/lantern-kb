@@ -76,10 +76,6 @@ DEFAULT_CONFIG = {
         "model_list_url": "",
         "embedding_model": "nomic-embed-text",
         "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
-        "fallback_models": [
-            "huihui_ai/gemma-4-abliterated:E4b-qat",
-            "gemma4:e4b",
-        ],
     },
     "retrieval": {
         "chunk_size": 850,
@@ -94,6 +90,7 @@ DEFAULT_CONFIG = {
         "connect_seconds": 10,
         "chat_read_seconds": 180,
         "model_list_cache_seconds": 10,
+        "model_list_seconds": 10,
         "query_embedding_seconds": 60,
         "document_embedding_read_seconds": 120,
     },
@@ -259,21 +256,6 @@ if not EMBED_MODEL:
     raise RuntimeError("upstream.embedding_model must not be empty.")
 if not DEFAULT_MODEL:
     raise RuntimeError("upstream.default_model must not be empty.")
-FALLBACK_MODELS = CONFIG.get("upstream", {}).get(
-    "fallback_models",
-    [
-        "huihui_ai/gemma-4-abliterated:E4b-qat",
-        "gemma4:e4b",
-    ],
-)
-if (
-    not isinstance(FALLBACK_MODELS, list)
-    or not FALLBACK_MODELS
-    or not all(isinstance(model, str) and model.strip() for model in FALLBACK_MODELS)
-):
-    raise RuntimeError("upstream.fallback_models must be a non-empty list of non-empty strings.")
-FALLBACK_MODELS = list(dict.fromkeys(model.strip() for model in FALLBACK_MODELS))
-
 CHUNK_SIZE = _setting("retrieval", "chunk_size", "CHUNK_SIZE", 850, int)
 CHUNK_STEP = _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int)
 MIN_SIMILARITY_SCORE = _setting(
@@ -314,6 +296,10 @@ MODEL_LIST_CACHE_TTL = max(
     _setting(
         "timeouts", "model_list_cache_seconds", "MODEL_LIST_CACHE_TTL", 10, float
     ),
+)
+MODEL_LIST_TIMEOUT = max(
+    0.1,
+    _setting("timeouts", "model_list_seconds", "MODEL_LIST_TIMEOUT", 10, float),
 )
 QUERY_EMBED_TIMEOUT = max(
     1.0,
@@ -2109,7 +2095,7 @@ def reindex(force: bool = False):
 
 @app.get("/v1/models")
 async def list_models(request: Request) -> dict:
-    """Return a short-lived cached model list, using stale data during outages."""
+    """Return only upstream-confirmed models, with stale successful data during outages."""
     now = time.monotonic()
     client_scoped = _uses_client_scoped_model_list(request)
     async with request.app.state.models_cache_lock:
@@ -2124,7 +2110,7 @@ async def list_models(request: Request) -> dict:
                 model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
                 response = await client.get(
                     model_list_url,
-                    timeout=3.0,
+                    timeout=MODEL_LIST_TIMEOUT,
                     headers=_upstream_auth_headers(request, "models"),
                 )
                 response.raise_for_status()
@@ -2139,6 +2125,7 @@ async def list_models(request: Request) -> dict:
                         "Model-list response must contain a 'data' or 'models' array."
                     )
                 models = []
+                seen = set()
                 for item in entries:
                     if not isinstance(item, dict):
                         continue
@@ -2148,29 +2135,34 @@ async def list_models(request: Request) -> dict:
                         or item.get("model")
                         or ""
                     )
-                    if name and "embed" not in str(name).lower():
-                        models.append(str(name))
+                    name = str(name).strip()
+                    if (
+                        name
+                        and "embed" not in name.lower()
+                        and name not in seen
+                    ):
+                        models.append(name)
+                        seen.add(name)
+                # Cache successful results, including an empty catalogue. An
+                # empty list is meaningful and must not trigger fabricated models.
                 if not client_scoped:
                     request.app.state.models_cache = (time.monotonic(), tuple(models))
-            except Exception:
+            except Exception as exc:
                 log.warning(
-                    "Could not retrieve Ollama model list; using stale cache or fallback models.",
+                    "Could not retrieve upstream model list; serving the last "
+                    "successfully discovered catalogue when available.",
                     exc_info=True,
                 )
-                if cached is not None and cached[1]:
-                    # Back off failed discovery attempts for one cache TTL;
-                    # keep serving the last known list without hammering Ollama.
+                if cached is not None:
+                    # A cached empty catalogue is still a successful discovery.
+                    # Refresh the timestamp to back off repeated failed requests.
                     request.app.state.models_cache = (time.monotonic(), cached[1])
                     models = list(cached[1])
                 else:
-                    models = list(FALLBACK_MODELS)
-                    if not client_scoped:
-                        request.app.state.models_cache = (
-                            time.monotonic(), tuple(FALLBACK_MODELS)
-                        )
-
-    if not models:
-        models = list(FALLBACK_MODELS)
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Could not retrieve the upstream model catalogue.",
+                    ) from exc
 
     return {
         "object": "list",
@@ -2178,8 +2170,7 @@ async def list_models(request: Request) -> dict:
             {
                 "id": model,
                 "object": "model",
-                # Lantern uses these standard availability hints to distinguish
-                # models the proxy can currently serve from unloaded catalogues.
+                # Preserve Lantern's availability metadata for confirmed models.
                 "cached": True,
                 "loaded": True,
             }
