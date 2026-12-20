@@ -35,6 +35,7 @@ from pypdf.generic import (
 PDF_TEXT = "Packaged PDF ingestion preserves this searchable sentence."
 DOCX_TEXT = "Packaged DOCX ingestion preserves this searchable sentence."
 TABLE_TEXT = "Frozen executable table content | extracted successfully"
+SHUTDOWN_TEXT = "Graceful shutdown preserves an in-flight embedding and SQLite commit."
 EMBEDDING = [1.0, 0.0, 0.0]
 
 
@@ -74,6 +75,9 @@ def create_searchable_pdf(path: Path, text: str) -> None:
 
 class EmbeddingHandler(BaseHTTPRequestHandler):
     requests_seen = 0
+    block_next_request = threading.Event()
+    request_started = threading.Event()
+    release_request = threading.Event()
 
     def do_POST(self) -> None:
         if self.path != "/api/embeddings":
@@ -86,6 +90,12 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
             return
 
         type(self).requests_seen += 1
+        if type(self).block_next_request.is_set():
+            type(self).block_next_request.clear()
+            type(self).request_started.set()
+            if not type(self).release_request.wait(timeout=10):
+                self.send_error(504, "test did not release the controlled embedding request")
+                return
         body = json.dumps({"embedding": EMBEDDING}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -258,12 +268,68 @@ def main() -> int:
         if not healthy.get("cache_ready") or healthy.get("cached_rows") != 2:
             raise AssertionError(f"Cache not ready after ingestion: {healthy}")
 
+        # Hold one real document-embedding request open, signal the packaged
+        # server to stop, then release Ollama. Uvicorn must let the active
+        # /reindex request finish before closing the application lifespan.
+        shutdown_path = docs_dir / "shutdown-reference.txt"
+        shutdown_path.write_text(SHUTDOWN_TEXT, encoding="utf-8")
+        EmbeddingHandler.request_started.clear()
+        EmbeddingHandler.release_request.clear()
+        EmbeddingHandler.block_next_request.set()
+        reindex_result: dict | None = None
+        reindex_errors: list[BaseException] = []
+
+        def run_blocked_reindex() -> None:
+            nonlocal reindex_result
+            try:
+                reindex_result = request_json(
+                    f"http://127.0.0.1:{app_port}/reindex", method="POST"
+                )
+            except BaseException as exc:
+                reindex_errors.append(exc)
+
+        reindex_thread = threading.Thread(target=run_blocked_reindex, daemon=True)
+        reindex_thread.start()
+        if not EmbeddingHandler.request_started.wait(timeout=10):
+            EmbeddingHandler.release_request.set()
+            raise AssertionError("The controlled embedding request never started.")
+
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            process.terminate()
+        # Give the server a moment to enter graceful shutdown before allowing
+        # the in-flight upstream request to complete.
+        time.sleep(0.25)
+        EmbeddingHandler.release_request.set()
+        reindex_thread.join(timeout=10)
+        if reindex_thread.is_alive():
+            raise AssertionError("The in-flight /reindex request did not finish during shutdown.")
+        if reindex_errors:
+            raise AssertionError(f"In-flight /reindex failed during shutdown: {reindex_errors[0]}")
+        if not isinstance(reindex_result, dict) or reindex_result.get("status") != "imported":
+            raise AssertionError(f"In-flight /reindex did not complete successfully: {reindex_result}")
+        process.wait(timeout=15)
+        if process.returncode != 0:
+            detail = log_path.read_text(encoding="utf-8", errors="replace")
+            raise AssertionError(
+                f"Graceful shutdown exited with {process.returncode}. Log:\\n{detail}"
+            )
+        process = None
+
+        with sqlite3.connect(database_path) as db:
+            integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+            stored_count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        if integrity != "ok" or stored_count != 3:
+            raise AssertionError(
+                f"SQLite was not coherent after active-request shutdown: "
+                f"integrity={integrity!r}, documents={stored_count}"
+            )
+
         # Delete the originals and restart the frozen service. Startup must
         # rebuild its cache from SQLite alone, not from the source directory.
-        pdf_path.unlink()
-        docx_path.unlink()
-        stop_process(process)
-        process = None
+        for source in docs_dir.iterdir():
+            source.unlink()
 
         restarted_log = work_dir / "packaged-server-restarted.log"
         with restarted_log.open("w", encoding="utf-8") as restarted_handle:
@@ -277,10 +343,10 @@ def main() -> int:
             restarted_health = wait_for_health(app_port, process, restarted_log)
 
         if (
-            restarted_health.get("documents") != 2
-            or restarted_health.get("chunks") != 2
+            restarted_health.get("documents") != 3
+            or restarted_health.get("chunks") != 3
             or not restarted_health.get("cache_ready")
-            or restarted_health.get("cached_rows") != 2
+            or restarted_health.get("cached_rows") != 3
         ):
             raise AssertionError(
                 f"SQLite-backed restart did not restore the cache: {restarted_health}"
@@ -293,7 +359,7 @@ def main() -> int:
                     "SELECT extracted_text FROM documents ORDER BY filename"
                 )
             )
-        for expected_text in (PDF_TEXT, DOCX_TEXT, TABLE_TEXT):
+        for expected_text in (PDF_TEXT, DOCX_TEXT, TABLE_TEXT, SHUTDOWN_TEXT):
             if expected_text not in stored:
                 raise AssertionError(
                     f"SQLite did not retain {expected_text!r}. Stored text: {stored!r}"
@@ -302,6 +368,8 @@ def main() -> int:
         print("PASS: frozen EXE extracted and imported PDF and DOCX through /reindex")
         print("PASS: /reindex called the controlled local embedding endpoint")
         print("PASS: SQLite retained extracted text after source-file deletion")
+        print("PASS: graceful shutdown waited for an active /reindex embedding request")
+        print("PASS: SQLite integrity and committed document data survived active-request shutdown")
         print("PASS: restarted frozen EXE rebuilt a ready cache from SQLite")
         print(f"Verified database: {database_path}")
         return 0
