@@ -340,3 +340,36 @@ A second source review identified and addressed several cases not covered by a s
 - Regression coverage has expanded to include orphan chunks, incorrect offsets, same-size/same-timestamp source edits, partial reindex cache retention/readiness, non-blocking HTTP 409 behaviour, mixed vector dimensions, and missing-source retention.
 
 **Current test count:** 13 offline tests. The earlier five-test run passed against the preceding commit; the expanded suite must be run locally after pulling the latest branch commit. No live database was accessed or changed.
+
+
+## 12. Job 2 — HTTP lifecycle implementation progress
+
+A separate branch, `job2-http-lifecycle`, was created from the verified Job 1 branch. The Job 1 branch and Android repository remain unchanged.
+
+The first implementation batch on Job 2:
+
+- Adds HTTPX as a direct project dependency.
+- Replaces the deprecated FastAPI startup event with an application lifespan handler. Database initialisation and cache loading still occur before the application begins serving requests.
+- Creates one lifespan-owned HTTPX async client for chat and model discovery, with configurable connect and idle-read timeouts.
+- Replaces blocking Requests-based chat streaming with an async HTTPX stream. A downstream cancellation propagates through the async generator and the upstream response context manager closes the Ollama response.
+- Preserves SSE line payloads and blank-line event boundaries, and preserves the upstream `[DONE]` event.
+- Uses the same managed client for non-streaming chat and model discovery.
+- Adds a 10-second per-application model-list cache, serving the last known model list or existing fallback models during Ollama outages.
+- Registers thread-local Requests sessions used by synchronous embedding operations and closes them at application shutdown. Closed sessions are recreated if a worker thread is reused after a lifespan restart.
+- Adds offline tests for SSE framing, upstream HTTP error conversion, and cancellation-driven upstream response closure.
+
+**Current verification status:** source has been committed and refetched for static review. The new Job 2 tests have not yet been executed on Windows or against a running Ollama instance. No live SQLite database has been opened or changed. No Android source was modified.
+
+**Next verification gate:** run the complete unittest suite on the user's Windows environment after pulling this branch. If tests pass, perform a controlled runtime check against the proxy with a normal streamed response and a deliberately disconnected downstream client. Only then consider the cancellation path runtime-verified.
+
+### Job 2 items still open
+
+- Test and bound the query-embedding path; `asyncio.to_thread(retrieve, ...)` cannot forcibly stop its synchronous Requests call merely because the phone disconnects.
+- Add integration tests for the complete `/v1/chat/completions` route, including model suffix stripping, image/message passthrough, and non-streaming responses.
+- Verify model-list cache freshness, outage fallback and recovery with deterministic tests.
+- Decide whether the model-list metadata fields `cached` and `loaded` should retain their existing compatibility semantics; Android currently consumes these flags as model availability metadata.
+- Verify graceful Uvicorn shutdown while streams and embedding requests are active.
+- Measure Windows battery behaviour; no power-state root cause has been established.
+- Review chunk-size/step configuration changes: the importer currently upserts expected chunks but does not remove obsolete higher-numbered chunk rows. A changed chunking configuration can therefore leave a cache that fails exact coverage validation. Do not delete stored rows as a quick fix; define a safe, explicitly tested repair policy.
+
+Job 2 is intentionally not merged into `main` and has not been deployed to `C:\\LanternKB`.
