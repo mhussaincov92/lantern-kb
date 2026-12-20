@@ -193,6 +193,7 @@ CHAT_COMPLETIONS_URL = _setting(
 MODEL_LIST_URL = _setting(
     "upstream", "model_list_url", "MODEL_LIST_URL", "", str
 ).rstrip("/")
+UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
 EMBED_MODEL = _setting(
     "upstream", "embedding_model", "EMBED_MODEL", "nomic-embed-text", str
 )
@@ -1815,7 +1816,14 @@ async def list_models(request: Request) -> dict:
             try:
                 client: httpx.AsyncClient = request.app.state.ollama_client
                 model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
-                response = await client.get(model_list_url, timeout=3.0)
+                response = await client.get(
+                    model_list_url,
+                    timeout=3.0,
+                    headers=(
+                        {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
+                        if UPSTREAM_API_KEY else None
+                    ),
+                )
                 response.raise_for_status()
                 payload = response.json()
                 if not isinstance(payload, dict):
@@ -2013,7 +2021,14 @@ async def chat_completions(request: Request):
 
     if not payload["stream"]:
         try:
-            response = await client.post(upstream_url, json=payload)
+            response = await client.post(
+                upstream_url,
+                json=payload,
+                headers=(
+                    {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
+                    if UPSTREAM_API_KEY else None
+                ),
+            )
             response.raise_for_status()
             return JSONResponse(response.json())
         except httpx.HTTPStatusError as exc:
@@ -2030,7 +2045,15 @@ async def chat_completions(request: Request):
             raise HTTPException(status_code=502, detail=f"Chat failed: {exc}") from exc
 
     return StreamingResponse(
-        stream_ollama_chat(client, upstream_url, payload),
+        stream_ollama_chat(
+            client,
+            upstream_url,
+            payload,
+            headers=(
+                {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
+                if UPSTREAM_API_KEY else None
+            ),
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
