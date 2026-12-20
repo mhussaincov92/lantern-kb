@@ -7,8 +7,10 @@ can test /reindex without downloading or running an actual language model.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -74,17 +76,57 @@ def create_searchable_pdf(path: Path, text: str) -> None:
 
 
 class EmbeddingHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     requests_seen = 0
     block_next_request = threading.Event()
     request_started = threading.Event()
     release_request = threading.Event()
+    chat_stream_started = threading.Event()
+    chat_stream_closed = threading.Event()
+    release_chat_stream = threading.Event()
 
     def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+
+        if self.path == "/v1/chat/completions":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+
+            def write_chunk(data: bytes) -> None:
+                self.wfile.write(f"{len(data):X}\\r\\n".encode("ascii") + data + b"\\r\\n")
+                self.wfile.flush()
+
+            try:
+                write_chunk(
+                    b'data: {"choices":[{"delta":{"content":"stream-started"}}]}\\n\\n'
+                )
+                type(self).chat_stream_started.set()
+                while not type(self).release_chat_stream.wait(timeout=0.05):
+                    readable, _writable, _errors = select.select(
+                        [self.connection], [], [], 0
+                    )
+                    if readable:
+                        try:
+                            if self.connection.recv(1, socket.MSG_PEEK) == b"":
+                                return
+                        except OSError:
+                            return
+                write_chunk(b"data: [DONE]\\n\\n")
+                self.wfile.write(b"0\\r\\n\\r\\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                type(self).chat_stream_closed.set()
+            return
+
         if self.path != "/api/embeddings":
             self.send_error(404)
             return
-        length = int(self.headers.get("Content-Length", "0"))
-        payload = json.loads(self.rfile.read(length) or b"{}")
         if not payload.get("prompt"):
             self.send_error(400, "prompt is required")
             return
@@ -412,12 +454,92 @@ def main() -> int:
                     f"SQLite did not retain {expected_text!r}. Stored text: {stored!r}"
                 )
 
+        # Now leave a real proxied chat stream open and shut down the packaged
+        # server. Uvicorn should disconnect the downstream client, which must
+        # cancel the HTTPX upstream stream and release the mock server handler.
+        EmbeddingHandler.chat_stream_started.clear()
+        EmbeddingHandler.chat_stream_closed.clear()
+        EmbeddingHandler.release_chat_stream.clear()
+        chat_status: int | None = None
+        chat_body = bytearray()
+        chat_errors: list[BaseException] = []
+        chat_client_started = threading.Event()
+
+        def run_blocked_chat_stream() -> None:
+            nonlocal chat_status
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{app_port}/v1/chat/completions",
+                data=json.dumps({
+                    "model": "package-smoke-model",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "active stream shutdown test"}],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    chat_status = response.status
+                    first_byte = response.read(1)
+                    chat_body.extend(first_byte)
+                    chat_client_started.set()
+                    try:
+                        chat_body.extend(response.read())
+                    except http.client.IncompleteRead as exc:
+                        chat_body.extend(exc.partial)
+            except BaseException as exc:
+                chat_errors.append(exc)
+                chat_client_started.set()
+
+        chat_thread = threading.Thread(target=run_blocked_chat_stream, daemon=True)
+        chat_thread.start()
+        if not EmbeddingHandler.chat_stream_started.wait(timeout=10):
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError("The controlled upstream chat stream never started.")
+        if not chat_client_started.wait(timeout=10):
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError("The downstream client never received the chat stream.")
+        if chat_status != 200 or b"stream-started" not in chat_body:
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError(
+                f"Packaged chat stream did not start successfully: "
+                f"status={chat_status}, body={bytes(chat_body)!r}, errors={chat_errors!r}"
+            )
+
+        stop_process(process)
+        process.wait(timeout=15)
+        chat_thread.join(timeout=10)
+        if chat_thread.is_alive():
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError("The downstream chat stream did not close during server shutdown.")
+        if not EmbeddingHandler.chat_stream_closed.wait(timeout=5):
+            EmbeddingHandler.release_chat_stream.set()
+            raise AssertionError("The upstream HTTPX stream was not closed during server shutdown.")
+        restarted_shutdown_log = restarted_log.read_text(encoding="utf-8", errors="replace")
+        if (
+            process.returncode not in {0, 3}
+            or "Application shutdown complete." not in restarted_shutdown_log
+            or "Finished server process" not in restarted_shutdown_log
+        ):
+            raise AssertionError(
+                f"Server did not finish cleanly after active chat stream "
+                f"(exit={process.returncode}). Log:\\n{restarted_shutdown_log}"
+            )
+        process = None
+
+        with sqlite3.connect(database_path) as db:
+            final_integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+        if final_integrity != "ok":
+            raise AssertionError(f"SQLite integrity changed after chat-stream shutdown: {final_integrity}")
+
         print("PASS: frozen EXE extracted and imported PDF and DOCX through /reindex")
         print("PASS: /reindex called the controlled local embedding endpoint")
         print("PASS: SQLite retained extracted text after source-file deletion")
         print("PASS: graceful shutdown waited for an active /reindex embedding request")
         print("PASS: SQLite integrity and committed document data survived active-request shutdown")
         print("PASS: restarted frozen EXE rebuilt a ready cache from SQLite")
+        print("PASS: active packaged chat shutdown closed the downstream and upstream streams")
+        print("PASS: SQLite integrity remained OK after active chat-stream shutdown")
         print(f"Verified database: {database_path}")
         return 0
     finally:
