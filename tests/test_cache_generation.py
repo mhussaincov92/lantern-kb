@@ -708,5 +708,37 @@ os._exit(0)
         self.assertFalse(Path(str(backup_path) + "-shm").exists())
 
 
+    def test_database_initialisation_is_idempotent_and_preserves_knowledge(self):
+        self.add_document("Existing knowledge must survive application restart.")
+
+        kb.initialise_database()
+
+        with kb.database() as db:
+            row = db.execute(
+                "SELECT extracted_text FROM documents WHERE content_hash = ?",
+                (
+                    hashlib.sha256(
+                        b"Existing knowledge must survive application restart."
+                    ).hexdigest(),
+                ),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(
+            row["extracted_text"],
+            "Existing knowledge must survive application restart.",
+        )
+
+    def test_initialisation_refuses_to_overwrite_a_corrupt_database(self):
+        corrupt_path = Path(self.temp_dir.name) / "corrupt.sqlite3"
+        original_bytes = b"this is deliberately not a SQLite database"
+        corrupt_path.write_bytes(original_bytes)
+
+        with patch.object(kb, "DATABASE_FILE", corrupt_path):
+            with self.assertRaises(sqlite3.DatabaseError):
+                kb.initialise_database()
+
+        self.assertEqual(corrupt_path.read_bytes(), original_bytes)
+
+
 if __name__ == "__main__":
     unittest.main()
