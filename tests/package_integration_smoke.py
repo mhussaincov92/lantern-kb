@@ -415,10 +415,28 @@ def main() -> int:
                 f"integrity={integrity!r}, documents={stored_count}"
             )
 
-        # Delete the originals and restart the frozen service. Startup must
-        # rebuild its cache from SQLite alone, not from the source directory.
+        # Create a real SQLite backup copy while the service is stopped, then
+        # restart against that copy. This verifies recovery from a separate DB
+        # file rather than merely reopening the original working database.
+        backup_path = data_dir / "packaged-knowledge-backup.sqlite3"
+        with sqlite3.connect(database_path) as source_db, sqlite3.connect(backup_path) as backup_db:
+            source_db.backup(backup_db)
+        with sqlite3.connect(backup_path) as backup_db:
+            backup_integrity = backup_db.execute("PRAGMA integrity_check").fetchone()[0]
+            backup_count = backup_db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        if backup_integrity != "ok" or backup_count != 3:
+            raise AssertionError(
+                f"SQLite backup copy was invalid: integrity={backup_integrity!r}, "
+                f"documents={backup_count}"
+            )
+
+        # Delete the originals and restart the frozen service from the separate
+        # backup copy. Startup must rebuild its cache from SQLite alone.
         for source in docs_dir.iterdir():
             source.unlink()
+        runtime_config = json.loads(config_path.read_text(encoding="utf-8"))
+        runtime_config["paths"]["database_file"] = str(backup_path)
+        config_path.write_text(json.dumps(runtime_config, indent=2), encoding="utf-8")
 
         restarted_log = work_dir / "packaged-server-restarted.log"
         with restarted_log.open("w", encoding="utf-8") as restarted_handle:
@@ -431,6 +449,10 @@ def main() -> int:
             )
             restarted_health = wait_for_health(app_port, process, restarted_log)
 
+        if Path(restarted_health.get("database", "")) != backup_path:
+            raise AssertionError(
+                f"Restart did not use the separate SQLite backup copy: {restarted_health}"
+            )
         if (
             restarted_health.get("documents") != 3
             or restarted_health.get("chunks") != 3
@@ -438,10 +460,10 @@ def main() -> int:
             or restarted_health.get("cached_rows") != 3
         ):
             raise AssertionError(
-                f"SQLite-backed restart did not restore the cache: {restarted_health}"
+                f"SQLite-backup restart did not restore the cache: {restarted_health}"
             )
 
-        with sqlite3.connect(database_path) as db:
+        with sqlite3.connect(backup_path) as db:
             stored = "\n".join(
                 row[0]
                 for row in db.execute(
@@ -499,11 +521,14 @@ def main() -> int:
         if not chat_client_started.wait(timeout=10):
             EmbeddingHandler.release_chat_stream.set()
             raise AssertionError("The downstream client never received the chat stream.")
-        if chat_status != 200 or b"stream-started" not in chat_body:
-            EmbeddingHandler.release_chat_stream.set()
-            raise AssertionError(
-                f"Packaged chat stream did not start successfully: "
-                f"status={chat_status}, body={bytes(chat_body)!r}, errors={chat_errors!r}"
+        if chat_status != 200 or         with sqlite3.connect(backup_path) as db:
+            final_integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+        if final_integrity != "ok":
+            raise AssertionError(f"SQLite backup integrity changed after chat-stream shutdown: {final_integrity}")
+        if not database_path.is_file():
+            raise AssertionError("The original SQLite database disappeared during backup recovery testing.")
+
+ors!r}"
             )
 
         stop_process(process)
@@ -537,10 +562,12 @@ def main() -> int:
         print("PASS: SQLite retained extracted text after source-file deletion")
         print("PASS: graceful shutdown waited for an active /reindex embedding request")
         print("PASS: SQLite integrity and committed document data survived active-request shutdown")
-        print("PASS: restarted frozen EXE rebuilt a ready cache from SQLite")
+        print("PASS: a separate SQLite backup copy restored all imported knowledge and cache vectors")
+        print("PASS: restarted frozen EXE rebuilt a ready cache from the backup copy")
         print("PASS: active packaged chat shutdown closed the downstream and upstream streams")
         print("PASS: SQLite integrity remained OK after active chat-stream shutdown")
-        print(f"Verified database: {database_path}")
+        print(f"Original database preserved: {database_path}")
+        print(f"Verified recovery database: {backup_path}")
         return 0
     finally:
         # Release controlled upstream handlers even when an assertion fails,
