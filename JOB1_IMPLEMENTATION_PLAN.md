@@ -337,6 +337,6 @@ A second source review identified and addressed several cases not covered by a s
 - `/reindex` now reports `cache_readiness` and does not claim the cache is ready after partial ingestion.
 - Explicit reindex now hashes extracted source content even when file size and modification timestamp are unchanged. This catches same-size edits with preserved timestamps while retaining previous imported content.
 - Source-file metadata-only updates no longer dirty the vector cache unless a new document is inserted; actual embedding writes still mark it dirty.
-- Regression coverage has expanded to include orphan chunks, incorrect offsets, same-size/same-timestamp source edits, partial reindex cache retention/readiness, and non-blocking HTTP 409 behaviour.
+- Regression coverage has expanded to include orphan chunks, incorrect offsets, same-size/same-timestamp source edits, partial reindex cache retention/readiness, non-blocking HTTP 409 behaviour, mixed vector dimensions, and missing-source retention.
 
-**Current test count:** 11 offline tests. The earlier five-test run passed against the preceding commit; the expanded suite must be run locally after pulling the latest branch commit. No live database was accessed or changed.
+**Current test count:** 13 offline tests. The earlier five-test run passed against the preceding commit; the expanded suite must be run locally after pulling the latest branch commit. No live database was accessed or changed.
