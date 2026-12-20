@@ -4,7 +4,8 @@ on:
   push:
     branches:
       - main
-      - feature/transparent-proxy-api
+      - "feature/**"
+      - "fix/**"
     paths-ignore:
       - "*.md"
       - "**/*.md"
