@@ -1,6 +1,7 @@
 """Regression tests for cancellable upstream HTTP streaming."""
 
 import asyncio
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -42,6 +43,7 @@ class _SingleResponseTransport(httpx.AsyncBaseTransport):
         self.stream = stream
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.request = request
         return httpx.Response(
             self.status_code,
             stream=self.stream,
@@ -91,7 +93,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("text/event-stream", response.headers["content-type"])
                 self.assertEqual(response.text, raw.decode().replace("\r\n", "\n"))
-                sent = __import__("json").loads(transport.request.content)
+                sent = json.loads(transport.request.content)
                 self.assertEqual(sent["model"], "example-model")
                 self.assertEqual(sent["messages"][0]["content"][1]["type"], "image_url")
                 self.assertTrue(stream.closed)
