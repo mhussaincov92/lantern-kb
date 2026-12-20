@@ -943,6 +943,7 @@ def import_documents(force: bool = False) -> dict:
                         (content_hash,),
                     ).fetchone()
 
+                    document_created = False
                     if existing:
                         document_id = int(existing["id"])
                         duplicates += 1
@@ -957,6 +958,7 @@ def import_documents(force: bool = False) -> dict:
                         )
                         document_id = int(cursor.lastrowid)
                         imported += 1
+                        document_created = True
 
                     db.execute(
                         """
@@ -972,7 +974,8 @@ def import_documents(force: bool = False) -> dict:
                         (source_path, document_id, stat.st_mtime_ns, stat.st_size),
                     )
                     db.commit()
-                    mark_cache_dirty()
+                    if document_created:
+                        mark_cache_dirty()
                 except Exception:
                     db.rollback()
                     raise
