@@ -72,7 +72,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                     kb, "OLLAMA_URL", "http://ollama.test"
                 ), patch.object(
                     kb, "CHAT_COMPLETIONS_URL", "http://compatible.test/v1/chat/completions"
-                ):
+                ), patch.object(kb, "UPSTREAM_API_KEY", "test-token"):
                     async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
                         response = await client.post(
                             "/v1/chat/completions",
@@ -99,6 +99,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                 sent = json.loads(transport.request.content)
                 self.assertEqual(sent["model"], "example-model")
                 self.assertEqual(str(transport.request.url), "http://compatible.test/v1/chat/completions")
+                self.assertEqual(transport.request.headers["authorization"], "Bearer test-token")
                 self.assertEqual(sent["messages"][0]["role"], "system")
                 self.assertIn("Reference excerpt", sent["messages"][0]["content"])
                 self.assertEqual(sent["messages"][1]["role"], "user")
@@ -204,11 +205,15 @@ class UpstreamStreamingTests(unittest.TestCase):
                 request = SimpleNamespace(app=SimpleNamespace(state=state))
                 with patch.object(
                     kb, "MODEL_LIST_URL", "http://compatible.test/v1/models"
-                ):
+                ), patch.object(kb, "UPSTREAM_API_KEY", "model-token"):
                     result = await kb.list_models(request)
             self.assertEqual(
                 [item["id"] for item in result["data"]],
                 ["provider-model"],
+            )
+            self.assertEqual(
+                upstream._transport.request.headers["authorization"],
+                "Bearer model-token",
             )
 
         asyncio.run(run())
