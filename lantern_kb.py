@@ -1421,6 +1421,42 @@ def extract_user_text(messages: list) -> tuple[int | None, str]:
     return None, ""
 
 
+async def stream_ollama_chat(client: httpx.AsyncClient, upstream_url: str, payload: dict):
+    try:
+        async with client.stream("POST", upstream_url, json=payload) as response:
+            if not response.is_success:
+                error_text = (await response.aread()).decode("utf-8", errors="replace")[:1000]
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "error": {
+                                "message": error_text,
+                                "status": response.status_code,
+                            }
+                        }
+                    )
+                    + "\n\n"
+                )
+                yield "data: [DONE]\n\n"
+                return
+
+            async for line in response.aiter_lines():
+                # Preserve SSE event boundaries: an empty upstream line
+                # must remain an empty line in the downstream stream.
+                yield line + "\n"
+    except asyncio.CancelledError:
+        log.info("Downstream chat stream cancelled; upstream request closed")
+        raise
+    except httpx.RequestError as exc:
+        log.warning("Streaming request to Ollama failed: %s", exc)
+        yield (
+            "data: "
+            + json.dumps({"error": {"message": str(exc)}})
+            + "\n\n"
+        )
+        yield "data: [DONE]\n\n"
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     try:
@@ -1508,43 +1544,8 @@ async def chat_completions(request: Request):
             log.exception("Non-streaming chat failed")
             raise HTTPException(status_code=502, detail=f"Chat failed: {exc}") from exc
 
-    async def event_stream():
-        try:
-            async with client.stream("POST", upstream_url, json=payload) as response:
-                if not response.is_success:
-                    error_text = (await response.aread()).decode("utf-8", errors="replace")[:1000]
-                    yield (
-                        "data: "
-                        + json.dumps(
-                            {
-                                "error": {
-                                    "message": error_text,
-                                    "status": response.status_code,
-                                }
-                            }
-                        )
-                        + "\n\n"
-                    )
-                    yield "data: [DONE]\n\n"
-                    return
-
-                async for line in response.aiter_lines():
-                    # Preserve SSE event boundaries: an empty upstream line
-                    # must remain an empty line in the downstream stream.
-                    yield line + "\n"
-        except asyncio.CancelledError:
-            log.info("Downstream chat stream cancelled; upstream request closed")
-            raise
-        except httpx.RequestError as exc:
-            log.warning("Streaming request to Ollama failed: %s", exc)
-            yield (
-                "data: "
-                + json.dumps({"error": {"message": str(exc)}})
-                + "\n\n"
-            )
-            yield "data: [DONE]\n\n"
-
     return StreamingResponse(
+        stream_ollama_chat(client, upstream_url, payload),    return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
