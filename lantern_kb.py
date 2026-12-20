@@ -494,6 +494,17 @@ def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
     return None
 
 
+def _uses_client_scoped_model_list(request: Request) -> bool:
+    """Avoid sharing model catalogues fetched with individual client credentials."""
+    incoming_headers = getattr(request, "headers", {})
+    return bool(
+        MODEL_LIST_URL
+        and not UPSTREAM_API_KEY
+        and not PROXY_API_KEY
+        and _bearer_token(incoming_headers.get("authorization"))
+    )
+
+
 # ---------------------------------------------------------------------------
 # Immutable In-Memory Cache Generation
 # ---------------------------------------------------------------------------
@@ -2100,8 +2111,11 @@ def reindex(force: bool = False):
 async def list_models(request: Request) -> dict:
     """Return a short-lived cached model list, using stale data during outages."""
     now = time.monotonic()
+    client_scoped = _uses_client_scoped_model_list(request)
     async with request.app.state.models_cache_lock:
-        cached = request.app.state.models_cache
+        # A per-client provider key can represent a different account/catalogue.
+        # Never read or write the process-wide cache for those requests.
+        cached = None if client_scoped else request.app.state.models_cache
         if cached is not None and now - cached[0] < MODEL_LIST_CACHE_TTL:
             models = list(cached[1])
         else:
@@ -2136,7 +2150,8 @@ async def list_models(request: Request) -> dict:
                     )
                     if name and "embed" not in str(name).lower():
                         models.append(str(name))
-                request.app.state.models_cache = (time.monotonic(), tuple(models))
+                if not client_scoped:
+                    request.app.state.models_cache = (time.monotonic(), tuple(models))
             except Exception:
                 log.warning(
                     "Could not retrieve Ollama model list; using stale cache or fallback models.",
@@ -2148,8 +2163,11 @@ async def list_models(request: Request) -> dict:
                     request.app.state.models_cache = (time.monotonic(), cached[1])
                     models = list(cached[1])
                 else:
-                    request.app.state.models_cache = (time.monotonic(), tuple(FALLBACK_MODELS))
                     models = list(FALLBACK_MODELS)
+                    if not client_scoped:
+                        request.app.state.models_cache = (
+                            time.monotonic(), tuple(FALLBACK_MODELS)
+                        )
 
     if not models:
         models = list(FALLBACK_MODELS)
