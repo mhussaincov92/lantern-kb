@@ -446,14 +446,47 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 (model_name,),
             )
             for document_row in coverage_cursor:
-                expected_chunks = len(split_into_chunks(document_row["extracted_text"]))
+                document_id = int(document_row["id"])
+                expected_pieces = split_into_chunks(document_row["extracted_text"])
                 stored_chunks = int(document_row["stored_chunks"])
-                if stored_chunks != expected_chunks:
+                if stored_chunks != len(expected_pieces):
                     raise ValueError(
-                        f"Document {int(document_row['id'])} has {stored_chunks} "
-                        f"stored chunk(s), expected {expected_chunks} for model="
+                        f"Document {document_id} has {stored_chunks} "
+                        f"stored chunk(s), expected {len(expected_pieces)} for model="
                         f"{model_name}; run POST /reindex"
                     )
+
+                # Matching counts alone are insufficient: stale chunk numbers
+                # or offsets can make retrieval return the wrong excerpt.
+                stored_metadata = db.execute(
+                    """
+                    SELECT chunk_number, start_offset, end_offset
+                    FROM chunks
+                    WHERE document_id = ? AND embedding_model = ?
+                    ORDER BY chunk_number
+                    """,
+                    (document_id, model_name),
+                ).fetchall()
+                for expected_number, (expected_start, expected_end, _piece) in enumerate(
+                    expected_pieces, start=1
+                ):
+                    if expected_number > len(stored_metadata):
+                        raise ValueError(
+                            f"Document {document_id} is missing chunk "
+                            f"{expected_number}; run POST /reindex"
+                        )
+                    stored = stored_metadata[expected_number - 1]
+                    actual = (
+                        int(stored["chunk_number"]),
+                        int(stored["start_offset"]),
+                        int(stored["end_offset"]),
+                    )
+                    expected = (expected_number, expected_start, expected_end)
+                    if actual != expected:
+                        raise ValueError(
+                            f"Document {document_id} chunk metadata mismatch: "
+                            f"stored={actual}, expected={expected}; run POST /reindex"
+                        )
 
             if total_rows == 0:
                 # An empty chunks table is only a valid empty cache when there
@@ -1150,10 +1183,17 @@ def health() -> dict:
     model_matches = (
         cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
     )
-    cache_ready = cache_gen is not None and model_matches
+    cache_ready = (
+        cache_gen is not None
+        and model_matches
+        and not dirty
+    )
 
     payload = {
+        # Keep status as process liveness for existing probes; readiness is
+        # reported separately so an alive API with a broken cache is visible.
         "status": "ok",
+        "readiness": "ready" if cache_ready else "degraded",
         "documents": documents,
         "chunks": chunks,
         "database": str(DATABASE_FILE),
