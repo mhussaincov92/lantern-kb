@@ -110,7 +110,7 @@ Direct Lantern-to-Ollama connections on port `11434` are unaffected.
 - `/reindex` is the only route that scans `docs/`, imports changed files, or backfills missing embeddings.
 - Concurrent `/reindex` requests are rejected with HTTP 409 rather than waiting behind another ingestion run.
 - A replacement cache is published only after ingestion completes without partial failures and the complete replacement validates. A failed rebuild leaves the previous cache generation in service and reports it as dirty.
-- `/health` reports cache readiness, generation, model, dimensions, row count, and dirty/error state in addition to the existing database counts.
+- `/health` keeps `status: ok` as the process-liveness signal and adds `readiness: ready|degraded`; `cache_ready` is false when the active cache is missing, uses the wrong model, or is dirty. It also reports generation, dimensions, row count, and cache errors.
 - An imported non-empty document set with no stored chunks is treated as an indexing problem, not as a healthy empty cache. Run `/reindex` to repair it.
 
 ## Configuration (optional)
