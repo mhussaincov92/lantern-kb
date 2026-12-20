@@ -1,0 +1,149 @@
+# LanternKB SQLite backup and restore
+
+SQLite is the authoritative knowledge store. It contains the imported extracted
+text, chunk metadata, and embedding vectors. The documents folder is an optional
+re-import source; it is not a substitute for the database after source files
+have been deleted.
+
+This guide is for Windows PowerShell. Replace the example paths with the actual
+`paths.database_file` value from `lantern_kb.json`. Relative database paths
+are resolved from the application directory.
+
+## Before a backup
+
+1. Stop LanternKB cleanly. If it is running in a console, use Ctrl+C or
+   Ctrl+Break and wait for the process to exit. If it is managed by a service or
+   scheduled task, stop it through that manager.
+2. Do not use Task Manager's **End task** or `Stop-Process -Force` for a normal
+   backup. Forced termination can interrupt an active SQLite transaction.
+3. Confirm that the listener has stopped. For the default port:
+
+   ```powershell
+   Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue
+   ```
+
+   No output means nothing is listening on that port. If you configured another
+   port, use that port instead.
+4. Confirm the database path in `lantern_kb.json`. The examples below use
+   `C:\\LanternKB\\lantern_knowledge.sqlite3`.
+
+## Create a consistent backup
+
+Use Python's SQLite online-backup API rather than copying a database that may
+have active WAL state. Run this from the project directory where `uv` and the
+project dependencies are installed.
+
+```powershell
+$Database = 'C:\\LanternKB\\lantern_knowledge.sqlite3'
+$BackupDirectory = 'C:\\LanternKB\\backups'
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Backup = Join-Path $BackupDirectory "lantern_knowledge-$Stamp.sqlite3"
+
+New-Item -ItemType Directory -Force -Path $BackupDirectory | Out-Null
+$env:LANTERN_KB_BACKUP_SOURCE = $Database
+$env:LANTERN_KB_BACKUP_DEST = $Backup
+
+@'
+import os
+import sqlite3
+from contextlib import closing
+
+source_path = os.environ["LANTERN_KB_BACKUP_SOURCE"]
+backup_path = os.environ["LANTERN_KB_BACKUP_DEST"]
+
+with closing(sqlite3.connect(source_path)) as source, closing(
+    sqlite3.connect(backup_path)
+) as backup:
+    source.backup(backup)
+
+with closing(sqlite3.connect(backup_path)) as check:
+    integrity = check.execute("PRAGMA integrity_check").fetchone()[0]
+    documents = check.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    chunks = check.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+
+if integrity != "ok":
+    raise SystemExit(f"Backup integrity check failed: {integrity}")
+
+print(f"Backup: {backup_path}")
+print(f"Integrity: {integrity}")
+print(f"Documents: {documents}")
+print(f"Chunks: {chunks}")
+'@ | uv run python -
+
+Get-Item -LiteralPath $Backup | Select-Object FullName, Length
+Get-FileHash -LiteralPath $Backup -Algorithm SHA256
+Remove-Item Env:\\LANTERN_KB_BACKUP_SOURCE
+Remove-Item Env:\\LANTERN_KB_BACKUP_DEST
+```
+
+Keep the backup file and its SHA-256 result together. Store another copy on a
+different physical drive or protected location. A backup on the same disk is
+not protection against disk failure.
+
+## Restore a verified backup
+
+Restoring replaces the configured database. Do not do this while LanternKB is
+running.
+
+1. Stop LanternKB cleanly and confirm its listener has stopped.
+2. Verify the backup's SHA-256 against the value recorded when it was created:
+
+   ```powershell
+   Get-FileHash -LiteralPath 'C:\\LanternKB\\backups\\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Algorithm SHA256
+   ```
+
+3. Create a separate safety backup of the current database before replacing it.
+   Use the backup procedure above with a new destination filename.
+4. Move any old SQLite sidecar files out of the way. Never combine a restored
+   database with a WAL, shared-memory, or rollback-journal file left over from
+   the database it replaces:
+
+   ```powershell
+   $Database = 'C:\\LanternKB\\lantern_knowledge.sqlite3'
+   $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+   $SidecarArchive = "C:\\LanternKB\\recovery-sidecars-$Stamp"
+   New-Item -ItemType Directory -Force -Path $SidecarArchive | Out-Null
+
+   foreach ($Suffix in @('-wal', '-shm', '-journal')) {
+       $Sidecar = "$Database$Suffix"
+       if (Test-Path -LiteralPath $Sidecar) {
+           Move-Item -LiteralPath $Sidecar -Destination $SidecarArchive
+       }
+   }
+   ```
+
+5. Copy the verified backup to the configured database path:
+
+   ```powershell
+   Copy-Item -LiteralPath 'C:\\LanternKB\\backups\\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Destination $Database -Force
+   ```
+
+6. Run `PRAGMA integrity_check` against the restored database using the
+   verification snippet in the backup section. It must report `ok`.
+7. Start LanternKB. Check `/health` for the expected document and chunk counts,
+   a ready cache, and the configured database path. Then test a known question
+   whose answer comes from an imported document.
+
+Do not delete the safety backup or archived sidecars until the restored service
+has passed those checks.
+
+## Recovery rules
+
+- If the original documents are still available but the SQLite database is
+  lost, configure `paths.documents_directory` to the source folder, create a
+  fresh database, and run `POST /reindex`.
+- If the original documents have also been lost, restore SQLite from a verified
+  backup. The database preserves all knowledge that had been imported.
+- Moving or deleting the documents folder must never be treated as a reason to
+  recreate or clear the database.
+- Changing `paths.database_file` selects a different knowledge store; it does
+  not move or copy the old database.
+- Git rollback does not roll back SQLite writes. Keep database backups separate
+  from source-code rollback.
+
+## Safety boundary for development testing
+
+Use a separate database copy for destructive, migration, recovery, or
+write-capable acceptance tests. Do not run experimental tests against the live
+`C:\\LanternKB` database until the service is stopped and a backup has been
+created, integrity-checked, and hashed.
