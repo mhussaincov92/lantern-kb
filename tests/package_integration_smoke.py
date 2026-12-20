@@ -97,12 +97,12 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
             def write_chunk(data: bytes) -> None:
-                self.wfile.write(f"{len(data):X}\\r\\n".encode("ascii") + data + b"\\r\\n")
+                self.wfile.write(f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n")
                 self.wfile.flush()
 
             try:
                 write_chunk(
-                    b'data: {"choices":[{"delta":{"content":"stream-started"}}]}\\n\\n'
+                    b'data: {"choices":[{"delta":{"content":"stream-started"}}]}\n\n'
                 )
                 type(self).chat_stream_started.set()
                 while not type(self).release_chat_stream.wait(timeout=0.05):
@@ -115,8 +115,8 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
                                 return
                         except OSError:
                             return
-                write_chunk(b"data: [DONE]\\n\\n")
-                self.wfile.write(b"0\\r\\n\\r\\n")
+                write_chunk(b"data: [DONE]\n\n")
+                self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
@@ -480,8 +480,8 @@ def main() -> int:
             try:
                 with urllib.request.urlopen(request, timeout=10) as response:
                     chat_status = response.status
-                    first_byte = response.read(1)
-                    chat_body.extend(first_byte)
+                    first_line = response.readline()
+                    chat_body.extend(first_line)
                     chat_client_started.set()
                     try:
                         chat_body.extend(response.read())
