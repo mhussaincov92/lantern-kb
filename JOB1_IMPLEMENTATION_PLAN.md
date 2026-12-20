@@ -356,9 +356,9 @@ The first implementation batch on Job 2:
 - Uses the same managed client for non-streaming chat and model discovery.
 - Adds a 10-second per-application model-list cache, serving the last known model list or existing fallback models during Ollama outages.
 - Registers thread-local Requests sessions used by synchronous embedding operations and closes them at application shutdown. Closed sessions are recreated if a worker thread is reused after a lifespan restart.
-- Adds ten offline Job 2 tests covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, stale-model fallback and recovery after an Ollama outage, and async retrieval through the cancellable query-embedding path.
+- Adds ten HTTP-lifecycle tests plus one async-retrieval test covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, stale-model fallback and recovery after an Ollama outage, and async retrieval through the cancellable query-embedding path.
 
-**Current verification status:** source has been committed and refetched for static review. The new Job 2 tests have not yet been executed on Windows or against a running Ollama instance. No live SQLite database has been opened or changed. No Android source was modified.
+**Current regression inventory:** 14 cache-generation tests plus 10 HTTP-lifecycle tests (24 total).\n\n**Current verification status:** source has been committed and refetched for static review. The new Job 2 tests have not yet been executed on Windows or against a running Ollama instance. No live SQLite database has been opened or changed. No Android source was modified.
 
 **Next verification gate:** run the complete unittest suite on the user's Windows environment after pulling this branch. If tests pass, perform a controlled runtime check against the proxy with a normal streamed response and a deliberately disconnected downstream client. Only then consider the cancellation path runtime-verified.
 
