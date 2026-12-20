@@ -201,7 +201,7 @@ Absolute Windows paths such as `C:\Docs`, `C:\Documents`, and `C:\Users\YourName
 
 Changing the document source directory never deletes previously imported SQLite records. SQLite remains authoritative even when the configured source directory is empty, moved, or erased. If the database itself is lost but the original documents still exist, point `documents_directory` at them and run `/reindex` to rebuild the database. Changing `database_file` points the service at a different database; it does not move or copy the old database. Treat that as selecting a different knowledge store, not as a routine path change.
 
-The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings.
+The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings. Upstream URLs must be absolute HTTP(S) URLs with a hostname; embedded URL credentials and fragments are rejected. Empty optional chat/model-list URLs select the Ollama defaults. Invalid setting types, non-finite timeout values, empty model names, and out-of-range retrieval settings fail at startup rather than surfacing later as confusing request failures.
 
 Important configuration fields:
 
