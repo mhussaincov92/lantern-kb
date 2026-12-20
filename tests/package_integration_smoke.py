@@ -170,13 +170,48 @@ def main() -> int:
         raise FileNotFoundError(f"Packaged executable not found: {exe}")
 
     app_dir = work_dir / "app"
+    default_app_dir = work_dir / "default-app"
     docs_dir = work_dir / "documents"
     data_dir = work_dir / "data"
     app_dir.mkdir(parents=True, exist_ok=True)
+    default_app_dir.mkdir(parents=True, exist_ok=True)
     docs_dir.mkdir(parents=True, exist_ok=True)
     data_dir.mkdir(parents=True, exist_ok=True)
     staged_exe = app_dir / "LanternKB.exe"
     shutil.copy2(exe, staged_exe)
+
+    # First launch with no config: prove the frozen executable writes its
+    # default JSON and SQLite files beside itself and shuts down cleanly.
+    default_exe = default_app_dir / "LanternKB.exe"
+    shutil.copy2(exe, default_exe)
+    default_port = free_port()
+    default_env = os.environ.copy()
+    default_env.pop("LANTERN_KB_CONFIG", None)
+    default_env["LANTERN_KB_HOST"] = "127.0.0.1"
+    default_env["LANTERN_KB_PORT"] = str(default_port)
+    default_log = work_dir / "packaged-default-server.log"
+    with default_log.open("w", encoding="utf-8") as default_handle:
+        default_process = subprocess.Popen(
+            [str(default_exe)],
+            cwd=str(default_app_dir),
+            env=default_env,
+            stdout=default_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+        default_health = wait_for_health(default_port, default_process, default_log)
+        expected_default_db = default_app_dir / "lantern_knowledge.sqlite3"
+        if Path(default_health.get("database", "")) != expected_default_db:
+            raise AssertionError(f"Default database path was not beside the EXE: {default_health}")
+        if not (default_app_dir / "lantern_kb.json").is_file() or not expected_default_db.is_file():
+            raise AssertionError("First launch did not create its default config and SQLite files.")
+        stop_process(default_process)
+    default_log_text = default_log.read_text(encoding="utf-8", errors="replace")
+    if default_process.returncode not in {0, 3} or "Application shutdown complete." not in default_log_text:
+        raise AssertionError(
+            f"Default packaged server did not shut down cleanly "
+            f"(exit={default_process.returncode}). Log:\\n{default_log_text}"
+        )
 
     pdf_path = docs_dir / "package-reference.pdf"
     docx_path = docs_dir / "package-reference.docx"
@@ -310,10 +345,18 @@ def main() -> int:
         if not isinstance(reindex_result, dict) or reindex_result.get("status") != "imported":
             raise AssertionError(f"In-flight /reindex did not complete successfully: {reindex_result}")
         process.wait(timeout=15)
-        if process.returncode != 0:
-            detail = log_path.read_text(encoding="utf-8", errors="replace")
+        shutdown_log = log_path.read_text(encoding="utf-8", errors="replace")
+        # Uvicorn re-raises the captured Windows SIGBREAK after its lifespan
+        # shutdown. Python reports that conventional signal exit as code 3;
+        # the server log must independently prove graceful completion.
+        if (
+            process.returncode not in {0, 3}
+            or "Application shutdown complete." not in shutdown_log
+            or "Finished server process" not in shutdown_log
+        ):
             raise AssertionError(
-                f"Graceful shutdown exited with {process.returncode}. Log:\\n{detail}"
+                f"Graceful shutdown did not complete cleanly "
+                f"(exit={process.returncode}). Log:\\n{shutdown_log}"
             )
         process = None
 
