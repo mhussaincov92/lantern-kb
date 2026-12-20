@@ -118,8 +118,29 @@ running.
    Copy-Item -LiteralPath 'C:\LanternKB\backups\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Destination $Database -Force
    ```
 
-6. Run `PRAGMA integrity_check` against the restored database using the
-   verification snippet in the backup section. It must report `ok`.
+6. Verify the restored database before starting LanternKB:
+
+   ```powershell
+   $env:LANTERN_KB_VERIFY_DATABASE = $Database
+   @'
+   import os
+   import sqlite3
+   from contextlib import closing
+
+   path = os.environ["LANTERN_KB_VERIFY_DATABASE"]
+   with closing(sqlite3.connect(path)) as db:
+       integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+       documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+       chunks = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+   print(f"Integrity: {integrity}; documents: {documents}; chunks: {chunks}")
+   if integrity != "ok":
+       raise SystemExit("Restored database failed its integrity check.")
+   '@ | uv run python -
+   Remove-Item Env:\\LANTERN_KB_VERIFY_DATABASE
+   ```
+
+   The integrity result must be `ok`, and the document/chunk counts should
+   match the backup you verified.
 7. Start LanternKB. Check `/health` for the expected document and chunk counts,
    a ready cache, and the configured database path. Then test a known question
    whose answer comes from an imported document.
