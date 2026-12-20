@@ -550,7 +550,7 @@ def main() -> int:
             )
         process = None
 
-        with sqlite3.connect(backup_path) as db:
+        with closing(sqlite3.connect(backup_path)) as db:
             final_integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
         if final_integrity != "ok":
             raise AssertionError(f"SQLite backup integrity changed after chat-stream shutdown: {final_integrity}")
