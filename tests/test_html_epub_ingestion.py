@@ -61,7 +61,7 @@ class HTMLAndEPUBIngestionTests(unittest.TestCase):
                     <dc:creator>Example Author</dc:creator>
                   </metadata>
                   <manifest>
-                    <item id="chapter1" href="text/chapter1.xhtml"
+                    <item id="chapter1" href="text/chapter%20one.xhtml?view=reader#start"
                       media-type="application/xhtml+xml"/>
                     <item id="chapter2" href="text/chapter2.xhtml"
                       media-type="application/xhtml+xml"/>
@@ -70,7 +70,7 @@ class HTMLAndEPUBIngestionTests(unittest.TestCase):
                 </package>""",
             )
             book.writestr(
-                "OPS/text/chapter1.xhtml",
+                "OPS/text/chapter one.xhtml",
                 """<html xmlns="http://www.w3.org/1999/xhtml"><head>
                 <title>Getting Started</title></head><body><h1>First Chapter</h1>
                 <p>EPUB chapter one contains searchable knowledge.</p>
