@@ -127,9 +127,9 @@ Query embeddings now use the same cancellable async client. Synchronous Requests
 sessions remain for document-embedding work during explicit reindexing; those
 sessions are registered and closed during application shutdown.
 
-Job 2 regression tests cover query-embedding cancellation, SSE framing, upstream
-HTTP error conversion, model discovery caching, API compatibility, and downstream
-cancellation closing the upstream response. They are offline tests;
+Job 2 regression tests cover async retrieval, query-embedding cancellation, SSE
+framing, upstream HTTP error conversion, model discovery caching and recovery,
+API compatibility, and downstream cancellation closing the upstream response. They are offline tests;
 they do not contact Ollama or the live knowledge database.
 
 ## Cache and reindex behaviour
