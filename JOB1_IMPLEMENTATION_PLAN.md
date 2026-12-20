@@ -1,10 +1,20 @@
-# Job 1 — Source-Specific Implementation Plan
+# LanternKB — Job 1 Source-Specific Implementation Plan
 
-**Status:** IMPLEMENTATION IN PROGRESS — initial Job 1 implementation committed; local verification pending  
-**Working branch:** `job1-cache-refactor`  
-**Code status:** Initial cache-based implementation is now canonical in `lantern_kb.py`; regression tests added but not yet executed  
-**Database status:** No database changes made  
-**Scope:** Job 1 only — controlled ingestion, validated in-memory embedding cache, atomic cache generations, and retrieval performance.
+> **Document status (2026-12-20):** This file began as the pre-implementation Job 1 plan and was retained as a development history. Its original status snapshots and branch references below describe the point in time when those sections were written; they are not the current project status. The later implementation-progress sections and the current branch README supersede those early snapshots.
+>
+> **Current implementation branch:** `feature/transparent-proxy-api`
+>
+> **Current verified offline test result:** 39 tests passed locally on the user's Windows environment (`Ran 39 tests in 2.452s — OK`).
+>
+> **Current runtime shape:** `lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3` are the three runtime files. The documents source directory is separately configurable. Development-only tests, packaging metadata, and historical comparison files remain in the repository.
+>
+> **Live acceptance status:** NOT YET ACCEPTED. The existing Acer database (previously reported as 12,442 searchable chunks) has not been approved for experimental live testing. Do not connect this branch to the live database or perform write-capable acceptance tests until a stopped-service backup is created and verified, and a controlled read-only validation plan is agreed.
+>
+> **Authority rule:** When an early plan statement conflicts with a later implementation-progress entry or the current README/code, treat the later implementation record and current code as authoritative. Preserve this document's historical entries for traceability.
+
+---
+
+This document records the original Job 1 design, implementation decisions, audits, and subsequent Job 2 lifecycle work. The early sections are a historical plan snapshot, not a statement that implementation remains pending.
 
 ## 1. Scope and invariants
 
@@ -301,13 +311,14 @@ These are implementation-review items, not permission to expand scope:
 
 ## 12. Current status
 
-- Working branch created from `initial-baseline`.
-- Master plan remains on `main`.
-- This document is a proposed implementation plan only.
-- `lantern_kb.py` has not been modified.
-- SQLite has not been modified.
-- No migration, deployment, or merge has occurred.
-- Next gate: project-owner review of this plan, especially corrupt-row policy and the live-database backup procedure. Only then begin implementation commits.
+> **Historical snapshot — written before the first Job 1 implementation commit.** The statements in this subsection describe the repository at that earlier point in time only. They are superseded by the implementation-progress entries immediately below and by the current status at the top of this document.
+>
+- At that snapshot, the working branch had been created from `initial-baseline`.
+- At that snapshot, the master plan remained on `main`.
+- At that snapshot, this document was still a proposed implementation plan.
+- At that snapshot, `lantern_kb.py` had not yet been modified.
+- At that snapshot, no SQLite changes, migration, deployment, or merge had occurred.
+- The original next gate was project-owner review before implementation began; subsequent sections record the implementation that followed.
 
 
 ## 10. Implementation progress
@@ -371,3 +382,26 @@ The first implementation batch on Job 2:
 - Review chunk-size/step configuration changes: the importer currently upserts expected chunks but does not remove obsolete higher-numbered chunk rows. A changed chunking configuration can therefore leave a cache that fails exact coverage validation. Do not delete stored rows as a quick fix; define a safe, explicitly tested repair policy.
 
 Job 2 is intentionally not merged into `main` and has not been deployed to `C:\\LanternKB`.
+
+
+## 13. Current transparent-proxy and configuration milestone
+
+This section records the state after the original Job 1 and Job 2 work described above.
+
+- The current working branch is `feature/transparent-proxy-api`; it is separate from the Android repository and does not modify the Android client.
+- The proxy advertises ordinary upstream model IDs. The temporary legacy `-kb` suffix is accepted on incoming requests for migration compatibility, but is not advertised.
+- Android's existing `cached` and `loaded` model-availability fields are retained.
+- Retrieved reference material is added as a separate proxy-generated system message. The original user message and multimodal content are preserved.
+- Chat-completion and model-list endpoints can be configured for a compatible upstream. Ollama remains the default embedding provider.
+- Runtime configuration is stored in `lantern_kb.json`. The documents directory and SQLite database file are independently configurable; changing or removing source documents does not delete imported knowledge.
+- The intended runtime consists of three files: `lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3`. Packaging as a single Windows executable is a future milestone; the config and database will remain external.
+- The user ran the full offline suite on Windows: `Ran 39 tests in 2.452s — OK`.
+- No live-database acceptance, performance claim, or deployment is implied by the offline test result.
+
+### Remaining release gates
+
+1. Continue offline regression and static review, including configuration path handling, endpoint compatibility, startup/shutdown, and packaging preparation.
+2. Prepare a documented backup and rollback procedure for the existing database. The live service must be stopped and its SQLite state backed up coherently; verify the backup and SHA-256 before any experimental write-capable test.
+3. Validate the database on a separate read-only copy first: integrity, schema, document/chunk counts, embedding model and dimensions, cache loading, and representative retrieval queries.
+4. Only after those gates pass, plan a controlled Acer acceptance run with baseline and post-change memory, startup time, retrieval correctness, and response latency measurements.
+5. Do not overwrite, migrate, or deploy against the live `C:\\LanternKB` database merely because offline tests pass.
