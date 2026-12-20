@@ -6,10 +6,11 @@ the rebuildable `.npz` index with a durable SQLite database.
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
-- `lantern_kbtry1.py` — earlier Job 1 development copy retained for comparison; do not use it as the launch target.
-- `pyproject.toml` — project dependencies for `uv`.
-- `docs/` — import folder. It is not the permanent store.
-- `lantern_knowledge.sqlite3` — permanent knowledge database, created automatically.
+- `lantern_kb.json` — editable runtime configuration, including document and database paths.
+- `lantern_knowledge.sqlite3` — permanent knowledge database, created automatically at the configured path.
+- The document source folder — defaults to `docs/`, but can be set to any accessible folder in the JSON configuration.
+
+Development-only files such as tests, `pyproject.toml`, and the retired comparison copy are not part of the three-file runtime.
 
 ## Install with uv
 
@@ -148,25 +149,35 @@ they do not contact Ollama or the live knowledge database.
 - `/health` keeps `status: ok` as the process-liveness signal and adds `readiness: ready|degraded`; `cache_ready` is false when the active cache is missing, uses the wrong model, or is dirty. It also reports generation, dimensions, row count, and cache errors.
 - An imported non-empty document set with no stored chunks is treated as an indexing problem, not as a healthy empty cache. Run `/reindex` to repair it.
 
-## Configuration (optional)
+## Configuration
 
-Environment variables:
+Edit `lantern_kb.json`; restart LanternKB after changing it. Document and database paths are independent. For example:
 
-- `OLLAMA_URL` (default `http://127.0.0.1:11434`)
-- `EMBED_MODEL` (default `nomic-embed-text`)
-- `DEFAULT_MODEL`
-- `LANTERN_KB_DIR` (default: directory containing this script)
-- `DOCS_DIR` (default: `<LANTERN_KB_DIR>/docs`)
-- `KB_DATABASE` (default: `<LANTERN_KB_DIR>/lantern_knowledge.sqlite3`)
-- `CHUNK_SIZE` (default `850`)
-- `CHUNK_STEP` (default `700`)
-- `MIN_SIMILARITY_SCORE` (default `0.42`)
-- `TOP_K` (default `5`)
-- `OLLAMA_CONNECT_TIMEOUT` (default `10` seconds)
-- `OLLAMA_READ_TIMEOUT` (default `180` seconds between upstream data reads)
-- `MODEL_LIST_CACHE_TTL` (default `10` seconds)
-- `QUERY_EMBED_TIMEOUT` (default `60` seconds per query-embedding attempt)
-- `QUERY_EMBED_TIMEOUT` (default `60` seconds per attempt)
+```json
+{
+  "paths": {
+    "documents_directory": "C:\\\\Users\\\\Majid\\\\Documents",
+    "database_file": "C:\\\\LanternKB\\\\lantern_knowledge.sqlite3"
+  }
+}
+```
+
+Absolute Windows paths such as `C:\\Docs`, `C:\\Documents`, and `C:\\Users\\Majid\\\\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use.
+
+Changing the document source directory never deletes previously imported knowledge. SQLite remains the permanent store. Changing `database_file` points the service at a different database; it does not move or copy the old database, so back up and deliberately migrate it before changing that setting.
+
+The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings.
+
+Important configuration fields:
+
+- `paths.documents_directory` — folder scanned by explicit `/reindex`.
+- `paths.database_file` — permanent SQLite database path.
+- `server.host` and `server.port` — listener address and port (defaults `0.0.0.0:8080`).
+- `upstream.ollama_url` — Ollama endpoint (default `http://127.0.0.1:11434`).
+- `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
+- `retrieval` — chunking, similarity and result-count settings.
+- `timeouts` — upstream connection, streaming and embedding timeouts.
+- `logging.level` — log verbosity.
 
 ## Regression tests
 
