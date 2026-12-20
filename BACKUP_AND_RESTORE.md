@@ -89,6 +89,11 @@ print("Foreign keys: ok")
 print(f"Documents: {documents}")
 print(f"Chunks: {chunks}")
 '@ | uv run python -
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item Env:\LANTERN_KB_BACKUP_SOURCE -ErrorAction SilentlyContinue
+    Remove-Item Env:\LANTERN_KB_BACKUP_DEST -ErrorAction SilentlyContinue
+    throw "Backup failed; no verified backup was published."
+}
 
 Get-Item -LiteralPath $Backup | Select-Object FullName, Length
 Get-FileHash -LiteralPath $Backup -Algorithm SHA256
@@ -162,6 +167,10 @@ running.
    if integrity != "ok" or foreign_key_errors:
        raise SystemExit("Restored database failed its integrity checks.")
    '@ | uv run python -
+   if ($LASTEXITCODE -ne 0) {
+       Remove-Item Env:\LANTERN_KB_VERIFY_DATABASE -ErrorAction SilentlyContinue
+       throw "Staging database verification failed; the current database was not replaced."
+   }
    Remove-Item Env:\LANTERN_KB_VERIFY_DATABASE
    ```
 
