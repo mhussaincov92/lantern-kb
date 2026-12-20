@@ -1,12 +1,12 @@
 # Lantern Knowledge Base — SQLite refactor
 
-This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for imported document text, chunk metadata, and embeddings. SQLite is rebuildable from the configured source documents; the original documents remain the recovery source.
+This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for imported document text, chunk metadata, and embeddings. **SQLite is the authoritative knowledge store.** Once documents have been imported, their extracted content, chunks, and embeddings remain in SQLite independently of the original files. The source documents are an additional import/rebuild source while they remain available.
 
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
-- `lantern_knowledge.sqlite3` — rebuildable SQLite knowledge store, created automatically at the configured path.
+- `lantern_knowledge.sqlite3` — authoritative SQLite knowledge store, created automatically at the configured path.
 - The document source folder — defaults to `docs/`, but can be set to any accessible folder in the JSON configuration.
 
 Development-only files such as tests, `pyproject.toml`, and the retired comparison copy are not part of the three-file runtime.
@@ -105,8 +105,9 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 ## Important storage behaviour
 
 - Extracted text and embeddings are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
-- The configured source documents are the recovery source. If the SQLite database is lost or deliberately recreated, run `/reindex` to re-import documents and rebuild embeddings.
-- After a successful import, the original file is not needed for searching.
+- SQLite retains the imported extracted text, chunk metadata, and embeddings. After a successful import, the original file is not needed for searching; deleting or moving it does not remove that knowledge.
+- If the SQLite database is lost while the original source documents are still available, point `documents_directory` at those files, initialise a fresh database, and run `/reindex` to rebuild the knowledge store and embeddings.
+- If the original source documents are lost or erased, SQLite remains the source of truth for everything already imported. Do not clear, recreate, or overwrite the database merely because the source folder is missing.
 - Removing a file from `docs/` does **not** delete its imported knowledge.
 - Identical extracted text is stored only once, even if it is imported from
   differently named files.
@@ -114,7 +115,7 @@ Invoke-RestMethod http://127.0.0.1:8080/health
   and modification timestamp have not changed.
 - If a file changes, the new content is imported. The previous imported
   content is retained in the database as an older record.
-- Backing up `lantern_knowledge.sqlite3` preserves the current index and avoids a lengthy rebuild, but it is recoverable from the original documents and a successful reindex.
+- Backing up `lantern_knowledge.sqlite3` is strongly recommended: it preserves the current index and avoids a lengthy re-embedding operation. If the original documents have also been lost, the database backup may be the only remaining copy of the imported knowledge.
 - The old `kb_index.npz` is not used or automatically deleted. Keep it until
   you have verified the SQLite database, then remove it manually if desired.
 
@@ -190,7 +191,7 @@ Edit `lantern_kb.json`; restart LanternKB after changing it. Document and databa
 
 Absolute Windows paths such as `C:\Docs`, `C:\Documents`, and `C:\Users\Majid\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file.
 
-Changing the document source directory never deletes previously imported SQLite records. The configured source documents remain the recovery source: if a database is lost, point `documents_directory` at the original documents and run `/reindex` to rebuild it. Changing `database_file` points the service at a different database; it does not move or copy the old database. The old database can be retained as a faster recovery option, but it is not the only copy of the knowledge.
+Changing the document source directory never deletes previously imported SQLite records. SQLite remains authoritative even when the configured source directory is empty, moved, or erased. If the database itself is lost but the original documents still exist, point `documents_directory` at them and run `/reindex` to rebuild the database. Changing `database_file` points the service at a different database; it does not move or copy the old database. Treat that as selecting a different knowledge store, not as a routine path change.
 
 The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings.
 
@@ -219,7 +220,7 @@ These tests use temporary SQLite databases and do not touch the live `C:\\Lanter
 
 ## First-run safety
 
-Keep the original source documents available. A SQLite backup is recommended because it avoids re-importing and re-embedding the entire collection, but the database can be recreated from those documents if necessary. For a clean rebuild, stop the proxy, preserve the existing database under a different filename if you want rollback, initialise a fresh database, and run an explicit `/reindex` against the configured source directory. Check `/health` and test representative questions before switching clients to the rebuilt instance.
+Keep the SQLite database safe: it is the authoritative source of truth for imported knowledge. Keep original source documents as an additional recovery route where possible. If the database is lost but source documents remain, it can be rebuilt by reindexing; if source documents are lost, the SQLite database (and its backups) preserve the imported knowledge. For a clean rebuild, stop the proxy, preserve the existing database under a different filename if you want rollback, initialise a fresh database, and run an explicit `/reindex` against the configured source directory. Check `/health` and test representative questions before switching clients to the rebuilt instance.
 
 
 ### Synchronous reindex I/O and shutdown
