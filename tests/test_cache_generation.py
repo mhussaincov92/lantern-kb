@@ -261,6 +261,8 @@ class CacheGenerationTests(unittest.TestCase):
             "unchanged_sources": 0,
             "skipped_sources": 0,
             "failed_sources": 1,
+            "source_failures": 0,
+            "indexing_failures": 1,
             "documents_in_database": 1,
             "searchable_chunks": 1,
             "database": str(kb.DATABASE_FILE),
@@ -272,6 +274,60 @@ class CacheGenerationTests(unittest.TestCase):
             response = kb.reindex()
 
         payload = json.loads(response.body)
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertTrue(payload["cache_dirty"])
+        self.assertFalse(payload["cache_ready"])
+        self.assertEqual(payload["cache_readiness"], "degraded")
+
+    def test_source_extraction_failure_does_not_dirty_valid_cache(self):
+        self.add_document("Existing indexed knowledge remains valid.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "unreadable.txt").write_text(
+            "This source will fail extraction.", encoding="utf-8"
+        )
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "extract_file_text", side_effect=OSError("simulated read failure")
+        ):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["source_failures"], 1)
+        self.assertEqual(payload["indexing_failures"], 0)
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertFalse(payload["cache_dirty"])
+        self.assertTrue(payload["cache_ready"])
+        self.assertEqual(payload["cache_readiness"], "ready")
+
+    def test_partial_embedding_failure_keeps_cache_degraded_until_repaired(self):
+        self.add_document("Previously searchable knowledge remains available.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "new-note.txt").write_text(
+            "A newly registered document whose embedding will fail.", encoding="utf-8"
+        )
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "embed_text", side_effect=RuntimeError("simulated embedding failure")
+        ):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["source_failures"], 0)
+        self.assertGreater(payload["indexing_failures"], 0)
         self.assertIs(kb.get_active_cache()[0], active)
         self.assertTrue(payload["cache_dirty"])
         self.assertFalse(payload["cache_ready"])
