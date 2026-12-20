@@ -1,0 +1,147 @@
+"""Offline end-to-end tests for document extraction and SQLite knowledge retention."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+from docx import Document as DocxDocument
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject, TextStringObject
+
+import lantern_kb as kb
+
+
+class DocumentIngestionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.docs_dir = self.root / "documents"
+        self.docs_dir.mkdir()
+        self.original_database_file = kb.DATABASE_FILE
+        self.original_docs_dir = kb.DOCS_DIR
+        kb.DATABASE_FILE = self.root / "knowledge.sqlite3"
+        kb.DOCS_DIR = self.docs_dir
+        kb._cache_state = kb.CacheRuntimeState()
+        kb._shutdown_event.clear()
+        kb.initialise_database()
+        self.vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+    def tearDown(self):
+        kb.DATABASE_FILE = self.original_database_file
+        kb.DOCS_DIR = self.original_docs_dir
+        kb._shutdown_event.clear()
+        self.temp_dir.cleanup()
+
+    def create_searchable_pdf(self, path: Path, text: str) -> None:
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=300, height=300)
+
+        font = DictionaryObject()
+        font.update({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        fonts = DictionaryObject()
+        fonts[NameObject("/F1")] = writer._add_object(font)
+        resources = DictionaryObject()
+        resources[NameObject("/Font")] = fonts
+        page[NameObject("/Resources")] = resources
+
+        stream = DecodedStreamObject()
+        escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream.set_data(f"BT /F1 12 Tf 30 200 Td ({escaped}) Tj ET".encode("ascii"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        with path.open("wb") as handle:
+            writer.write(handle)
+
+    def test_pdf_and_docx_are_extracted_and_imported(self):
+        pdf_path = self.docs_dir / "reference.pdf"
+        docx_path = self.docs_dir / "reference.docx"
+        pdf_text = "PDF ingestion preserves this searchable sentence."
+        docx_text = "DOCX ingestion preserves this searchable sentence."
+
+        self.create_searchable_pdf(pdf_path, pdf_text)
+        document = DocxDocument()
+        document.add_paragraph(docx_text)
+        table = document.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "Table content"
+        table.cell(0, 1).text = "also extracted"
+        document.save(docx_path)
+
+        self.assertIn(pdf_text, PdfReader(str(pdf_path)).pages[0].extract_text())
+        self.assertIn(docx_text, kb.extract_file_text(docx_path))
+        self.assertIn("Table content | also extracted", kb.extract_file_text(docx_path))
+
+        with patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
+            kb, "embed_text", return_value=self.vector
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["new_documents"], 2)
+        self.assertEqual(result["searchable_chunks"], 2)
+        with kb.database() as db:
+            stored = {
+                row["filename"]: row["extracted_text"]
+                for row in db.execute("SELECT filename, extracted_text FROM documents")
+            }
+        self.assertIn(pdf_text, stored["reference.pdf"])
+        self.assertIn(docx_text, stored["reference.docx"])
+        self.assertIn("Table content | also extracted", stored["reference.docx"])
+
+    def test_deleted_sources_do_not_prevent_cache_rebuild_or_retrieval(self):
+        source = self.docs_dir / "durable.txt"
+        expected = "SQLite retains this imported knowledge after the original file is deleted."
+        source.write_text(expected, encoding="utf-8")
+
+        with patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
+            kb, "embed_text", return_value=self.vector
+        ):
+            imported = kb.import_documents()
+            self.assertEqual(imported["new_documents"], 1)
+            source.unlink()
+
+            # Simulate a fresh process: discard the in-memory cache and rebuild
+            # exclusively from SQLite, with no original source file available.
+            kb._cache_state = kb.CacheRuntimeState()
+            generation = kb.rebuild_and_publish_cache("offline-test-embedding")
+
+            with patch.object(kb, "embed_text", return_value=self.vector):
+                context, used_generation = kb.retrieve(
+                    "where is the durable imported knowledge", top_k=1, min_score=0.1
+                )
+
+        self.assertEqual(generation.row_count, 1)
+        self.assertEqual(used_generation, generation.generation)
+        self.assertIn(expected, context)
+
+    def test_missing_documents_directory_never_erases_database_knowledge(self):
+        source = self.docs_dir / "keep.txt"
+        expected = "The database remains authoritative when the source directory disappears."
+        source.write_text(expected, encoding="utf-8")
+
+        with patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
+            kb, "embed_text", return_value=self.vector
+        ):
+            first = kb.import_documents()
+            self.assertEqual(first["new_documents"], 1)
+
+            missing_dir = self.root / "moved-or-removed-documents"
+            kb.DOCS_DIR = missing_dir
+            second = kb.import_documents()
+
+            self.assertTrue(missing_dir.is_dir())
+            self.assertEqual(second["documents_in_database"], 1)
+            self.assertEqual(second["searchable_chunks"], 1)
+            generation = kb.rebuild_and_publish_cache("offline-test-embedding")
+
+        with kb.database() as db:
+            row = db.execute("SELECT extracted_text FROM documents").fetchone()
+        self.assertEqual(row["extracted_text"], expected)
+        self.assertEqual(generation.row_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
