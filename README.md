@@ -162,9 +162,12 @@ received data), not a maximum total generation time. The default is 180 seconds
 to allow slow local models time to think before emitting another token. It is
 configurable for the host's model and power behaviour.
 
-Model discovery is cached for 10 seconds by default. If Ollama becomes
-unavailable, the proxy serves the last known model list during the cache
-backoff window, or the existing fallback list when no successful list exists.
+Model discovery has a configurable 10-second request timeout and is cached
+for 10 seconds by default. Only model IDs returned by the configured upstream
+are advertised. A successfully discovered empty catalogue remains empty.
+If the upstream becomes unavailable, the proxy serves the last successfully
+discovered catalogue during the cache backoff window; if no successful
+catalogue exists, the endpoint returns HTTP 502 rather than inventing models.
 
 Query embeddings now use the same cancellable async client. Synchronous Requests
 sessions remain for document-embedding work during explicit reindexing; those
@@ -217,7 +220,7 @@ Important configuration fields:
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
 - `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
 - `retrieval` — chunking, similarity and result-count settings.
-- `timeouts` — upstream connection, streaming and embedding timeouts.
+- `timeouts` — upstream connection, model-discovery, streaming and embedding timeouts.
 - `logging.level` — log verbosity.
 
 ## Regression tests
