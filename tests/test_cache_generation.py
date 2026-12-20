@@ -116,6 +116,40 @@ class CacheGenerationTests(unittest.TestCase):
             }
         self.assertEqual(stored_texts, {original_text, changed_text})
 
+    def test_mixed_embedding_dimensions_fail_cache_generation(self):
+        self.add_document("First passage with a three-value vector.", [1.0, 0.0, 0.0])
+        self.add_document("Second passage with a four-value vector.", [1.0, 0.0, 0.0, 0.0])
+
+        with self.assertRaisesRegex(ValueError, "Mixed embedding dimensions"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIsNone(kb.get_active_cache()[0])
+
+    def test_missing_source_file_never_deletes_imported_knowledge(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "retained.txt"
+        source.write_text("This knowledge must survive source removal.", encoding="utf-8")
+
+        from unittest.mock import patch
+
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector):
+            imported = kb.import_documents()
+            self.assertEqual(imported["new_documents"], 1)
+            source.unlink()
+            after_removal = kb.import_documents()
+
+        self.assertEqual(after_removal["documents_in_database"], 1)
+        self.assertEqual(after_removal["searchable_chunks"], 1)
+        with kb.database() as db:
+            row = db.execute(
+                "SELECT extracted_text FROM documents"
+            ).fetchone()
+        self.assertEqual(row["extracted_text"], "This knowledge must survive source removal.")
+
     def test_orphaned_chunk_fails_cache_generation(self):
         with sqlite3.connect(kb.DATABASE_FILE) as db:
             db.execute(
