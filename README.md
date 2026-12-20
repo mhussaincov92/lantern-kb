@@ -54,7 +54,7 @@ documents remain wherever `paths.documents_directory` points.
 PyInstaller builds are platform-specific: create the Windows executable on
 Windows. This is packaging preparation, not a release-certified binary yet.
 Before distributing it, verify a clean-machine launch, first-run config
-creation, custom document/database paths, PDF/DOCX imports, HTTP streaming,
+creation, custom document/database paths, PDF/DOCX/HTML/EPUB imports, HTTP streaming,
 and graceful shutdown. Keep the JSON and SQLite files outside the executable
 so settings and imported data survive executable upgrades.
 
@@ -78,6 +78,8 @@ Put supported documents in `docs/`:
 - `.docx`
 - `.csv`
 - `.json`
+- `.html`, `.htm` — readable page text, title and headings
+- `.epub` — book metadata and chapter content in the publication's reading order
 
 The service does **not** scan or import documents at startup or during chat.
 Startup loads the active embedding model's vectors from SQLite into a validated,
