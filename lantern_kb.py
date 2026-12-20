@@ -1,13 +1,15 @@
 """
-Lantern local knowledge-base service.
+Lantern local knowledge-base service (Job 1: Validated In-Memory Cache).
 
 Lantern continues to use:
   GET  /v1/models
   POST /v1/chat/completions
   POST /reindex
+  GET  /health
 
-Documents are imported into SQLite. Once imported, the original source file
-is not needed for retrieval. Missing source files are never treated as deletions.
+Documents are imported into SQLite only on explicit POST /reindex.
+Startup loads the existing SQLite vectors into an immutable in-memory cache.
+Missing source files are never treated as deletions.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -54,9 +58,6 @@ DATABASE_FILE = Path(
 
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "850"))
 CHUNK_STEP = int(os.getenv("CHUNK_STEP", "700"))
-AUTO_IMPORT_ON_CHAT = os.getenv("AUTO_IMPORT_ON_CHAT", "true").lower() in {
-    "1", "true", "yes", "on"
-}
 MIN_SIMILARITY_SCORE = float(os.getenv("MIN_SIMILARITY_SCORE", "0.42"))
 TOP_K = int(os.getenv("TOP_K", "5"))
 EMBED_MAX_RETRIES = int(os.getenv("EMBED_MAX_RETRIES", "3"))
@@ -74,7 +75,15 @@ logging.basicConfig(
 log = logging.getLogger("lantern-kb")
 
 app = FastAPI(title="Lantern Knowledge Base", version="2.0.5")
-import_lock = threading.Lock()
+
+# Lock acquisition order (strictly enforced to prevent deadlocks):
+#   1. _ingest_lock      (non-blocking guard for POST /reindex)
+#   2. _cache_build_lock (serialises snapshot reads and cache construction)
+#   3. _publication_lock (brief atomic swap of active generation & state)
+_ingest_lock = threading.Lock()
+_cache_build_lock = threading.Lock()
+_publication_lock = threading.Lock()
+
 _thread_http = threading.local()
 
 
@@ -87,21 +96,78 @@ def get_http_session() -> requests.Session:
 
 
 # ---------------------------------------------------------------------------
+# Immutable In-Memory Cache Generation
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class CacheGeneration:
+    generation: int
+    embedding_model: str
+    matrix: np.ndarray              # Contiguous read-only float32 (N, D)
+    chunk_ids: tuple[int, ...]
+    document_ids: tuple[int, ...]
+    chunk_numbers: tuple[int, ...]
+    start_offsets: tuple[int, ...]
+    end_offsets: tuple[int, ...]
+    dimension: int
+    row_count: int
+    skipped_corrupt_rows: int
+    built_at: str
+
+
+@dataclass
+class CacheRuntimeState:
+    active: CacheGeneration | None = None
+    next_generation: int = 1
+    dirty: bool = False
+    last_error: str | None = None
+
+
+_cache_state = CacheRuntimeState()
+
+
+def get_active_cache() -> tuple[CacheGeneration | None, bool, str | None]:
+    with _publication_lock:
+        return (
+            _cache_state.active,
+            _cache_state.dirty,
+            _cache_state.last_error,
+        )
+
+
+def mark_cache_dirty(reason: str | None = None) -> None:
+    with _publication_lock:
+        _cache_state.dirty = True
+        if reason:
+            _cache_state.last_error = reason
+
+
+def record_cache_error(error_message: str) -> None:
+    with _publication_lock:
+        _cache_state.last_error = error_message
+
+
+# ---------------------------------------------------------------------------
 # SQLite storage
 # ---------------------------------------------------------------------------
 
-def connect_db() -> sqlite3.Connection:
-    DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DATABASE_FILE, timeout=30)
+def connect_db(read_only: bool = False) -> sqlite3.Connection:
+    if read_only:
+        uri = f"{DATABASE_FILE.resolve().as_uri()}?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=30)
+    else:
+        DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(DATABASE_FILE, timeout=30)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA busy_timeout = 30000")
+    if not read_only:
+        connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
 
 @contextmanager
 def database() -> Iterator[sqlite3.Connection]:
-    connection = connect_db()
+    connection = connect_db(read_only=False)
     try:
         yield connection
         connection.commit()
@@ -337,6 +403,232 @@ def decode_and_normalize_blob(
 
 
 # ---------------------------------------------------------------------------
+# Consistent-Snapshot In-Memory Cache Loader & Atomic Publication
+# ---------------------------------------------------------------------------
+
+def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
+    """
+    Construct a validated, immutable CacheGeneration from one consistent SQLite
+    read transaction and atomically publish it.
+
+    Policy: isolated malformed/non-finite/zero-norm rows are skipped with a
+    warning (counted in skipped_corrupt_rows); mixed vector dimensions across
+    valid rows fail the generation rather than silently mixing dimensions.
+    """
+    with _cache_build_lock:
+        db = connect_db(read_only=True)
+        try:
+            db.execute("BEGIN DEFERRED")
+
+            row_count_row = db.execute(
+                "SELECT COUNT(*) AS cnt FROM chunks WHERE embedding_model = ?",
+                (model_name,),
+            ).fetchone()
+            total_rows = int(row_count_row["cnt"]) if row_count_row else 0
+
+            if total_rows == 0:
+                # An empty chunks table is only a valid empty cache when there
+                # is no non-empty imported knowledge waiting to be indexed.
+                # Otherwise startup must report a cache-load failure instead
+                # of advertising a healthy cache that cannot retrieve it.
+                pending_documents = db.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM documents
+                    WHERE length(trim(extracted_text)) > 0
+                    """
+                ).fetchone()
+                pending_count = int(pending_documents["cnt"]) if pending_documents else 0
+                if pending_count:
+                    raise ValueError(
+                        f"Found {pending_count} non-empty document(s) but no "
+                        f"stored chunks for model={model_name}; run POST /reindex"
+                    )
+                db.execute("COMMIT")
+                empty_matrix = np.empty((0, 0), dtype=np.float32)
+                empty_matrix.flags.writeable = False
+                with _publication_lock:
+                    gen_num = _cache_state.next_generation
+                    _cache_state.next_generation += 1
+                    generation = CacheGeneration(
+                        generation=gen_num,
+                        embedding_model=model_name,
+                        matrix=empty_matrix,
+                        chunk_ids=(),
+                        document_ids=(),
+                        chunk_numbers=(),
+                        start_offsets=(),
+                        end_offsets=(),
+                        dimension=0,
+                        row_count=0,
+                        skipped_corrupt_rows=0,
+                        built_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                    _cache_state.active = generation
+                    _cache_state.dirty = False
+                    _cache_state.last_error = None
+                log.info(
+                    "Published empty cache generation=%d for model=%s (0 stored chunks)",
+                    generation.generation,
+                    model_name,
+                )
+                return generation
+
+            # Pass 1: Determine expected vector dimension from first valid row
+            expected_dim: int | None = None
+            probe_cursor = db.execute(
+                """
+                SELECT id, document_id, embedding
+                FROM chunks
+                WHERE embedding_model = ?
+                ORDER BY id
+                """,
+                (model_name,),
+            )
+            for probe_row in probe_cursor:
+                probe_vec = decode_and_normalize_blob(
+                    probe_row["embedding"],
+                    None,
+                    int(probe_row["id"]),
+                    int(probe_row["document_id"]),
+                )
+                if probe_vec is not None:
+                    expected_dim = int(probe_vec.shape[0])
+                    break
+
+            if expected_dim is None or expected_dim <= 0:
+                db.execute("COMMIT")
+                raise ValueError(
+                    f"No valid embeddings found among {total_rows} row(s) for model={model_name}"
+                )
+
+            # Pre-allocate contiguous target matrix once (no duplicate BLOB list)
+            matrix = np.empty((total_rows, expected_dim), dtype=np.float32)
+            chunk_ids: list[int] = []
+            document_ids: list[int] = []
+            chunk_numbers: list[int] = []
+            start_offsets: list[int] = []
+            end_offsets: list[int] = []
+
+            valid_idx = 0
+            skipped_corrupt = 0
+
+            # Pass 2: Stream rows from the same read snapshot directly into matrix
+            scan_cursor = db.execute(
+                """
+                SELECT id, document_id, chunk_number, start_offset, end_offset, embedding
+                FROM chunks
+                WHERE embedding_model = ?
+                ORDER BY id
+                """,
+                (model_name,),
+            )
+            for row in scan_cursor:
+                cid = int(row["id"])
+                did = int(row["document_id"])
+                raw_blob = row["embedding"]
+
+                # Detect dimension mismatch explicitly vs generic corruption
+                if raw_blob is not None:
+                    raw_bytes = bytes(raw_blob)
+                    if len(raw_bytes) > 0 and (len(raw_bytes) % 4) == 0:
+                        row_dim = len(raw_bytes) // 4
+                        if row_dim != expected_dim:
+                            db.execute("COMMIT")
+                            raise ValueError(
+                                f"Mixed embedding dimensions in SQLite for model={model_name}: "
+                                f"expected {expected_dim}, got {row_dim} at chunk={cid}"
+                            )
+
+                norm_vec = decode_and_normalize_blob(
+                    raw_blob, expected_dim, cid, did
+                )
+                if norm_vec is None:
+                    skipped_corrupt += 1
+                    continue
+
+                if valid_idx >= total_rows:
+                    db.execute("COMMIT")
+                    raise RuntimeError("Row count exceeded snapshot allocation.")
+
+                matrix[valid_idx] = norm_vec
+                chunk_ids.append(cid)
+                document_ids.append(did)
+                chunk_numbers.append(int(row["chunk_number"]))
+                start_offsets.append(int(row["start_offset"]))
+                end_offsets.append(int(row["end_offset"]))
+                valid_idx += 1
+
+            db.execute("COMMIT")
+        except Exception:
+            try:
+                db.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            db.close()
+
+        if valid_idx == 0:
+            raise ValueError(
+                f"All {total_rows} stored row(s) were invalid for model={model_name}"
+            )
+
+        if valid_idx < total_rows:
+            final_matrix = np.ascontiguousarray(matrix[:valid_idx], dtype=np.float32)
+        else:
+            final_matrix = np.ascontiguousarray(matrix, dtype=np.float32)
+
+        if not np.isfinite(final_matrix).all():
+            raise ValueError("Constructed cache matrix contains non-finite values.")
+
+        if not (
+            len(chunk_ids)
+            == len(document_ids)
+            == len(chunk_numbers)
+            == len(start_offsets)
+            == len(end_offsets)
+            == final_matrix.shape[0]
+        ):
+            raise RuntimeError("Cache metadata length mismatch.")
+
+        # Seal matrix as read-only before publication
+        final_matrix.flags.writeable = False
+
+        with _publication_lock:
+            gen_num = _cache_state.next_generation
+            _cache_state.next_generation += 1
+            generation = CacheGeneration(
+                generation=gen_num,
+                embedding_model=model_name,
+                matrix=final_matrix,
+                chunk_ids=tuple(chunk_ids),
+                document_ids=tuple(document_ids),
+                chunk_numbers=tuple(chunk_numbers),
+                start_offsets=tuple(start_offsets),
+                end_offsets=tuple(end_offsets),
+                dimension=expected_dim,
+                row_count=valid_idx,
+                skipped_corrupt_rows=skipped_corrupt,
+                built_at=datetime.now(timezone.utc).isoformat(),
+            )
+            _cache_state.active = generation
+            _cache_state.dirty = False
+            _cache_state.last_error = None
+
+        log.info(
+            "Published cache generation=%d model=%s rows=%d dim=%d skipped_corrupt=%d (%.2f MiB)",
+            generation.generation,
+            generation.embedding_model,
+            generation.row_count,
+            generation.dimension,
+            generation.skipped_corrupt_rows,
+            final_matrix.nbytes / (1024 * 1024),
+        )
+        return generation
+
+
+# ---------------------------------------------------------------------------
 # Importing & SQLite-backed incremental embedding backfill
 # ---------------------------------------------------------------------------
 
@@ -363,6 +655,7 @@ def _flush_chunk_batch(
             batch,
         )
         db.commit()
+        mark_cache_dirty()
     except Exception:
         db.rollback()
         raise
@@ -502,263 +795,263 @@ def _ensure_document_chunks(
 
 def import_documents(force: bool = False) -> dict:
     """
-    Import new or changed files from DOCS_DIR into SQLite (single document
-    registration path), then ensure every SQLite document has valid chunks for
-    EMBED_MODEL—even if original source files are missing.
+    Explicit ingestion operation (caller must hold _ingest_lock).
+    Imports new or changed files from DOCS_DIR into SQLite, then ensures every
+    SQLite document has valid chunks for EMBED_MODEL—even if original source
+    files are missing.
     """
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
-    with import_lock:
-        imported = 0
-        unchanged = 0
-        duplicates = 0
-        skipped = 0
-        failures = 0
-        backfilled_docs = 0
-        backfilled_chunks = 0
+    imported = 0
+    unchanged = 0
+    duplicates = 0
+    skipped = 0
+    failures = 0
+    backfilled_docs = 0
+    backfilled_chunks = 0
 
-        paths = sorted(
-            path for path in DOCS_DIR.rglob("*")
-            if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS
-        )
+    paths = sorted(
+        path for path in DOCS_DIR.rglob("*")
+        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS
+    )
 
-        db = connect_db()
-        try:
-            for path in paths:
-                try:
-                    stat = path.stat()
-                    source_path = str(path.resolve())
+    db = connect_db(read_only=False)
+    try:
+        for path in paths:
+            try:
+                stat = path.stat()
+                source_path = str(path.resolve())
 
-                    if not force:
-                        previous = db.execute(
-                            """
-                            SELECT file_mtime_ns, file_size
-                            FROM source_files WHERE path = ?
-                            """,
-                            (source_path,),
-                        ).fetchone()
+                if not force:
+                    previous = db.execute(
+                        """
+                        SELECT file_mtime_ns, file_size
+                        FROM source_files WHERE path = ?
+                        """,
+                        (source_path,),
+                    ).fetchone()
 
-                        if (
-                            previous
-                            and previous["file_mtime_ns"] == stat.st_mtime_ns
-                            and previous["file_size"] == stat.st_size
-                        ):
-                            unchanged += 1
-                            continue
-
-                    extracted = extract_file_text(path).strip()
-                    if not extracted:
-                        log.warning("No extractable text; skipped %s", path.name)
-                        skipped += 1
+                    if (
+                        previous
+                        and previous["file_mtime_ns"] == stat.st_mtime_ns
+                        and previous["file_size"] == stat.st_size
+                    ):
+                        unchanged += 1
                         continue
 
-                    content_hash = hashlib.sha256(
-                        extracted.encode("utf-8")
-                    ).hexdigest()
+                extracted = extract_file_text(path).strip()
+                if not extracted:
+                    log.warning("No extractable text; skipped %s", path.name)
+                    skipped += 1
+                    continue
 
-                    db.execute("BEGIN IMMEDIATE")
-                    try:
-                        existing = db.execute(
-                            "SELECT id FROM documents WHERE content_hash = ?",
-                            (content_hash,),
-                        ).fetchone()
+                content_hash = hashlib.sha256(
+                    extracted.encode("utf-8")
+                ).hexdigest()
 
-                        if existing:
-                            document_id = int(existing["id"])
-                            duplicates += 1
-                        else:
-                            cursor = db.execute(
-                                """
-                                INSERT INTO documents
-                                    (content_hash, filename, extracted_text)
-                                VALUES (?, ?, ?)
-                                """,
-                                (content_hash, path.name, extracted),
-                            )
-                            document_id = int(cursor.lastrowid)
-                            imported += 1
-
-                        db.execute(
-                            """
-                            INSERT INTO source_files
-                                (path, document_id, file_mtime_ns, file_size, imported_at)
-                            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-                            ON CONFLICT(path) DO UPDATE SET
-                                document_id = excluded.document_id,
-                                file_mtime_ns = excluded.file_mtime_ns,
-                                file_size = excluded.file_size,
-                                imported_at = CURRENT_TIMESTAMP
-                            """,
-                            (source_path, document_id, stat.st_mtime_ns, stat.st_size),
-                        )
-                        db.commit()
-                    except Exception:
-                        db.rollback()
-                        raise
-
-                    log.info("Registered/verified: %s", path.name)
-
-                except Exception:
-                    failures += 1
-                    log.exception("Could not import %s", path)
-
-            # Single embedding/backfill pass across all SQLite documents so new
-            # documents are never embedded twice when force=True, and missing
-            # source files never cause deletions.
-            docs_to_check = db.execute(
-                "SELECT id, filename, extracted_text FROM documents ORDER BY id"
-            ).fetchall()
-
-            reference_dim: int | None = None
-            for doc_row in docs_to_check:
-                doc_id = int(doc_row["id"])
+                db.execute("BEGIN IMMEDIATE")
                 try:
-                    did_work, written, chunk_failures, reference_dim = (
-                        _ensure_document_chunks(
-                            db=db,
-                            document_id=doc_id,
-                            filename=doc_row["filename"],
-                            extracted_text=doc_row["extracted_text"],
-                            model_name=EMBED_MODEL,
-                            force=force,
-                            reference_dim=reference_dim,
+                    existing = db.execute(
+                        "SELECT id FROM documents WHERE content_hash = ?",
+                        (content_hash,),
+                    ).fetchone()
+
+                    if existing:
+                        document_id = int(existing["id"])
+                        duplicates += 1
+                    else:
+                        cursor = db.execute(
+                            """
+                            INSERT INTO documents
+                                (content_hash, filename, extracted_text)
+                            VALUES (?, ?, ?)
+                            """,
+                            (content_hash, path.name, extracted),
                         )
+                        document_id = int(cursor.lastrowid)
+                        imported += 1
+
+                    db.execute(
+                        """
+                        INSERT INTO source_files
+                            (path, document_id, file_mtime_ns, file_size, imported_at)
+                        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                        ON CONFLICT(path) DO UPDATE SET
+                            document_id = excluded.document_id,
+                            file_mtime_ns = excluded.file_mtime_ns,
+                            file_size = excluded.file_size,
+                            imported_at = CURRENT_TIMESTAMP
+                        """,
+                        (source_path, document_id, stat.st_mtime_ns, stat.st_size),
                     )
-                    if chunk_failures:
-                        failures += chunk_failures
-                    if did_work:
-                        backfilled_docs += 1
-                        backfilled_chunks += written
-                        log.info(
-                            "Backfilled %d chunk(s) for doc=%d (%s) model=%s",
-                            written,
-                            doc_id,
-                            doc_row["filename"],
-                            EMBED_MODEL,
-                        )
+                    db.commit()
+                    mark_cache_dirty()
                 except Exception:
-                    failures += 1
-                    log.exception(
-                        "Failed backfilling embeddings for doc=%d (%s)",
+                    db.rollback()
+                    raise
+
+                log.info("Registered/verified: %s", path.name)
+
+            except Exception:
+                failures += 1
+                log.exception("Could not import %s", path)
+
+        docs_to_check = db.execute(
+            "SELECT id, filename, extracted_text FROM documents ORDER BY id"
+        ).fetchall()
+
+        reference_dim: int | None = None
+        for doc_row in docs_to_check:
+            doc_id = int(doc_row["id"])
+            try:
+                did_work, written, chunk_failures, reference_dim = (
+                    _ensure_document_chunks(
+                        db=db,
+                        document_id=doc_id,
+                        filename=doc_row["filename"],
+                        extracted_text=doc_row["extracted_text"],
+                        model_name=EMBED_MODEL,
+                        force=force,
+                        reference_dim=reference_dim,
+                    )
+                )
+                if chunk_failures:
+                    failures += chunk_failures
+                if did_work:
+                    backfilled_docs += 1
+                    backfilled_chunks += written
+                    log.info(
+                        "Backfilled %d chunk(s) for doc=%d (%s) model=%s",
+                        written,
                         doc_id,
                         doc_row["filename"],
+                        EMBED_MODEL,
                     )
+            except Exception:
+                failures += 1
+                log.exception(
+                    "Failed backfilling embeddings for doc=%d (%s)",
+                    doc_id,
+                    doc_row["filename"],
+                )
 
-            document_count = db.execute(
-                "SELECT COUNT(*) AS count FROM documents"
-            ).fetchone()["count"]
-            chunk_count = db.execute(
-                "SELECT COUNT(*) AS count FROM chunks WHERE embedding_model = ?",
-                (EMBED_MODEL,),
-            ).fetchone()["count"]
-        finally:
-            db.close()
+        document_count = db.execute(
+            "SELECT COUNT(*) AS count FROM documents"
+        ).fetchone()["count"]
+        chunk_count = db.execute(
+            "SELECT COUNT(*) AS count FROM chunks WHERE embedding_model = ?",
+            (EMBED_MODEL,),
+        ).fetchone()["count"]
+    finally:
+        db.close()
 
-        did_any_work = bool(imported or backfilled_docs or backfilled_chunks)
-        if failures > 0:
-            status = "partial" if did_any_work else "error"
-        elif did_any_work:
-            status = "imported"
-        else:
-            status = "unchanged"
+    did_any_work = bool(imported or backfilled_docs or backfilled_chunks)
+    if failures > 0:
+        status = "partial" if did_any_work else "error"
+    elif did_any_work:
+        status = "imported"
+    else:
+        status = "unchanged"
 
-        result = {
-            "status": status,
-            "new_documents": imported,
-            "backfilled_documents": backfilled_docs,
-            "backfilled_chunks": backfilled_chunks,
-            "duplicate_contents": duplicates,
-            "unchanged_sources": unchanged,
-            "skipped_sources": skipped,
-            "failed_sources": failures,
-            "documents_in_database": document_count,
-            "searchable_chunks": chunk_count,
-            "database": str(DATABASE_FILE),
-        }
-        log.info("Import check: %s", result)
-        return result
+    result = {
+        "status": status,
+        "new_documents": imported,
+        "backfilled_documents": backfilled_docs,
+        "backfilled_chunks": backfilled_chunks,
+        "duplicate_contents": duplicates,
+        "unchanged_sources": unchanged,
+        "skipped_sources": skipped,
+        "failed_sources": failures,
+        "documents_in_database": document_count,
+        "searchable_chunks": chunk_count,
+        "database": str(DATABASE_FILE),
+    }
+    log.info("Import check: %s", result)
+    return result
 
 
 # ---------------------------------------------------------------------------
-# Retrieval (two-stage: score embeddings first, fetch text only for top_k)
+# Retrieval (in-memory matrix scoring + SQLite text lookup for top_k only)
 # ---------------------------------------------------------------------------
 
 def retrieve(
     query: str,
     top_k: int = TOP_K,
     min_score: float = MIN_SIMILARITY_SCORE,
-) -> str:
-    if AUTO_IMPORT_ON_CHAT:
-        try:
-            import_documents()
-        except Exception:
-            log.exception("Automatic document import failed; searching stored data.")
-
+) -> tuple[str, int | None]:
+    """
+    Score query against one captured immutable CacheGeneration.
+    Never scans DOCS_DIR or generates document embeddings.
+    Returns (formatted_context, cache_generation_used).
+    """
     clean_query = query.replace("/no_think", "").strip()
     if len(clean_query) < 3:
-        return ""
+        return "", None
+
+    cache_gen, _dirty, _err = get_active_cache()
+    if cache_gen is None:
+        log.warning("Retrieval skipped: no active cache generation loaded.")
+        return "", None
+
+    if cache_gen.embedding_model != EMBED_MODEL:
+        log.warning(
+            "Retrieval skipped: active cache model (%s) != configured EMBED_MODEL (%s).",
+            cache_gen.embedding_model,
+            EMBED_MODEL,
+        )
+        return "", None
+
+    if cache_gen.row_count == 0 or cache_gen.dimension == 0:
+        log.info(
+            "Knowledge cache generation=%d contains 0 searchable chunks.",
+            cache_gen.generation,
+        )
+        return "", cache_gen.generation
 
     try:
         query_vector = embed_text(clean_query, timeout=60)
     except Exception:
         log.exception("Query embedding failed; continuing without RAG context.")
-        return ""
+        return "", None
 
     query_norm = float(np.linalg.norm(query_vector))
     if query_norm == 0.0 or not np.isfinite(query_norm):
-        return ""
-    query_vector = query_vector / query_norm
-    expected_dim = int(query_vector.shape[0])
+        return "", None
+    query_vector = (query_vector / query_norm).astype(np.float32)
 
-    with database() as db:
-        rows = db.execute(
-            """
-            SELECT id, document_id, chunk_number, start_offset,
-                   end_offset, embedding
-            FROM chunks
-            WHERE embedding_model = ?
-            """,
-            (EMBED_MODEL,),
-        ).fetchall()
-
-    if not rows:
-        log.info("Knowledge database contains no searchable chunks yet.")
-        return ""
-
-    candidates: list[tuple[float, int, int, int, int]] = []
-    for row in rows:
-        chunk_id = int(row["id"])
-        doc_id = int(row["document_id"])
-        norm_vec = decode_and_normalize_blob(
-            row["embedding"], expected_dim, chunk_id, doc_id
+    if query_vector.shape[0] != cache_gen.dimension:
+        log.warning(
+            "Retrieval skipped: query dimension (%d) != cache dimension (%d).",
+            query_vector.shape[0],
+            cache_gen.dimension,
         )
-        if norm_vec is None:
-            continue
+        return "", None
 
-        score = float(np.dot(norm_vec, query_vector))
-        if not np.isfinite(score):
-            continue
-        candidates.append(
-            (
-                score,
-                doc_id,
-                int(row["chunk_number"]),
-                int(row["start_offset"]),
-                int(row["end_offset"]),
-            )
-        )
+    scores = cache_gen.matrix @ query_vector
+    finite_mask = np.isfinite(scores)
+    if not finite_mask.all():
+        scores = np.where(finite_mask, scores, -np.inf)
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    limit = max(1, top_k)
-    selected_meta = [
-        item for item in candidates[:limit] if item[0] >= min_score
+    limit = min(max(1, top_k), cache_gen.row_count)
+    if limit < cache_gen.row_count:
+        top_indices = np.argpartition(scores, -limit)[-limit:]
+        top_indices = top_indices[np.argsort(scores[top_indices])[::-1]]
+    else:
+        top_indices = np.argsort(scores)[::-1]
+
+    selected_indices = [
+        int(idx) for idx in top_indices if float(scores[idx]) >= min_score
     ]
 
-    if not selected_meta:
-        log.info("No stored passages met the similarity threshold.")
-        return ""
+    if not selected_indices:
+        log.info(
+            "No stored passages met threshold=%.2f (generation=%d).",
+            min_score,
+            cache_gen.generation,
+        )
+        return "", cache_gen.generation
 
-    doc_ids = sorted({item[1] for item in selected_meta})
+    doc_ids = sorted({cache_gen.document_ids[idx] for idx in selected_indices})
     placeholders = ",".join("?" for _ in doc_ids)
     with database() as db:
         doc_rows = db.execute(
@@ -771,19 +1064,33 @@ def retrieve(
     }
 
     formatted_parts = []
-    log.info("Knowledge search: %r (threshold=%.2f)", clean_query, min_score)
-    for score, doc_id, chunk_number, start_offset, end_offset in selected_meta:
+    log.info(
+        "Knowledge search (gen=%d): %r (threshold=%.2f)",
+        cache_gen.generation,
+        clean_query,
+        min_score,
+    )
+    for idx in selected_indices:
+        doc_id = cache_gen.document_ids[idx]
         doc_entry = docs_by_id.get(doc_id)
         if not doc_entry:
             continue
         filename, extracted_text = doc_entry
+        chunk_number = cache_gen.chunk_numbers[idx]
+        start_offset = cache_gen.start_offsets[idx]
+        end_offset = cache_gen.end_offsets[idx]
         excerpt = extracted_text[start_offset:end_offset]
-        log.info("  KEEP %.3f | %s | chunk %s", score, filename, chunk_number)
+        log.info(
+            "  KEEP %.3f | %s | chunk %s",
+            float(scores[idx]),
+            filename,
+            chunk_number,
+        )
         formatted_parts.append(
             f"[Source: {filename}, section {chunk_number}]\n{excerpt}"
         )
 
-    return "\n\n---\n\n".join(formatted_parts)
+    return "\n\n---\n\n".join(formatted_parts), cache_gen.generation
 
 
 # ---------------------------------------------------------------------------
@@ -794,9 +1101,11 @@ def retrieve(
 def startup() -> None:
     initialise_database()
     try:
-        import_documents()
-    except Exception:
-        log.exception("Initial document import failed; service will remain available.")
+        rebuild_and_publish_cache(EMBED_MODEL)
+    except Exception as exc:
+        err = f"Initial cache load failed: {exc}"
+        record_cache_error(err)
+        log.exception("Initial cache load failed; retrieval unavailable until valid cache is built.")
 
 
 @app.get("/health")
@@ -807,21 +1116,97 @@ def health() -> dict:
             "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?",
             (EMBED_MODEL,),
         ).fetchone()[0]
-    return {
+
+    cache_gen, dirty, last_error = get_active_cache()
+    model_matches = (
+        cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+    )
+    cache_ready = cache_gen is not None and model_matches
+
+    payload = {
         "status": "ok",
         "documents": documents,
         "chunks": chunks,
         "database": str(DATABASE_FILE),
+        "cache_ready": cache_ready,
+        "cache_generation": cache_gen.generation if cache_gen else None,
+        "cache_model": cache_gen.embedding_model if cache_gen else None,
+        "configured_embed_model": EMBED_MODEL,
+        "cache_dimension": cache_gen.dimension if cache_gen else None,
+        "cached_rows": cache_gen.row_count if cache_gen else 0,
+        "skipped_corrupt_rows": cache_gen.skipped_corrupt_rows if cache_gen else 0,
+        "cache_dirty": dirty or (cache_gen is not None and not model_matches),
+        "cache_built_at": cache_gen.built_at if cache_gen else None,
     }
+    if last_error:
+        payload["cache_error"] = last_error
+    return payload
 
 
 @app.post("/reindex")
 def reindex(force: bool = False):
+    if not _ingest_lock.acquire(blocking=False):
+        cache_gen, _dirty, _err = get_active_cache()
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "busy",
+                "message": "A reindex operation is already running.",
+                "cache_generation": cache_gen.generation if cache_gen else None,
+            },
+        )
+
     try:
-        return JSONResponse(import_documents(force=force))
+        ingest_result = import_documents(force=force)
+        published = False
+
+        if ingest_result["status"] in {"imported", "unchanged"}:
+            cache_gen, dirty, _err = get_active_cache()
+            needs_rebuild = (
+                force
+                or dirty
+                or cache_gen is None
+                or cache_gen.embedding_model != EMBED_MODEL
+                or ingest_result["status"] == "imported"
+            )
+            if needs_rebuild:
+                try:
+                    rebuild_and_publish_cache(EMBED_MODEL)
+                    published = True
+                except Exception as exc:
+                    err = f"Cache rebuild failed after ingestion: {exc}"
+                    record_cache_error(err)
+                    log.exception("Cache rebuild failed after ingestion; retaining previous cache.")
+                    ingest_result["cache_error"] = err
+        else:
+            cache_gen, _dirty, _err = get_active_cache()
+            if cache_gen is not None:
+                mark_cache_dirty(
+                    f"Ingestion completed with status={ingest_result['status']}; active cache retained."
+                )
+
+        cache_gen, dirty, last_error = get_active_cache()
+        model_matches = (
+            cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+        )
+        ingest_result.update(
+            {
+                "cache_published": published,
+                "cache_ready": cache_gen is not None and model_matches,
+                "cache_generation": cache_gen.generation if cache_gen else None,
+                "cache_model": cache_gen.embedding_model if cache_gen else None,
+                "cache_dirty": dirty or (cache_gen is not None and not model_matches),
+            }
+        )
+        if last_error and "cache_error" not in ingest_result:
+            ingest_result["cache_error"] = last_error
+
+        return JSONResponse(ingest_result)
     except Exception as exc:
         log.exception("Import/reindex failed")
         raise HTTPException(status_code=502, detail=f"Import failed: {exc}") from exc
+    finally:
+        _ingest_lock.release()
 
 
 @app.get("/v1/models")
@@ -898,7 +1283,16 @@ async def chat_completions(request: Request):
     )
 
     last_user_index, user_text = extract_user_text(messages)
-    context = await asyncio.to_thread(retrieve, user_text)
+    context, used_generation = await asyncio.to_thread(retrieve, user_text)
+
+    log.info(
+        "CHAT_RETRIEVAL: document_import=SKIPPED "
+        "document_embedding_generation=SKIPPED "
+        "query_embedding=%s cache_generation=%s embedding_model=%s",
+        "ENABLED" if used_generation is not None else "SKIPPED",
+        used_generation if used_generation is not None else "NONE",
+        EMBED_MODEL,
+    )
 
     outgoing_messages = list(messages)
     if context and last_user_index is not None:
@@ -998,3 +1392,11 @@ async def chat_completions(request: Request):
         event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    initialise_database()
+    uvicorn.run(app, host="0.0.0.0", port=8080)
