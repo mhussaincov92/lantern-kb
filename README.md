@@ -173,7 +173,9 @@ Important configuration fields:
 - `paths.documents_directory` — folder scanned by explicit `/reindex`.
 - `paths.database_file` — permanent SQLite database path.
 - `server.host` and `server.port` — listener address and port (defaults `0.0.0.0:8080`).
-- `upstream.ollama_url` — Ollama endpoint (default `http://127.0.0.1:11434`).
+- `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
+- `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
+- `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
 - `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
 - `retrieval` — chunking, similarity and result-count settings.
 - `timeouts` — upstream connection, streaming and embedding timeouts.
