@@ -69,6 +69,66 @@ jobs:
           }
           Write-Output "Verified dist/LanternKB.exe ($($item.Length) bytes)"
 
+      - name: Smoke-test executable startup and external paths
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "lanternkb-smoke"
+          $docs = Join-Path $env:RUNNER_TEMP "lanternkb-documents"
+          $data = Join-Path $env:RUNNER_TEMP "lanternkb-data"
+          New-Item -ItemType Directory -Force -Path $stage, $docs, $data | Out-Null
+          $exe = Join-Path $stage "LanternKB.exe"
+          Copy-Item "dist/LanternKB.exe" $exe
+
+          function Start-And-CheckServer([int]$Port, [string]$ExpectedDatabase) {
+            $stdout = Join-Path $stage "server-$Port.stdout.log"
+            $stderr = Join-Path $stage "server-$Port.stderr.log"
+            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            try {
+              $healthy = $false
+              for ($attempt = 0; $attempt -lt 45; $attempt++) {
+                if ($process.HasExited) {
+                  throw "LanternKB exited during startup with code $($process.ExitCode). stdout: $(Get-Content $stdout -Raw -ErrorAction SilentlyContinue) stderr: $(Get-Content $stderr -Raw -ErrorAction SilentlyContinue)"
+                }
+                try {
+                  $response = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+                  if ($response.status -eq "ok" -and $response.database -eq $ExpectedDatabase) {
+                    $healthy = $true
+                    break
+                  }
+                } catch {
+                  Start-Sleep -Seconds 1
+                }
+              }
+              if (-not $healthy) {
+                throw "LanternKB did not become healthy on port $Port. stdout: $(Get-Content $stdout -Raw -ErrorAction SilentlyContinue) stderr: $(Get-Content $stderr -Raw -ErrorAction SilentlyContinue)"
+              }
+            } finally {
+              if (-not $process.HasExited) {
+                Stop-Process -Id $process.Id -Force
+                $process.WaitForExit()
+              }
+            }
+          }
+
+          # First launch: the executable must create its default config and DB
+          # beside itself, not inside PyInstaller's temporary extraction folder.
+          Start-And-CheckServer 8080 (Join-Path $stage "lantern_knowledge.sqlite3")
+          $configPath = Join-Path $stage "lantern_kb.json"
+          $defaultDb = Join-Path $stage "lantern_knowledge.sqlite3"
+          if (-not (Test-Path $configPath)) { throw "First launch did not create lantern_kb.json beside the executable" }
+          if (-not (Test-Path $defaultDb)) { throw "First launch did not create the default SQLite database beside the executable" }
+
+          # Second launch: prove source and database locations can be configured
+          # independently and the DB can live outside the executable directory.
+          $config = Get-Content $configPath -Raw | ConvertFrom-Json
+          $customDb = Join-Path $data "custom-knowledge.sqlite3"
+          $config.paths.documents_directory = $docs
+          $config.paths.database_file = $customDb
+          $config.server.port = 18081
+          $config | ConvertTo-Json -Depth 20 | Set-Content -Path $configPath -Encoding utf8
+          Start-And-CheckServer 18081 $customDb
+          if (-not (Test-Path $customDb)) { throw "Configured SQLite database was not created at $customDb" }
+
       - name: Upload Windows executable smoke-build artifact
         uses: actions/upload-artifact@v4
         with:
