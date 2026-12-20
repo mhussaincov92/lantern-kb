@@ -1277,7 +1277,14 @@ def reindex(force: bool = False):
         ingest_result.update(
             {
                 "cache_published": published,
-                "cache_ready": cache_gen is not None and model_matches,
+                "cache_ready": (
+                    cache_gen is not None and model_matches and not dirty
+                ),
+                "cache_readiness": (
+                    "ready"
+                    if cache_gen is not None and model_matches and not dirty
+                    else "degraded"
+                ),
                 "cache_generation": cache_gen.generation if cache_gen else None,
                 "cache_model": cache_gen.embedding_model if cache_gen else None,
                 "cache_dirty": dirty or (cache_gen is not None and not model_matches),
