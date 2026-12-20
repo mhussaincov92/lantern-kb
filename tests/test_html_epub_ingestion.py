@@ -92,6 +92,47 @@ class HTMLAndEPUBIngestionTests(unittest.TestCase):
         self.assertIn("EPUB chapter two is in spine order.", extracted)
         self.assertNotIn("do_not_import_this", extracted)
 
+    def test_epub_rejects_traversal_in_package_document_path(self):
+        source = self.root / "traversal-package.epub"
+        with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:
+            book.writestr(
+                "META-INF/container.xml",
+                """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles><rootfile full-path="../outside.opf"/></rootfiles></container>""",
+            )
+            book.writestr("outside.opf", "<package/>")
+
+        with self.assertRaisesRegex(ValueError, "package path escapes"):
+            kb.extract_file_text(source)
+
+    def test_epub_rejects_traversal_in_chapter_path(self):
+        source = self.root / "traversal-chapter.epub"
+        with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:
+            book.writestr(
+                "META-INF/container.xml",
+                """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>""",
+            )
+            book.writestr(
+                "OPS/package.opf",
+                """<package xmlns="http://www.idpf.org/2007/opf">
+                <manifest><item id="chapter" href="../../outside.xhtml"
+                media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="chapter"/></spine></package>""",
+            )
+            book.writestr("outside.xhtml", "<html><body>outside</body></html>")
+
+        with self.assertRaisesRegex(ValueError, "chapter path is invalid"):
+            kb.extract_file_text(source)
+
+    def test_epub_rejects_suspicious_compression_ratio(self):
+        source = self.root / "high-ratio.epub"
+        with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:
+            book.writestr("META-INF/container.xml", "A" * (1024 * 1024))
+        with zipfile.ZipFile(source) as archive:
+            with self.assertRaisesRegex(ValueError, "compression ratio"):
+                kb._safe_epub_member(archive, "META-INF/container.xml")
+
     def test_epub_rejects_dtd_and_entity_declarations(self):
         source = self.root / "unsafe.epub"
         with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:
