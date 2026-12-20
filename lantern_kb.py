@@ -28,6 +28,7 @@ import threading
 import zipfile
 import posixpath
 import xml.etree.ElementTree as ET
+from urllib.parse import unquote, urldefrag
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -588,7 +589,7 @@ def _safe_epub_member(archive: zipfile.ZipFile, member: str) -> bytes:
 def _parse_epub_xml(data: bytes, member: str):
     # EPUB package XML does not need DTDs or entity declarations. Reject them
     # explicitly rather than allowing document-supplied entity expansion.
-    upper = data[:4096].upper()
+    upper = data.upper()
     if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
         raise ValueError(f"DTD/entity declarations are not allowed in EPUB: {member}")
     return ET.fromstring(data)
@@ -646,7 +647,8 @@ def _extract_epub_text(path: Path) -> str:
             href = manifest.get(item_id)
             if not href:
                 continue
-            member = posixpath.normpath(posixpath.join(package_dir, href))
+            href_path = unquote(urldefrag(href)[0])
+            member = posixpath.normpath(posixpath.join(package_dir, href_path))
             if member.startswith("../") or member.startswith("/") or member not in names:
                 raise ValueError(f"EPUB chapter path is invalid or missing: {href}")
             chapter_html = _safe_epub_member(archive, member).decode("utf-8-sig", errors="replace")
