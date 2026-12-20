@@ -1,5 +1,6 @@
 """Offline regression tests for the SQLite-backed cache lifecycle."""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 
@@ -292,6 +294,32 @@ class CacheGenerationTests(unittest.TestCase):
 
         self.assertIn("The answer is stored in this local passage.", context)
         self.assertEqual(generation_used, generation.generation)
+
+    def test_async_retrieval_uses_cancellable_query_embedding(self):
+        self.add_document(
+            "The async retrieval path must return this stored answer.",
+            [1.0, 0.0, 0.0],
+        )
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        async def run():
+            with patch.object(kb, "EMBED_MODEL", "test-embed"), patch.object(
+                kb,
+                "embed_text_async",
+                new=AsyncMock(return_value=np.asarray([1.0, 0.0, 0.0], dtype=np.float32)),
+            ) as async_embed, patch.object(
+                kb,
+                "embed_text",
+                side_effect=AssertionError("async chat retrieval must not use Requests"),
+            ):
+                context, used_generation = await kb.retrieve_async(
+                    "where is the async retrieval answer", client=object()
+                )
+            async_embed.assert_awaited_once()
+            self.assertIn("The async retrieval path must return this stored answer.", context)
+            self.assertEqual(used_generation, generation.generation)
+
+        asyncio.run(run())
 
     def test_empty_database_publishes_explicit_empty_generation(self):
         generation = kb.rebuild_and_publish_cache("test-embed")
