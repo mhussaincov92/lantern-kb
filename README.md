@@ -162,7 +162,7 @@ Edit `lantern_kb.json`; restart LanternKB after changing it. Document and databa
 }
 ```
 
-Absolute Windows paths such as `C:\Docs`, `C:\Documents`, and `C:\Users\Majid\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use.
+Absolute Windows paths such as `C:\Docs`, `C:\Documents`, and `C:\Users\Majid\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file.
 
 Changing the document source directory never deletes previously imported knowledge. SQLite remains the permanent store. Changing `database_file` points the service at a different database; it does not move or copy the old database, so back up and deliberately migrate it before changing that setting.
 
