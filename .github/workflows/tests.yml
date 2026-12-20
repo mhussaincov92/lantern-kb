@@ -129,6 +129,12 @@ jobs:
           Start-And-CheckServer 18081 $customDb
           if (-not (Test-Path $customDb)) { throw "Configured SQLite database was not created at $customDb" }
 
+      - name: Test packaged PDF/DOCX ingestion and SQLite restart recovery
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP "lanternkb-package-integration"
+          uv run python tests/package_integration_smoke.py --exe dist/LanternKB.exe --work-dir $work
+
       - name: Upload Windows executable smoke-build artifact
         uses: actions/upload-artifact@v4
         with:
