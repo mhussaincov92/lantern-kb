@@ -152,6 +152,58 @@ class CacheGenerationTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["extracted_text"], "This knowledge must survive source removal.")
 
+    def test_embedding_model_switch_backfills_sqlite_without_sources_and_preserves_old_vectors(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "model-switch.txt"
+        source.write_text(
+            "Knowledge must survive an embedding model change and source removal.",
+            encoding="utf-8",
+        )
+
+        first_vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        second_vector = np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "embedding-model-a"
+        ), patch.object(kb, "embed_text", return_value=first_vector):
+            first = kb.import_documents()
+
+        self.assertEqual(first["new_documents"], 1)
+        self.assertEqual(first["searchable_chunks"], 1)
+        source.unlink()
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "embedding-model-b"
+        ), patch.object(kb, "embed_text", return_value=second_vector):
+            switched = kb.import_documents()
+            self.assertEqual(switched["new_documents"], 0)
+            self.assertEqual(switched["backfilled_documents"], 1)
+            self.assertEqual(switched["backfilled_chunks"], 1)
+            self.assertEqual(switched["documents_in_database"], 1)
+            self.assertEqual(switched["searchable_chunks"], 1)
+            generation = kb.rebuild_and_publish_cache("embedding-model-b")
+
+        self.assertEqual(generation.embedding_model, "embedding-model-b")
+        self.assertEqual(generation.row_count, 1)
+        with kb.database() as db:
+            counts = {
+                row["embedding_model"]: int(row["count"])
+                for row in db.execute(
+                    "SELECT embedding_model, COUNT(*) AS count "
+                    "FROM chunks GROUP BY embedding_model"
+                )
+            }
+            document = db.execute(
+                "SELECT extracted_text FROM documents"
+            ).fetchone()
+
+        self.assertEqual(counts, {"embedding-model-a": 1, "embedding-model-b": 1})
+        self.assertEqual(
+            document["extracted_text"],
+            "Knowledge must survive an embedding model change and source removal.",
+        )
+
     def test_orphaned_chunk_fails_cache_generation(self):
         # sqlite3.Connection's context manager commits/rolls back but does
         # not close the connection. Explicitly close it so Windows can remove
