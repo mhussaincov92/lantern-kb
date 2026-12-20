@@ -356,7 +356,7 @@ The first implementation batch on Job 2:
 - Uses the same managed client for non-streaming chat and model discovery.
 - Adds a 10-second per-application model-list cache, serving the last known model list or existing fallback models during Ollama outages.
 - Registers thread-local Requests sessions used by synchronous embedding operations and closes them at application shutdown. Closed sessions are recreated if a worker thread is reused after a lifespan restart.
-- Adds offline tests for SSE framing, upstream HTTP error conversion, and cancellation-driven upstream response closure.
+- Adds seven offline Job 2 tests covering SSE framing, upstream HTTP error conversion, cancellation-driven response closure, `/v1/chat/completions` model-suffix and multimodal passthrough, non-streaming compatibility, model-list TTL caching, and stale-model fallback during an Ollama outage.
 
 **Current verification status:** source has been committed and refetched for static review. The new Job 2 tests have not yet been executed on Windows or against a running Ollama instance. No live SQLite database has been opened or changed. No Android source was modified.
 
@@ -365,8 +365,7 @@ The first implementation batch on Job 2:
 ### Job 2 items still open
 
 - Test and bound the query-embedding path; `asyncio.to_thread(retrieve, ...)` cannot forcibly stop its synchronous Requests call merely because the phone disconnects.
-- Add integration tests for the complete `/v1/chat/completions` route, including model suffix stripping, image/message passthrough, and non-streaming responses.
-- Verify model-list cache freshness, outage fallback and recovery with deterministic tests.
+- Add explicit model-list cache recovery tests after an outage and test the actual configured read-timeout behaviour with a controlled local HTTP server.
 - Decide whether the model-list metadata fields `cached` and `loaded` should retain their existing compatibility semantics; Android currently consumes these flags as model availability metadata.
 - Verify graceful Uvicorn shutdown while streams and embedding requests are active.
 - Measure Windows battery behaviour; no power-state root cause has been established.
