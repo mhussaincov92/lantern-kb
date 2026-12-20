@@ -194,6 +194,47 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_model_list_recovers_after_ollama_returns(self):
+        async def run():
+            class OfflineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(503, text="offline", request=request)
+
+                async def aclose(self):
+                    return None
+
+            class OnlineTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        json={"models": [{"name": "recovered-model"}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            state = SimpleNamespace(
+                ollama_client=None,
+                models_cache=(0.0, ("previous-model",)),
+                models_cache_lock=asyncio.Lock(),
+            )
+            request = SimpleNamespace(app=SimpleNamespace(state=state))
+            with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                kb, "MODEL_LIST_CACHE_TTL", 10.0
+            ):
+                async with httpx.AsyncClient(transport=OfflineTransport()) as offline:
+                    state.ollama_client = offline
+                    stale = await kb.list_models(request)
+                self.assertEqual(stale["data"][0]["id"], "previous-model-kb")
+                state.models_cache = (0.0, state.models_cache[1])
+                async with httpx.AsyncClient(transport=OnlineTransport()) as online:
+                    state.ollama_client = online
+                    recovered = await kb.list_models(request)
+            self.assertEqual(recovered["data"][0]["id"], "recovered-model-kb")
+
+        asyncio.run(run())
+
     def test_sse_blank_lines_and_done_marker_are_preserved(self):
         async def run():
             raw = (
