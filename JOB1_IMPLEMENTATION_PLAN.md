@@ -375,7 +375,7 @@ The first implementation batch on Job 2:
 
 ### Job 2 items still open — reviewed 2026-12-20
 
-- **Active-request graceful shutdown:** an executable-level Windows integration test now holds an embedding request open, signals the packaged server to stop, releases the request, and checks that reindex completes and SQLite remains intact. The latest Windows CI run is still pending; do not call this verified until that run passes.
+- **Active-request graceful shutdown:** verified by Windows CI run 50672464205 (commit `bb65cd6`). The packaged executable held an embedding request open, received Ctrl+Break, completed `/reindex`, published the replacement cache, passed SQLite `PRAGMA integrity_check`, retained all three documents, and logged application shutdown completion. A follow-up CI run is checking the final harness cleanup changes.
 - **Active chat-stream shutdown:** downstream cancellation and upstream response closure are covered by offline tests, but a separate packaged-process test that shuts down during an active chat stream remains outstanding.
 - **Windows battery behaviour:** still unverified; no power-state root cause has been established.
 - **Packaging version mismatch:** `pyproject.toml` says 2.0.0 while FastAPI reports 2.0.5. Keep deferred until separately addressed.
