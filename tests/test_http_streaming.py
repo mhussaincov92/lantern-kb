@@ -351,6 +351,46 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_client_credentials_receive_separate_model_catalogues(self):
+        async def run():
+            class PerClientTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    token = request.headers["authorization"]
+                    model = "account-a-model" if token == "Bearer key-a" else "account-b-model"
+                    return httpx.Response(
+                        200,
+                        json={"data": [{"id": model}]},
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=PerClientTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=(0.0, ("shared-stale-model",)),
+                    models_cache_lock=asyncio.Lock(),
+                )
+                app = SimpleNamespace(state=state)
+                request_a = SimpleNamespace(
+                    app=app, headers={"authorization": "Bearer key-a"}
+                )
+                request_b = SimpleNamespace(
+                    app=app, headers={"authorization": "Bearer key-b"}
+                )
+                with patch.object(kb, "MODEL_LIST_URL", "https://provider.test/v1/models"), patch.object(
+                    kb, "UPSTREAM_API_KEY", ""
+                ), patch.object(kb, "PROXY_API_KEY", ""):
+                    result_a = await kb.list_models(request_a)
+                    result_b = await kb.list_models(request_b)
+
+            self.assertEqual([m["id"] for m in result_a["data"]], ["account-a-model"])
+            self.assertEqual([m["id"] for m in result_b["data"]], ["account-b-model"])
+            self.assertEqual(state.models_cache, (0.0, ("shared-stale-model",)))
+
+        asyncio.run(run())
+
     def test_model_list_uses_configured_timeout(self):
         async def run():
             class CaptureTimeoutTransport(httpx.AsyncBaseTransport):
