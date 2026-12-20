@@ -106,6 +106,30 @@ preserved; retrieval uses the text portion of the user's message.
 
 Direct Lantern-to-Ollama connections on port `11434` are unaffected.
 
+## Upstream HTTP lifecycle (Job 2)
+
+The proxy uses a lifespan-managed HTTPX async client for chat and model discovery.
+Streaming chat is forwarded asynchronously so cancellation of the downstream
+Lantern request can cancel and close the upstream Ollama response. SSE lines,
+blank event separators, and the upstream `[DONE]` marker are forwarded without
+reconstructing or interpreting the event payloads.
+
+The upstream read timeout is an **idle-read timeout** (time allowed between
+received data), not a maximum total generation time. The default is 180 seconds
+to allow slow local models time to think before emitting another token. It is
+configurable for the host's model and power behaviour.
+
+Model discovery is cached for 10 seconds by default. If Ollama becomes
+unavailable, the proxy serves the last known model list during the cache
+backoff window, or the existing fallback list when no successful list exists.
+
+The synchronous Requests sessions still used by embedding calls are registered
+and closed during application shutdown.
+
+Job 2 regression tests cover SSE framing, upstream HTTP error conversion, and
+downstream cancellation closing the upstream response. They are offline tests;
+they do not contact Ollama or the live knowledge database.
+
 ## Cache and reindex behaviour
 
 - SQLite is the authoritative knowledge store; the in-memory vector cache is disposable and rebuilt from SQLite at startup.
@@ -129,6 +153,9 @@ Environment variables:
 - `CHUNK_STEP` (default `700`)
 - `MIN_SIMILARITY_SCORE` (default `0.42`)
 - `TOP_K` (default `5`)
+- `OLLAMA_CONNECT_TIMEOUT` (default `10` seconds)
+- `OLLAMA_READ_TIMEOUT` (default `180` seconds between upstream data reads)
+- `MODEL_LIST_CACHE_TTL` (default `10` seconds)
 
 ## Regression tests
 
