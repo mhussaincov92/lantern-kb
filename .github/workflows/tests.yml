@@ -33,3 +33,45 @@ jobs:
 
       - name: Run offline regression tests
         run: uv run python -m unittest discover -s tests -v
+
+
+  windows-package-build:
+    name: Windows PyInstaller package smoke build
+    runs-on: windows-latest
+    needs: windows-tests
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install runtime and packaging dependencies
+        run: uv sync --extra build
+
+      - name: Build one-file Windows executable
+        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB lantern_kb.py
+
+      - name: Verify executable was produced
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/LanternKB.exe")) {
+            throw "PyInstaller did not produce dist/LanternKB.exe"
+          }
+          $item = Get-Item "dist/LanternKB.exe"
+          if ($item.Length -le 0) {
+            throw "The generated executable is empty"
+          }
+          Write-Output "Verified dist/LanternKB.exe ($($item.Length) bytes)"
+
+      - name: Upload Windows executable smoke-build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LanternKB-windows-smoke-build
+          path: dist/LanternKB.exe
+          if-no-files-found: error
