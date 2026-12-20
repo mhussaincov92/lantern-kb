@@ -840,6 +840,67 @@ def _flush_chunk_batch(
         raise
 
 
+def _prune_obsolete_chunks_if_complete(
+    db: sqlite3.Connection,
+    document_id: int,
+    model_name: str,
+    pieces: list[tuple[int, int, str]],
+    reference_dim: int | None,
+) -> bool:
+    """
+    Remove only chunk rows beyond the new expected range, and only after every
+    replacement row has valid offsets and a usable embedding. The document row
+    and extracted source text are never modified.
+    """
+    rows = db.execute(
+        """
+        SELECT id, chunk_number, start_offset, end_offset, embedding
+        FROM chunks
+        WHERE document_id = ? AND embedding_model = ?
+        """,
+        (document_id, model_name),
+    ).fetchall()
+    by_number = {int(row["chunk_number"]): row for row in rows}
+
+    for number, (start, end, _piece) in enumerate(pieces, start=1):
+        row = by_number.get(number)
+        if row is None:
+            return False
+        if (int(row["start_offset"]), int(row["end_offset"])) != (start, end):
+            return False
+        vector = decode_and_normalize_blob(
+            row["embedding"], reference_dim, f"#{number}", document_id
+        )
+        if vector is None:
+            return False
+
+    obsolete_ids = [
+        int(row["id"])
+        for number, row in by_number.items()
+        if number > len(pieces)
+    ]
+    if not obsolete_ids:
+        return False
+
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        db.executemany("DELETE FROM chunks WHERE id = ?", [(row_id,) for row_id in obsolete_ids])
+        db.commit()
+        mark_cache_dirty()
+    except Exception:
+        db.rollback()
+        raise
+
+    log.info(
+        "Pruned %d obsolete chunk-index row(s) for doc=%d model=%s; "
+        "authoritative document text was retained",
+        len(obsolete_ids),
+        document_id,
+        model_name,
+    )
+    return True
+
+
 def _ensure_document_chunks(
     db: sqlite3.Connection,
     document_id: int,
@@ -904,7 +965,10 @@ def _ensure_document_chunks(
             pending_work.append((number, start_offset, end_offset, piece))
 
     if not pending_work:
-        return (False, 0, 0, dim_ref)
+        pruned = _prune_obsolete_chunks_if_complete(
+            db, document_id, model_name, pieces, dim_ref
+        )
+        return (pruned, 0, 0, dim_ref)
 
     batch: list[tuple[int, int, int, int, bytes, str]] = []
     written = 0
@@ -969,7 +1033,13 @@ def _ensure_document_chunks(
                 filename,
             )
 
-    return (written > 0, written, chunk_failures, dim_ref)
+    pruned = False
+    if chunk_failures == 0:
+        pruned = _prune_obsolete_chunks_if_complete(
+            db, document_id, model_name, pieces, dim_ref
+        )
+
+    return (written > 0 or pruned, written, chunk_failures, dim_ref)
 
 
 def import_documents(force: bool = False) -> dict:
