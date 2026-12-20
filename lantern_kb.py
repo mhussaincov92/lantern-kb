@@ -17,12 +17,17 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import html
+from html.parser import HTMLParser
 import json
 import logging
 import os
 import sqlite3
 import sys
 import threading
+import zipfile
+import posixpath
+import xml.etree.ElementTree as ET
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -269,7 +274,7 @@ if not SERVER_HOST.strip():
 LOG_LEVEL = _setting("logging", "level", "LOG_LEVEL", "INFO", str).upper()
 
 SUPPORTED_EXTS = {
-    ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json"
+    ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm", ".epub"
 }
 
 logging.basicConfig(
@@ -500,11 +505,171 @@ def initialise_database() -> None:
 # Document extraction and chunking
 # ---------------------------------------------------------------------------
 
+class _ReadableHTMLParser(HTMLParser):
+    """Extract readable HTML text without executing or fetching page resources."""
+
+    _ignored = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "aside", "form"}
+    _blocks = {"address", "article", "blockquote", "br", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "li", "main", "ol", "p", "pre", "section", "table", "tr", "td", "th", "ul"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title_parts: list[str] = []
+        self.heading_parts: list[str] = []
+        self._ignored_depth = 0
+        self._in_title = False
+        self._heading_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self._ignored:
+            self._ignored_depth += 1
+            return
+        if self._ignored_depth:
+            return
+        if tag == "title":
+            self._in_title = True
+        if tag in {"h1", "h2", "h3"}:
+            self._heading_depth += 1
+        if tag in self._blocks:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in self._ignored:
+            self._ignored_depth = max(0, self._ignored_depth - 1)
+            return
+        if self._ignored_depth:
+            return
+        if tag == "title":
+            self._in_title = False
+        if tag in {"h1", "h2", "h3"}:
+            self._heading_depth = max(0, self._heading_depth - 1)
+        if tag in self._blocks:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self._ignored_depth:
+            return
+        value = " ".join(data.split())
+        if not value:
+            return
+        self.parts.append(value + " ")
+        if self._in_title:
+            self.title_parts.append(value)
+        if self._heading_depth:
+            self.heading_parts.append(value)
+
+
+def _extract_html_text(source: str) -> str:
+    parser = _ReadableHTMLParser()
+    parser.feed(source)
+    parser.close()
+    body = "".join(parser.parts)
+    lines = [" ".join(line.split()) for line in body.splitlines()]
+    content = "\n".join(line for line in lines if line)
+    title = " ".join(parser.title_parts).strip()
+    if title and title.casefold() not in content.casefold():
+        content = f"{title}\n\n{content}" if content else title
+    return content.strip()
+
+
+def _safe_epub_member(archive: zipfile.ZipFile, member: str) -> bytes:
+    info = archive.getinfo(member)
+    if info.file_size > 16 * 1024 * 1024:
+        raise ValueError(f"EPUB member is too large: {member}")
+    if info.file_size > 0 and info.compress_size == 0:
+        raise ValueError(f"Invalid compressed EPUB member: {member}")
+    if info.compress_size and info.file_size / info.compress_size > 1000:
+        raise ValueError(f"Suspicious compression ratio in EPUB member: {member}")
+    return archive.read(info)
+
+
+def _parse_epub_xml(data: bytes, member: str):
+    # EPUB package XML does not need DTDs or entity declarations. Reject them
+    # explicitly rather than allowing document-supplied entity expansion.
+    upper = data[:4096].upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+        raise ValueError(f"DTD/entity declarations are not allowed in EPUB: {member}")
+    return ET.fromstring(data)
+
+
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _extract_epub_text(path: Path) -> str:
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        if len(infos) > 10000 or sum(info.file_size for info in infos) > 128 * 1024 * 1024:
+            raise ValueError("EPUB archive exceeds safe import limits")
+        names = {info.filename for info in infos}
+        if "META-INF/container.xml" not in names:
+            raise ValueError("EPUB is missing META-INF/container.xml")
+
+        container = _parse_epub_xml(
+            _safe_epub_member(archive, "META-INF/container.xml"),
+            "META-INF/container.xml",
+        )
+        rootfile = next(
+            (node.attrib.get("full-path") for node in container.iter()
+             if _xml_local_name(node.tag) == "rootfile"),
+            None,
+        )
+        if not rootfile:
+            raise ValueError("EPUB container does not identify its package document")
+        package_path = posixpath.normpath(rootfile)
+        if package_path.startswith("../") or package_path.startswith("/"):
+            raise ValueError("EPUB package path escapes the archive")
+        package = _parse_epub_xml(_safe_epub_member(archive, package_path), package_path)
+        package_dir = posixpath.dirname(package_path)
+
+        metadata: list[str] = []
+        manifest: dict[str, str] = {}
+        spine: list[str] = []
+        for node in package.iter():
+            local = _xml_local_name(node.tag)
+            if local in {"title", "creator"} and node.text and node.text.strip():
+                label = "Title" if local == "title" else "Author"
+                value = " ".join(node.text.split())
+                if f"{label}: {value}" not in metadata:
+                    metadata.append(f"{label}: {value}")
+            elif local == "item" and node.attrib.get("id") and node.attrib.get("href"):
+                media_type = node.attrib.get("media-type", "").lower()
+                if media_type in {"application/xhtml+xml", "text/html"}:
+                    manifest[node.attrib["id"]] = node.attrib["href"]
+            elif local == "itemref" and node.attrib.get("idref"):
+                spine.append(node.attrib["idref"])
+
+        chapters: list[str] = []
+        for index, item_id in enumerate(spine, start=1):
+            href = manifest.get(item_id)
+            if not href:
+                continue
+            member = posixpath.normpath(posixpath.join(package_dir, href))
+            if member.startswith("../") or member.startswith("/") or member not in names:
+                raise ValueError(f"EPUB chapter path is invalid or missing: {href}")
+            chapter_html = _safe_epub_member(archive, member).decode("utf-8-sig", errors="replace")
+            chapter_text = _extract_html_text(chapter_html)
+            if chapter_text:
+                chapters.append(f"Chapter {index}\n{chapter_text}")
+
+        if not chapters:
+            raise ValueError("EPUB contains no readable chapters")
+        return "\n\n".join(metadata + chapters)
+
+
 def extract_file_text(path: Path) -> str:
     extension = path.suffix.lower()
 
     if extension in {".txt", ".md", ".log"}:
         return path.read_text(encoding="utf-8", errors="replace")
+
+    if extension in {".html", ".htm"}:
+        return _extract_html_text(path.read_text(encoding="utf-8-sig", errors="replace"))
+
+    if extension == ".epub":
+        return _extract_epub_text(path)
 
     if extension == ".pdf":
         reader = PdfReader(str(path))
