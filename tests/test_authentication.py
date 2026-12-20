@@ -109,6 +109,24 @@ class ProxyAuthenticationTests(unittest.TestCase):
         ), patch.object(kb, "MODEL_LIST_URL", ""):
             self.assertIsNone(kb._upstream_auth_headers(request, "models"))
 
+    def test_client_scoped_model_catalogue_bypasses_shared_cache(self):
+        request = SimpleNamespace(headers={"authorization": "Bearer account-key"})
+        with patch.object(kb, "UPSTREAM_API_KEY", ""), patch.object(
+            kb, "PROXY_API_KEY", ""
+        ), patch.object(kb, "MODEL_LIST_URL", "https://provider.test/v1/models"):
+            self.assertTrue(kb._uses_client_scoped_model_list(request))
+
+    def test_shared_model_catalogue_cache_remains_for_server_key_or_local_ollama(self):
+        request = SimpleNamespace(headers={"authorization": "Bearer account-key"})
+        with patch.object(kb, "UPSTREAM_API_KEY", ""), patch.object(
+            kb, "PROXY_API_KEY", ""
+        ), patch.object(kb, "MODEL_LIST_URL", ""):
+            self.assertFalse(kb._uses_client_scoped_model_list(request))
+        with patch.object(kb, "UPSTREAM_API_KEY", "server-key"), patch.object(
+            kb, "PROXY_API_KEY", ""
+        ), patch.object(kb, "MODEL_LIST_URL", "https://provider.test/v1/models"):
+            self.assertFalse(kb._uses_client_scoped_model_list(request))
+
 
 if __name__ == "__main__":
     unittest.main()
