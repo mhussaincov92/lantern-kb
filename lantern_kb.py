@@ -1270,10 +1270,10 @@ def _search_cache(
             chunk_number,
         )
         formatted_parts.append(
-            f"[Source: {filename}, section {chunk_number}]\\n{excerpt}"
+            f"[Source: {filename}, section {chunk_number}]\n{excerpt}"
         )
 
-    return "\\n\\n---\\n\\n".join(formatted_parts), cache_gen.generation
+    return "\n\n---\n\n".join(formatted_parts), cache_gen.generation
 
 
 def retrieve(
