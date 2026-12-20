@@ -64,6 +64,8 @@ DEFAULT_CONFIG = {
     "server": {"host": "0.0.0.0", "port": 8080},
     "upstream": {
         "ollama_url": "http://127.0.0.1:11434",
+        "chat_completions_url": "",
+        "model_list_url": "",
         "embedding_model": "nomic-embed-text",
         "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
         "fallback_models": [
@@ -184,6 +186,12 @@ DATABASE_FILE = _configured_path(
 
 OLLAMA_URL = _setting(
     "upstream", "ollama_url", "OLLAMA_URL", "http://127.0.0.1:11434", str
+).rstrip("/")
+CHAT_COMPLETIONS_URL = _setting(
+    "upstream", "chat_completions_url", "CHAT_COMPLETIONS_URL", "", str
+).rstrip("/")
+MODEL_LIST_URL = _setting(
+    "upstream", "model_list_url", "MODEL_LIST_URL", "", str
 ).rstrip("/")
 EMBED_MODEL = _setting(
     "upstream", "embedding_model", "EMBED_MODEL", "nomic-embed-text", str
@@ -1806,16 +1814,31 @@ async def list_models(request: Request) -> dict:
         else:
             try:
                 client: httpx.AsyncClient = request.app.state.ollama_client
-                response = await client.get(f"{OLLAMA_URL}/api/tags", timeout=3.0)
+                model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
+                response = await client.get(model_list_url, timeout=3.0)
                 response.raise_for_status()
                 payload = response.json()
-                models = [
-                    item.get("name", "")
-                    for item in payload.get("models", [])
-                    if isinstance(item, dict)
-                    and item.get("name")
-                    and "embed" not in item["name"].lower()
-                ]
+                if not isinstance(payload, dict):
+                    raise ValueError("Model-list response must be a JSON object.")
+                entries = payload.get("data")
+                if not isinstance(entries, list):
+                    entries = payload.get("models")
+                if not isinstance(entries, list):
+                    raise ValueError(
+                        "Model-list response must contain a 'data' or 'models' array."
+                    )
+                models = []
+                for item in entries:
+                    if not isinstance(item, dict):
+                        continue
+                    name = (
+                        item.get("id")
+                        or item.get("name")
+                        or item.get("model")
+                        or ""
+                    )
+                    if name and "embed" not in str(name).lower():
+                        models.append(str(name))
                 request.app.state.models_cache = (time.monotonic(), tuple(models))
             except Exception:
                 log.warning(
@@ -1872,9 +1895,16 @@ def extract_user_text(messages: list) -> tuple[int | None, str]:
     return None, ""
 
 
-async def stream_ollama_chat(client: httpx.AsyncClient, upstream_url: str, payload: dict):
+async def stream_ollama_chat(
+    client: httpx.AsyncClient,
+    upstream_url: str,
+    payload: dict,
+    headers: dict | None = None,
+):
     try:
-        async with client.stream("POST", upstream_url, json=payload) as response:
+        async with client.stream(
+            "POST", upstream_url, json=payload, headers=headers
+        ) as response:
             if not response.is_success:
                 error_text = (await response.aread()).decode("utf-8", errors="replace")[:1000]
                 yield (
@@ -1900,7 +1930,7 @@ async def stream_ollama_chat(client: httpx.AsyncClient, upstream_url: str, paylo
         log.info("Downstream chat stream cancelled; upstream request closed")
         raise
     except httpx.RequestError as exc:
-        log.warning("Streaming request to Ollama failed: %s", exc)
+        log.warning("Streaming request to upstream failed: %s", exc)
         yield (
             "data: "
             + json.dumps({"error": {"message": str(exc)}})
@@ -1979,7 +2009,7 @@ async def chat_completions(request: Request):
     payload["messages"] = outgoing_messages
     payload.setdefault("stream", True)
 
-    upstream_url = f"{OLLAMA_URL}/v1/chat/completions"
+    upstream_url = CHAT_COMPLETIONS_URL or f"{OLLAMA_URL}/v1/chat/completions"
 
     if not payload["stream"]:
         try:
@@ -1989,11 +2019,11 @@ async def chat_completions(request: Request):
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text[:1000]
             raise HTTPException(
-                status_code=502, detail=f"Upstream Ollama error: {detail}"
+                status_code=502, detail=f"Upstream error: {detail}"
             ) from exc
         except httpx.RequestError as exc:
             raise HTTPException(
-                status_code=502, detail=f"Upstream Ollama connection failed: {exc}"
+                status_code=502, detail=f"Upstream connection failed: {exc}"
             ) from exc
         except Exception as exc:
             log.exception("Non-streaming chat failed")
