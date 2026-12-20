@@ -102,7 +102,9 @@ class CacheGenerationTests(unittest.TestCase):
         kb.rebuild_and_publish_cache("test-embed")
         kb.mark_cache_dirty("test-only stale state")
 
-        with unittest.mock.patch.object(kb, "EMBED_MODEL", "test-embed"):
+        from unittest.mock import patch
+
+        with patch.object(kb, "EMBED_MODEL", "test-embed"):
             health = kb.health()
 
         self.assertEqual(health["status"], "ok")
