@@ -432,11 +432,15 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
             # not just the special case where the entire chunks table is empty.
             coverage_cursor = db.execute(
                 """
-                SELECT d.id, d.extracted_text, COUNT(c.id) AS stored_chunks
+                SELECT
+                    d.id,
+                    d.extracted_text,
+                    (
+                        SELECT COUNT(*)
+                        FROM chunks AS c
+                        WHERE c.document_id = d.id AND c.embedding_model = ?
+                    ) AS stored_chunks
                 FROM documents AS d
-                LEFT JOIN chunks AS c
-                    ON c.document_id = d.id AND c.embedding_model = ?
-                GROUP BY d.id, d.extracted_text
                 ORDER BY d.id
                 """,
                 (model_name,),
