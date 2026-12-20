@@ -903,20 +903,19 @@ def import_documents(force: bool = False) -> dict:
                 if not force:
                     previous = db.execute(
                         """
-                        SELECT file_mtime_ns, file_size
-                        FROM source_files WHERE path = ?
+                        SELECT sf.file_mtime_ns, sf.file_size, d.content_hash
+                        FROM source_files AS sf
+                        JOIN documents AS d ON d.id = sf.document_id
+                        WHERE sf.path = ?
                         """,
                         (source_path,),
                     ).fetchone()
+                else:
+                    previous = None
 
-                    if (
-                        previous
-                        and previous["file_mtime_ns"] == stat.st_mtime_ns
-                        and previous["file_size"] == stat.st_size
-                    ):
-                        unchanged += 1
-                        continue
-
+                # File metadata is a useful hint, not proof of unchanged
+                # content: tools can rewrite a file while preserving its size
+                # and timestamp. Hash extracted content on explicit reindex.
                 extracted = extract_file_text(path).strip()
                 if not extracted:
                     log.warning("No extractable text; skipped %s", path.name)
@@ -926,6 +925,16 @@ def import_documents(force: bool = False) -> dict:
                 content_hash = hashlib.sha256(
                     extracted.encode("utf-8")
                 ).hexdigest()
+
+                if (
+                    not force
+                    and previous
+                    and previous["file_mtime_ns"] == stat.st_mtime_ns
+                    and previous["file_size"] == stat.st_size
+                    and previous["content_hash"] == content_hash
+                ):
+                    unchanged += 1
+                    continue
 
                 db.execute("BEGIN IMMEDIATE")
                 try:
