@@ -151,33 +151,33 @@ they do not contact Ollama or the live knowledge database.
 
 ## Configuration
 
-Edit `lantern_kb.json`; restart LanternKB after changing it. Document and database paths are independent. For example:
+Edit \`lantern_kb.json\`; restart LanternKB after changing it. Document and database paths are independent. For example:
 
-```json
+\`\`\`json
 {
   "paths": {
-    "documents_directory": "C:\\\\Users\\\\Majid\\\\Documents",
-    "database_file": "C:\\\\LanternKB\\\\lantern_knowledge.sqlite3"
+    "documents_directory": "C:\\Users\\Majid\\Documents",
+    "database_file": "C:\\LanternKB\\lantern_knowledge.sqlite3"
   }
 }
-```
+\`\`\`
 
-Absolute Windows paths such as `C:\\Docs`, `C:\\Documents`, and `C:\\Users\\Majid\\\\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use.
+Absolute Windows paths such as \`C:\\Docs\`, \`C:\\Documents\`, and \`C:\\Users\\Majid\\Docs\` are supported. Relative paths are resolved from the application directory. Environment variables such as \`%USERPROFILE%\` and \`~\` are expanded. The existing environment-variable settings remain available as overrides for advanced use.
 
-Changing the document source directory never deletes previously imported knowledge. SQLite remains the permanent store. Changing `database_file` points the service at a different database; it does not move or copy the old database, so back up and deliberately migrate it before changing that setting.
+Changing the document source directory never deletes previously imported knowledge. SQLite remains the permanent store. Changing \`database_file\` points the service at a different database; it does not move or copy the old database, so back up and deliberately migrate it before changing that setting.
 
-The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings.
+The first run creates \`lantern_kb.json\` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings.
 
 Important configuration fields:
 
-- `paths.documents_directory` — folder scanned by explicit `/reindex`.
-- `paths.database_file` — permanent SQLite database path.
-- `server.host` and `server.port` — listener address and port (defaults `0.0.0.0:8080`).
-- `upstream.ollama_url` — Ollama endpoint (default `http://127.0.0.1:11434`).
-- `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
-- `retrieval` — chunking, similarity and result-count settings.
-- `timeouts` — upstream connection, streaming and embedding timeouts.
-- `logging.level` — log verbosity.
+- \`paths.documents_directory\` — folder scanned by explicit \`/reindex\`.
+- \`paths.database_file\` — permanent SQLite database path.
+- \`server.host\` and \`server.port\` — listener address and port (defaults \`0.0.0.0:8080\`).
+- \`upstream.ollama_url\` — Ollama endpoint (default \`http://127.0.0.1:11434\`).
+- \`upstream.embedding_model\` and \`upstream.default_model\` — embedding and default chat models.
+- \`retrieval\` — chunking, similarity and result-count settings.
+- \`timeouts\` — upstream connection, streaming and embedding timeouts.
+- \`logging.level\` — log verbosity.
 
 ## Regression tests
 
