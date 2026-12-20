@@ -99,10 +99,17 @@ The service retains:
 - `POST /v1/chat/completions`
 - `POST /reindex`
 
-The model IDs continue to use the `-kb` suffix expected by the existing proxy
-configuration. Streaming remains enabled by default, and other chat request
-options are passed through to Ollama. Image parts in multimodal messages are
-preserved; retrieval uses the text portion of the user's message.
+The proxy advertises ordinary upstream model IDs; clients do not need
+knowledge-base-specific model names or client-side retrieval logic. The
+`cached` and `loaded` availability fields are retained for clients that use
+them to identify models the proxy can currently serve. Previously saved model
+IDs ending in `-kb` are accepted as a temporary migration compatibility path,
+but are never advertised for new selections.
+
+Streaming remains enabled by default, and other chat request options are
+passed through to Ollama. Image parts in multimodal messages are preserved.
+Retrieved passages are supplied as a separate proxy-generated system message;
+the client's original user message is not rewritten.
 
 Direct Lantern-to-Ollama connections on port `11434` are unaffected.
 
