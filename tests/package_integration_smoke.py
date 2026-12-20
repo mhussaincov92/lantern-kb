@@ -190,22 +190,26 @@ def main() -> int:
     default_env["LANTERN_KB_HOST"] = "127.0.0.1"
     default_env["LANTERN_KB_PORT"] = str(default_port)
     default_log = work_dir / "packaged-default-server.log"
+    default_process = None
     with default_log.open("w", encoding="utf-8") as default_handle:
-        default_process = subprocess.Popen(
-            [str(default_exe)],
-            cwd=str(default_app_dir),
-            env=default_env,
-            stdout=default_handle,
-            stderr=subprocess.STDOUT,
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        )
-        default_health = wait_for_health(default_port, default_process, default_log)
-        expected_default_db = default_app_dir / "lantern_knowledge.sqlite3"
-        if Path(default_health.get("database", "")) != expected_default_db:
-            raise AssertionError(f"Default database path was not beside the EXE: {default_health}")
-        if not (default_app_dir / "lantern_kb.json").is_file() or not expected_default_db.is_file():
-            raise AssertionError("First launch did not create its default config and SQLite files.")
-        stop_process(default_process)
+        try:
+            default_process = subprocess.Popen(
+                [str(default_exe)],
+                cwd=str(default_app_dir),
+                env=default_env,
+                stdout=default_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+            default_health = wait_for_health(default_port, default_process, default_log)
+            expected_default_db = default_app_dir / "lantern_knowledge.sqlite3"
+            if Path(default_health.get("database", "")) != expected_default_db:
+                raise AssertionError(f"Default database path was not beside the EXE: {default_health}")
+            if not (default_app_dir / "lantern_kb.json").is_file() or not expected_default_db.is_file():
+                raise AssertionError("First launch did not create its default config and SQLite files.")
+        finally:
+            if default_process is not None:
+                stop_process(default_process)
     default_log_text = default_log.read_text(encoding="utf-8", errors="replace")
     if default_process.returncode not in {0, 3} or "Application shutdown complete." not in default_log_text:
         raise AssertionError(
