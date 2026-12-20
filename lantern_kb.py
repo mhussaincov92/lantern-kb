@@ -374,11 +374,19 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     last_exc: Exception | None = None
     attempts = max(1, EMBED_MAX_RETRIES)
     session = get_http_session()
+    shutdown_before_activation = False
     with _http_sessions_lock:
         # Recheck while holding the same lock used by lifespan shutdown so a
         # worker cannot become active just after shutdown has selected sessions.
-        raise_if_shutting_down()
-        _active_http_sessions.add(session)
+        if _shutdown_event.is_set():
+            _http_sessions.discard(session)
+            session._lantern_kb_closed = True
+            shutdown_before_activation = True
+        else:
+            _active_http_sessions.add(session)
+    if shutdown_before_activation:
+        session.close()
+        raise ServiceShuttingDown("Lantern KB is shutting down; ingestion stopped.")
 
     try:
         for attempt in range(1, attempts + 1):

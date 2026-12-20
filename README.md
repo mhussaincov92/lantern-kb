@@ -186,4 +186,4 @@ uses a separate connect timeout and the configurable
 interruptible. During application shutdown, the lifespan handler signals
 synchronous workers; they stop before starting another embedding attempt,
 chunk, or document. An already in-flight Requests call cannot be force-cancelled
-from another thread, so shutdown may wait for its bounded read timeout.
+from another thread, so shutdown may wait for the configured read-inactivity timeout (not a total wall-clock deadline).
