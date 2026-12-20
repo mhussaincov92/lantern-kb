@@ -60,7 +60,7 @@ async def _collect(generator):
 
 
 class UpstreamStreamingTests(unittest.TestCase):
-    def test_chat_route_strips_kb_suffix_and_preserves_multimodal_messages(self):
+    def test_chat_route_preserves_standard_model_ids_and_multimodal_messages(self):
         async def run():
             raw = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
             stream = _BytesStream(raw)
@@ -68,14 +68,14 @@ class UpstreamStreamingTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=transport) as upstream:
                 kb.app.state.ollama_client = upstream
                 inbound = httpx.ASGITransport(app=kb.app)
-                with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("", None))), patch.object(
+                with patch.object(kb, "retrieve_async", new=AsyncMock(return_value=("Reference excerpt [Source: notes.txt, section 2]", 4))), patch.object(
                     kb, "OLLAMA_URL", "http://ollama.test"
                 ):
                     async with httpx.AsyncClient(transport=inbound, base_url="http://proxy.test") as client:
                         response = await client.post(
                             "/v1/chat/completions",
                             json={
-                                "model": "example-model-kb",
+                                "model": "example-model",
                                 "stream": True,
                                 "messages": [
                                     {
@@ -96,7 +96,19 @@ class UpstreamStreamingTests(unittest.TestCase):
                 self.assertEqual(response.text, raw.decode().replace("\r\n", "\n"))
                 sent = json.loads(transport.request.content)
                 self.assertEqual(sent["model"], "example-model")
-                self.assertEqual(sent["messages"][0]["content"][1]["type"], "image_url")
+                self.assertEqual(sent["messages"][0]["role"], "system")
+                self.assertIn("Reference excerpt", sent["messages"][0]["content"])
+                self.assertEqual(sent["messages"][1]["role"], "user")
+                self.assertEqual(
+                    sent["messages"][1]["content"],
+                    [
+                        {"type": "text", "text": "Describe this"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/jpeg;base64,AAAA"},
+                        },
+                    ],
+                )
                 self.assertTrue(stream.closed)
 
         asyncio.run(run())
@@ -160,7 +172,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                     second = await kb.list_models(request)
             self.assertEqual(len(calls), 1)
             self.assertEqual(first, second)
-            self.assertEqual(first["data"][0]["id"], "qwen:test-kb")
+            self.assertEqual(first["data"][0]["id"], "qwen:test")
             self.assertEqual(len(first["data"]), 1)
 
         asyncio.run(run())
@@ -191,7 +203,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                     second = await kb.list_models(request)
             self.assertEqual(len(calls), 1)
             self.assertEqual(result, second)
-            self.assertEqual(result["data"][0]["id"], "previous-model-kb")
+            self.assertEqual(result["data"][0]["id"], "previous-model")
 
         asyncio.run(run())
 
@@ -227,12 +239,12 @@ class UpstreamStreamingTests(unittest.TestCase):
                 async with httpx.AsyncClient(transport=OfflineTransport()) as offline:
                     state.ollama_client = offline
                     stale = await kb.list_models(request)
-                self.assertEqual(stale["data"][0]["id"], "previous-model-kb")
+                self.assertEqual(stale["data"][0]["id"], "previous-model")
                 state.models_cache = (0.0, state.models_cache[1])
                 async with httpx.AsyncClient(transport=OnlineTransport()) as online:
                     state.ollama_client = online
                     recovered = await kb.list_models(request)
-            self.assertEqual(recovered["data"][0]["id"], "recovered-model-kb")
+            self.assertEqual(recovered["data"][0]["id"], "recovered-model")
 
         asyncio.run(run())
 
