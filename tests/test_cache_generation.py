@@ -1,0 +1,113 @@
+"""Offline regression tests for the SQLite-backed cache lifecycle."""
+
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import lantern_kb as kb
+
+
+class CacheGenerationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_database_file = kb.DATABASE_FILE
+        kb.DATABASE_FILE = Path(self.temp_dir.name) / "test.sqlite3"
+        kb._cache_state = kb.CacheRuntimeState()
+        kb.initialise_database()
+
+    def tearDown(self):
+        kb.DATABASE_FILE = self.original_database_file
+        self.temp_dir.cleanup()
+
+    def add_document(self, text, vector=None):
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        with kb.database() as db:
+            cursor = db.execute(
+                "INSERT INTO documents (content_hash, filename, extracted_text) "
+                "VALUES (?, ?, ?)",
+                (digest, "test.txt", text),
+            )
+            document_id = int(cursor.lastrowid)
+            if vector is not None:
+                pieces = kb.split_into_chunks(text)
+                self.assertEqual(len(pieces), 1)
+                start, end, _piece = pieces[0]
+                db.execute(
+                    """
+                    INSERT INTO chunks
+                        (document_id, chunk_number, start_offset, end_offset,
+                         embedding, embedding_model)
+                    VALUES (?, 1, ?, ?, ?, ?)
+                    """,
+                    (
+                        document_id,
+                        start,
+                        end,
+                        np.asarray(vector, dtype="<f4").tobytes(),
+                        "test-embed",
+                    ),
+                )
+        return document_id
+
+    def test_valid_vectors_publish_read_only_aligned_generation(self):
+        self.add_document("A single searchable test passage.", [3.0, 4.0, 0.0])
+
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 1)
+        self.assertEqual(generation.dimension, 3)
+        self.assertEqual(len(generation.chunk_ids), 1)
+        self.assertEqual(len(generation.document_ids), 1)
+        self.assertFalse(generation.matrix.flags.writeable)
+        self.assertTrue(np.allclose(np.linalg.norm(generation.matrix, axis=1), 1.0))
+        self.assertIs(kb.get_active_cache()[0], generation)
+
+    def test_missing_document_chunks_fail_without_replacing_active_generation(self):
+        self.add_document("An indexed passage already in the cache.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+
+        self.add_document("A second document whose embeddings were never written.")
+
+        with self.assertRaisesRegex(ValueError, "stored chunk"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_corrupt_vector_fails_generation(self):
+        text = "A document with a corrupt vector."
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        with kb.database() as db:
+            cursor = db.execute(
+                "INSERT INTO documents (content_hash, filename, extracted_text) "
+                "VALUES (?, ?, ?)",
+                (digest, "corrupt.txt", text),
+            )
+            document_id = int(cursor.lastrowid)
+            start, end, _piece = kb.split_into_chunks(text)[0]
+            db.execute(
+                """
+                INSERT INTO chunks
+                    (document_id, chunk_number, start_offset, end_offset,
+                     embedding, embedding_model)
+                VALUES (?, 1, ?, ?, ?, ?)
+                """,
+                (document_id, start, end, b"bad", "test-embed"),
+            )
+
+        with self.assertRaisesRegex(ValueError, "No valid embeddings"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+    def test_empty_database_publishes_explicit_empty_generation(self):
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 0)
+        self.assertEqual(generation.dimension, 0)
+        self.assertEqual(generation.matrix.shape, (0, 0))
+        self.assertFalse(generation.matrix.flags.writeable)
+
+
+if __name__ == "__main__":
+    unittest.main()
