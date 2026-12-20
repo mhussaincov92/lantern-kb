@@ -449,7 +449,9 @@ class UpstreamStreamingTests(unittest.TestCase):
 
             with patch.object(kb, "initialise_database"), patch.object(
                 kb, "rebuild_and_publish_cache"
-            ), patch.object(session, "post", side_effect=blocking_post):
+            ), patch.object(session, "post", side_effect=blocking_post), patch.object(
+                kb, "get_http_session", return_value=session
+            ):
                 async with kb.app_lifespan(application):
                     worker = asyncio.create_task(
                         asyncio.to_thread(kb.embed_text, "active document chunk")

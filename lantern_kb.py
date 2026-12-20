@@ -93,7 +93,6 @@ _publication_lock = threading.Lock()
 _thread_http = threading.local()
 _http_sessions_lock = threading.Lock()
 _http_sessions: set[requests.Session] = set()
-_active_http_sessions: set[requests.Session] = set()
 _shutdown_event = threading.Event()
 
 
@@ -147,12 +146,9 @@ async def app_lifespan(application: FastAPI):
             # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
             # workers stop before starting another chunk or retry once they return.
             _shutdown_event.set()
-            # Do not close a Requests session while its worker is using it.
-            # Active workers close their own session as soon as the bounded
-            # request returns and observes the shutdown signal.
             with _http_sessions_lock:
-                sessions = tuple(_http_sessions - _active_http_sessions)
-                _http_sessions.difference_update(sessions)
+                sessions = tuple(_http_sessions)
+                _http_sessions.clear()
             for session in sessions:
                 try:
                     session._lantern_kb_closed = True
@@ -374,65 +370,49 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     last_exc: Exception | None = None
     attempts = max(1, EMBED_MAX_RETRIES)
     session = get_http_session()
-    with _http_sessions_lock:
-        _active_http_sessions.add(session)
 
-    try:
-        for attempt in range(1, attempts + 1):
+    for attempt in range(1, attempts + 1):
+        raise_if_shutting_down()
+        try:
+            response = session.post(
+                f"{OLLAMA_URL}/api/embeddings",
+                json={"model": EMBED_MODEL, "prompt": text},
+                timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
+            )
             raise_if_shutting_down()
-            try:
-                response = session.post(
-                    f"{OLLAMA_URL}/api/embeddings",
-                    json={"model": EMBED_MODEL, "prompt": text},
-                    timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
+            response.raise_for_status()
+            payload = response.json()
+            vector = payload.get("embedding")
+
+            if not isinstance(vector, list) or not vector:
+                raise ValueError(
+                    f"Ollama returned an invalid embedding response: {payload!r}"
                 )
-                raise_if_shutting_down()
-                response.raise_for_status()
-                payload = response.json()
-                vector = payload.get("embedding")
 
-                if not isinstance(vector, list) or not vector:
-                    raise ValueError(
-                        f"Ollama returned an invalid embedding response: {payload!r}"
-                    )
+            result = np.asarray(vector, dtype=np.float32)
+            if result.ndim != 1 or not np.isfinite(result).all():
+                raise ValueError("Ollama returned an invalid or non-finite embedding.")
+            norm = float(np.linalg.norm(result))
+            if norm == 0.0 or not np.isfinite(norm):
+                raise ValueError("Ollama returned a zero or non-finite norm embedding.")
+            return result
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt < attempts:
+                sleep_for = EMBED_RETRY_BACKOFF * (2 ** (attempt - 1))
+                log.warning(
+                    "Embedding attempt %d/%d failed (%s); retrying in %.1fs",
+                    attempt,
+                    attempts,
+                    exc,
+                    sleep_for,
+                )
+                if _shutdown_event.wait(sleep_for):
+                    raise_if_shutting_down()
+            else:
+                raise
 
-                result = np.asarray(vector, dtype=np.float32)
-                if result.ndim != 1 or not np.isfinite(result).all():
-                    raise ValueError("Ollama returned an invalid or non-finite embedding.")
-                norm = float(np.linalg.norm(result))
-                if norm == 0.0 or not np.isfinite(norm):
-                    raise ValueError("Ollama returned a zero or non-finite norm embedding.")
-                return result
-            except requests.RequestException as exc:
-                raise_if_shutting_down()
-                last_exc = exc
-                if attempt < attempts:
-                    sleep_for = EMBED_RETRY_BACKOFF * (2 ** (attempt - 1))
-                    log.warning(
-                        "Embedding attempt %d/%d failed (%s); retrying in %.1fs",
-                        attempt,
-                        attempts,
-                        exc,
-                        sleep_for,
-                    )
-                    if _shutdown_event.wait(sleep_for):
-                        raise_if_shutting_down()
-                else:
-                    raise
-
-        raise RuntimeError(f"Embedding failed after {attempts} attempts: {last_exc}")
-    finally:
-        with _http_sessions_lock:
-            _active_http_sessions.discard(session)
-            close_after_request = _shutdown_event.is_set()
-            if close_after_request:
-                _http_sessions.discard(session)
-                session._lantern_kb_closed = True
-        if close_after_request:
-            try:
-                session.close()
-            except Exception:
-                log.exception("Failed to close an Ollama HTTP session after shutdown")
+    raise RuntimeError(f"Embedding failed after {attempts} attempts: {last_exc}")
 
 
 async def embed_text_async(
