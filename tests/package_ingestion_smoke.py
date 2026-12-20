@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -139,6 +140,8 @@ def main() -> int:
 
     pdf_text = "Frozen executable PDF ingestion retained this sentence."
     docx_text = "Frozen executable DOCX ingestion retained this sentence."
+    html_text = "Frozen executable HTML ingestion retained this sentence."
+    epub_text = "Frozen executable EPUB ingestion retained this sentence."
     create_searchable_pdf(docs / "packaged-reference.pdf", pdf_text)
     docx = Document()
     docx.add_paragraph(docx_text)
@@ -146,6 +149,31 @@ def main() -> int:
     table.cell(0, 0).text = "Packaged table cell"
     table.cell(0, 1).text = "also retained"
     docx.save(docs / "packaged-reference.docx")
+    (docs / "packaged-reference.html").write_text(
+        f"<html><head><title>Packaged HTML</title></head><body>"
+        f"<main><h1>HTML reference</h1><p>{html_text}</p></main></body></html>",
+        encoding="utf-8",
+    )
+    with zipfile.ZipFile(docs / "packaged-reference.epub", "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr(
+            "META-INF/container.xml",
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>',
+        )
+        book.writestr(
+            "OPS/package.opf",
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:title>Packaged EPUB</dc:title><dc:creator>CI Author</dc:creator>'
+            '</metadata><manifest><item id="c1" href="chapter.xhtml" '
+            'media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>',
+        )
+        book.writestr(
+            "OPS/chapter.xhtml",
+            f'<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+            f'<h1>EPUB chapter</h1><p>{epub_text}</p></body></html>',
+        )
 
     embedding_server = ThreadingHTTPServer(("127.0.0.1", 0), EmbeddingHandler)
     embedding_thread = threading.Thread(
@@ -213,8 +241,8 @@ def main() -> int:
                 )
                 if result.get("status") != "imported":
                     raise AssertionError(f"Reindex did not import documents: {result}")
-                if result.get("new_documents") != 2:
-                    raise AssertionError(f"Expected PDF and DOCX imports: {result}")
+                if result.get("new_documents") != 4:
+                    raise AssertionError(f"Expected PDF, DOCX, HTML and EPUB imports: {result}")
                 if result.get("searchable_chunks", 0) < 2:
                     raise AssertionError(f"Expected searchable chunks: {result}")
                 if not result.get("cache_ready"):
@@ -230,6 +258,12 @@ def main() -> int:
                 docx_stored = stored.get("packaged-reference.docx", "")
                 if docx_text not in docx_stored or "Packaged table cell | also retained" not in docx_stored:
                     raise AssertionError("DOCX paragraph/table text was not stored in SQLite")
+                html_stored = stored.get("packaged-reference.html", "")
+                if html_text not in html_stored or "Packaged HTML" not in html_stored:
+                    raise AssertionError("HTML content/title was not stored in SQLite")
+                epub_stored = stored.get("packaged-reference.epub", "")
+                if epub_text not in epub_stored or "Title: Packaged EPUB" not in epub_stored:
+                    raise AssertionError("EPUB chapter/metadata was not stored in SQLite")
 
                 # Deliberately remove every original source before restarting.
                 for source in docs.iterdir():
@@ -239,11 +273,11 @@ def main() -> int:
                 log_handle.close()
                 log_handle = None
                 print(
-                    "Packaged /reindex imported PDF and DOCX; "
+                    "Packaged /reindex imported PDF, DOCX, HTML and EPUB; "
                     "verified extracted text and table content in SQLite."
                 )
             else:
-                if health.get("documents") != 2:
+                if health.get("documents") != 4:
                     raise AssertionError(f"Documents did not survive restart: {health}")
                 if health.get("chunks", 0) < 2 or health.get("cached_rows", 0) < 2:
                     raise AssertionError(f"Stored embeddings/cache did not survive restart: {health}")
@@ -251,11 +285,11 @@ def main() -> int:
                     raise AssertionError(f"Cache was not rebuilt from SQLite: {health}")
                 with sqlite3.connect(database_path) as db:
                     count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-                if count != 2:
-                    raise AssertionError(f"Expected two durable documents, found {count}")
+                if count != 4:
+                    raise AssertionError(f"Expected four durable documents, found {count}")
                 print(
-                    "Restart loaded both documents and their searchable vectors "
-                    "from SQLite after the original PDF/DOCX files were deleted."
+                    "Restart loaded all four documents and their searchable vectors "
+                    "from SQLite after the original PDF/DOCX/HTML/EPUB files were deleted."
                 )
                 stop_process(process)
                 process = None
