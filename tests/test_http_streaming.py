@@ -122,7 +122,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                         )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["id"], "chatcmpl-test")
-                sent = __import__("json").loads(transport.request.content)
+                sent = json.loads(transport.request.content)
                 self.assertEqual(sent["model"], "example-model")
                 self.assertFalse(sent["stream"])
                 self.assertTrue(stream.closed)
