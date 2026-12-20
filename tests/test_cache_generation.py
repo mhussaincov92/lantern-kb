@@ -76,6 +76,40 @@ class CacheGenerationTests(unittest.TestCase):
 
         self.assertIs(kb.get_active_cache()[0], active)
 
+    def test_wrong_chunk_offsets_fail_without_replacing_active_generation(self):
+        document_id = self.add_document(
+            "A passage with valid embedding metadata.", [1.0, 0.0, 0.0]
+        )
+        active = kb.rebuild_and_publish_cache("test-embed")
+
+        with kb.database() as db:
+            db.execute(
+                """
+                UPDATE chunks
+                SET start_offset = start_offset + 1
+                WHERE document_id = ? AND embedding_model = ?
+                """,
+                (document_id, "test-embed"),
+            )
+
+        with self.assertRaisesRegex(ValueError, "chunk metadata mismatch"):
+            kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIs(kb.get_active_cache()[0], active)
+
+    def test_health_reports_degraded_when_cache_is_dirty(self):
+        self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
+        kb.rebuild_and_publish_cache("test-embed")
+        kb.mark_cache_dirty("test-only stale state")
+
+        with unittest.mock.patch.object(kb, "EMBED_MODEL", "test-embed"):
+            health = kb.health()
+
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(health["readiness"], "degraded")
+        self.assertFalse(health["cache_ready"])
+        self.assertTrue(health["cache_dirty"])
+
     def test_corrupt_vector_fails_generation(self):
         text = "A document with a corrupt vector."
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
