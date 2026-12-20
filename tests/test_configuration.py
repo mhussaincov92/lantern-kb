@@ -128,5 +128,38 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertNotEqual(documents_result, database_result)
 
 
+    def test_relative_database_path_resolves_from_application_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"database_file": "persistent-data/lantern.sqlite3"}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                result = kb._configured_path(
+                    "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", base
+                )
+            self.assertEqual(
+                result, base / "persistent-data" / "lantern.sqlite3"
+            )
+
+    def test_environment_database_path_overrides_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            override = Path(temporary) / "external-data" / "knowledge.sqlite3"
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"database_file": "configured.sqlite3"}},
+                clear=True,
+            ), patch.dict(
+                os.environ, {"KB_DATABASE": str(override)}, clear=True
+            ):
+                result = kb._configured_path(
+                    "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", base
+                )
+            self.assertEqual(result, override)
+
+
+
 if __name__ == "__main__":
     unittest.main()
