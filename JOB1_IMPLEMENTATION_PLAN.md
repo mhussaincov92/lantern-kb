@@ -1,10 +1,10 @@
 # LanternKB — Job 1 Source-Specific Implementation Plan
 
-> **Document status (2026-12-20):** This file began as the pre-implementation Job 1 plan and was retained as a development history. Its original status snapshots and branch references below describe the point in time when those sections were written; they are not the current project status. The later implementation-progress sections and the current branch README supersede those early snapshots.
+> **Document status (2026-12-21):** This file began as the pre-implementation Job 1 plan and is retained as a development history. Its original status snapshots and branch references below describe the point in time when those sections were written; they are not the current project status. The later implementation-progress sections and the current branch README supersede those early snapshots.
 >
-> **Current implementation branch:** `feature/transparent-proxy-api`
+> **Current working branch:** `fix/reindex-cache-readiness` (isolated from `main`; not merged).
 >
-> **Current verified offline test result:** 42 tests passed locally on the user's Windows environment (`Ran 42 tests in 2.415s — OK`). The GitHub Actions Windows Python 3.11 test job for commit `be59183c929d07bf4f43ff23e681e0c9aec1210d` also completed successfully.
+> **Latest verified Windows regression result:** 86 tests passed on Windows Python 3.11 for code commit `d7c3ed3b1ac9743c5503bc78186acdc237882ce8`. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50715828693. The run covers the Python regression suite; it does not include the expensive PyInstaller package smoke build.
 >
 > **Current runtime shape:** `lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3` are the three runtime files. The documents source directory is separately configurable. Development-only tests, packaging metadata, and historical comparison files remain in the repository.
 >
