@@ -4,7 +4,7 @@
 >
 > **Current working branch:** `fix/reindex-cache-readiness` (isolated from `main`; not merged).
 >
-> **Latest verified Windows regression result:** 86 tests passed on Windows Python 3.11 for code commit `d7c3ed3b1ac9743c5503bc78186acdc237882ce8`. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50715828693. The run covers the Python regression suite; it does not include the expensive PyInstaller package smoke build.
+> **Latest verified Windows regression result:** 87 tests passed on Windows Python 3.11 for branch commit `7c11328e2e897a59c619e94da04dc953ea78ea37`. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50715975297. The run covers the Python regression suite; it does not include the expensive PyInstaller package smoke build.
 >
 > **Current runtime shape:** `lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3` are the three runtime files. The documents source directory is separately configurable. Development-only tests, packaging metadata, and historical comparison files remain in the repository.
 >
