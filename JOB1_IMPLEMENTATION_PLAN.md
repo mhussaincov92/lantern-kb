@@ -476,3 +476,56 @@ public release readiness, and the separate historical repository privacy
 review. CI success does not authorize deployment to the live
 `C:\\LanternKB` database. Preserve a verified stopped-service backup and
 agree a controlled test plan before any live acceptance work.
+
+## 15. Historical privacy review, packaging warning, and CI maintenance — 2026-12-21
+
+### Repository privacy findings
+
+The repository remains **private**. No public release, history rewrite, branch deletion, or force-push was performed.
+
+A targeted scan of the current `fix/reindex-cache-readiness` tree covered all 18 tracked files. It found no current occurrences of the user's personal Windows path, personal email as file content, common GitHub token formats, AWS access-key patterns, hard-coded credential assignments, or literal long Bearer credentials. The current `main` README is also free of the personal Windows path.
+
+The historical review found two issues that must be resolved before making the repository public:
+
+- An earlier commit (`5b3b4c9e4a6e23e155e4cde1208f4e142e129984`) added a README example containing the user's personal Windows user-folder path. A later commit (`91ff8c28e59330559f29a7b4379a48b0155a4314`) replaced it with a generic placeholder in the active README, but the earlier content remains recoverable from Git history.
+- The tip of the historical `feature/transparent-proxy-api` branch still contains that personal-path example in its README.
+- Git author metadata across the inspected branch histories uses the user's personal email address. This is separate from file contents and remains visible in commit metadata.
+
+The current `fix/reindex-cache-readiness`, `main`, `initial-baseline`, `job1-cache-refactor`, `job2-http-lifecycle`, and `feature/transparent-proxy-api` branches remain intact. A public release must wait until the user approves a coordinated history-cleanup plan covering all affected branches, including changing future commit identity to the GitHub-provided noreply address. Do not force-push or delete branches without explicit approval.
+
+This was a targeted static review, not a guarantee that every historical blob is free of every possible sensitive value. Keep the repository private until the full cleanup decision is completed.
+
+### PyInstaller tzdata warning
+
+The Windows package build continues to emit:
+
+`WARNING: Hidden import "tzdata" not found!`
+
+The current application source uses UTC timestamps through Python's `datetime.timezone.utc` and does not use `zoneinfo`, `ZoneInfo`, or a named IANA timezone database. The warning is non-fatal: the executable builds, and the packaged PDF/DOCX, SQLite recovery, and restart-persistence checks pass. Do not add `tzdata` solely to silence this warning. Revisit it if the application introduces a feature that actually requires named time zones or if a runtime test demonstrates a missing timezone dependency.
+
+### Version metadata decision
+
+`pyproject.toml` still declares `2.0.0`, while FastAPI's OpenAPI application metadata declares `2.0.5`. The project currently has `package = false`, so this mismatch does not change the runtime API behaviour or the generated executable's filename. No version was changed during this review. Choose one authoritative release-version policy before creating a tagged/public release.
+
+### GitHub Actions maintenance and verification
+
+The workflow now uses Node 24-compatible action releases:
+
+- `actions/checkout@v7`
+- `actions/setup-python@v7`
+- `astral-sh/setup-uv@v10.4.2` (pinned to the published tag; the repository does not publish a floating `v10` tag)
+- `actions/upload-artifact@v7`
+
+The updated `setup-uv` action's default cache dependency patterns include `pyproject.toml`, so a tracked `uv.lock` is not required to key the dependency cache. The earlier Node 20 deprecation and missing-cache-file warnings no longer appear in the successful run. The only remaining build warning is the non-fatal `tzdata` warning described above.
+
+**Verification on current workflow commit `2aa0ad8633d7533d2675cf3fbc3db5921f1d9147`:**
+
+- Windows Python 3.11 regression suite: **89 tests passed**.
+- Windows PyInstaller one-file executable build and executable check: passed.
+- Packaged PDF/DOCX ingestion and SQLite restart recovery: passed.
+- Packaged ingestion/restart persistence check: passed.
+- Artifact: `LanternKB-windows-smoke-build` (34,368,739 bytes; SHA-256 `ef8db7f2b239545ed4c07edd50aba0d42ad71acdf2807d2cd211e102aacbd665`; expires 2027-03-21).
+- Full PR workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50894524710
+- Push regression workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50894516692
+
+Draft PR #1 remains open and unmerged. No live Acer database was accessed. The outstanding release gates remain historical privacy cleanup by explicit approval, a versioning decision, and controlled Acer acceptance with a verified backup; Windows battery behaviour and real Ollama workload performance remain unverified.
