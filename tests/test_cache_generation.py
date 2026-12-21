@@ -421,8 +421,8 @@ class CacheGenerationTests(unittest.TestCase):
         ):
             worker = threading.Thread(target=build_cache, daemon=True)
             worker.start()
-            self.assertTrue(snapshot_started.wait(timeout=2.0))
             try:
+                self.assertTrue(snapshot_started.wait(timeout=2.0))
                 # This committed write happens after the builder established its
                 # WAL read snapshot. It must not be hidden by the old publication.
                 concurrent_text = "A second passage committed during cache construction."
@@ -458,7 +458,7 @@ class CacheGenerationTests(unittest.TestCase):
                     db.close()
             finally:
                 allow_build_to_continue.set()
-            worker.join(timeout=5.0)
+                worker.join(timeout=5.0)
 
         self.assertFalse(worker.is_alive(), "cache builder did not finish")
         self.assertEqual(build_errors, [])
