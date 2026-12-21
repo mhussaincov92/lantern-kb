@@ -40,7 +40,7 @@ jobs:
           python-version: "3.11"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@v10.4.2.4.2
 
       - name: Install dependencies
         run: uv sync
@@ -66,7 +66,7 @@ jobs:
           python-version: "3.11"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install runtime and packaging dependencies
         run: uv sync --extra build
