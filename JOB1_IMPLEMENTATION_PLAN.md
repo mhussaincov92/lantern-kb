@@ -463,7 +463,9 @@ successful reacquisition after the owning process exits.
 - Packaged PDF/DOCX ingestion and SQLite restart recovery: passed.
 - Packaged ingestion/restart persistence check: passed.
 - Windows executable smoke artifact uploaded as
-  `LanternKB-windows-smoke-build` (34,368,271 bytes).
+  `LanternKB-windows-smoke-build` (34,368,271 bytes; SHA-256
+  `477800569b74e808f615c353cabd9284e4d2b900783208ba2c5076c14adef31f`;
+  expires 2027-03-21).
   Full workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882703669
 - Draft pull request #1 exists only to run the package workflow. It remains
   unmerged. No live Acer database was accessed.
