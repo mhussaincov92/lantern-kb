@@ -472,6 +472,48 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(rebuilt.row_count, 2)
         self.assertFalse(kb.get_active_cache()[1])
 
+    def test_shutdown_during_cache_build_prevents_generation_publication(self):
+        self.add_document("A stable passage during shutdown.", [1.0, 0.0, 0.0])
+        original_generation = kb.rebuild_and_publish_cache("test-embed")
+
+        snapshot_started = threading.Event()
+        allow_build_to_continue = threading.Event()
+        original_decode = kb.decode_and_normalize_blob
+        errors = []
+
+        def pause_builder(*args, **kwargs):
+            snapshot_started.set()
+            if not allow_build_to_continue.wait(timeout=5.0):
+                raise TimeoutError("test did not release cache builder")
+            return original_decode(*args, **kwargs)
+
+        def build_cache():
+            try:
+                kb.rebuild_and_publish_cache("test-embed")
+            except Exception as exc:
+                errors.append(exc)
+
+        kb._shutdown_event.clear()
+        try:
+            with patch.object(kb, "decode_and_normalize_blob", side_effect=pause_builder):
+                worker = threading.Thread(target=build_cache, daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(snapshot_started.wait(timeout=2.0))
+                    kb._shutdown_event.set()
+                finally:
+                    allow_build_to_continue.set()
+                    worker.join(timeout=5.0)
+
+            self.assertFalse(worker.is_alive(), "cache builder did not stop")
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], kb.ServiceShuttingDown)
+            active, dirty, _error = kb.get_active_cache()
+            self.assertIs(active, original_generation)
+            self.assertFalse(dirty)
+        finally:
+            kb._shutdown_event.clear()
+
     def test_health_reports_degraded_when_cache_is_dirty(self):
         self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
         kb.rebuild_and_publish_cache("test-embed")
