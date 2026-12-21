@@ -517,6 +517,7 @@ class CacheRuntimeState:
     next_generation: int = 1
     dirty: bool = False
     last_error: str | None = None
+    mutation_epoch: int = 0
 
 
 _cache_state = CacheRuntimeState()
@@ -532,7 +533,27 @@ def get_active_cache() -> tuple[CacheGeneration | None, bool, str | None]:
 
 
 def mark_cache_dirty(reason: str | None = None) -> None:
+    """Invalidate readiness and advance the epoch observed by cache builders."""
     with _publication_lock:
+        _cache_state.mutation_epoch += 1
+        _cache_state.dirty = True
+        if reason:
+            _cache_state.last_error = reason
+
+
+def commit_database_change(
+    db: sqlite3.Connection, reason: str | None = None
+) -> None:
+    """Commit a knowledge mutation atomically with cache invalidation.
+
+    Cache publication uses the same lock when comparing its snapshot epoch.
+    Holding it across COMMIT closes the otherwise tiny window in which a
+    builder could publish an older snapshot after the database changed but
+    before the writer marked the cache dirty.
+    """
+    with _publication_lock:
+        db.commit()
+        _cache_state.mutation_epoch += 1
         _cache_state.dirty = True
         if reason:
             _cache_state.last_error = reason
@@ -1066,6 +1087,8 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
     """
     with _cache_build_lock:
         raise_if_shutting_down()
+        with _publication_lock:
+            build_epoch = _cache_state.mutation_epoch
         db = connect_db(read_only=True)
         try:
             db.execute("BEGIN DEFERRED")
@@ -1195,8 +1218,15 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                         built_at=datetime.now(timezone.utc).isoformat(),
                     )
                     _cache_state.active = generation
-                    _cache_state.dirty = False
-                    _cache_state.last_error = None
+                    if _cache_state.mutation_epoch == build_epoch:
+                        _cache_state.dirty = False
+                        _cache_state.last_error = None
+                    else:
+                        _cache_state.dirty = True
+                        _cache_state.last_error = (
+                            "Knowledge database changed while the cache was being built; "
+                            "run POST /reindex again."
+                        )
                 log.info(
                     "Published empty cache generation=%d for model=%s (0 stored chunks)",
                     generation.generation,
@@ -1347,8 +1377,15 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 built_at=datetime.now(timezone.utc).isoformat(),
             )
             _cache_state.active = generation
-            _cache_state.dirty = False
-            _cache_state.last_error = None
+            if _cache_state.mutation_epoch == build_epoch:
+                _cache_state.dirty = False
+                _cache_state.last_error = None
+            else:
+                _cache_state.dirty = True
+                _cache_state.last_error = (
+                    "Knowledge database changed while the cache was being built; "
+                    "run POST /reindex again."
+                )
 
         log.info(
             "Published cache generation=%d model=%s rows=%d dim=%d skipped_corrupt=%d (%.2f MiB)",
@@ -1388,8 +1425,7 @@ def _flush_chunk_batch(
             """,
             batch,
         )
-        db.commit()
-        mark_cache_dirty()
+        commit_database_change(db)
     except Exception:
         db.rollback()
         raise
@@ -1440,8 +1476,7 @@ def _prune_obsolete_chunks_if_complete(
     db.execute("BEGIN IMMEDIATE")
     try:
         db.executemany("DELETE FROM chunks WHERE id = ?", [(row_id,) for row_id in obsolete_ids])
-        db.commit()
-        mark_cache_dirty()
+        commit_database_change(db)
     except Exception:
         db.rollback()
         raise
@@ -1705,9 +1740,10 @@ def import_documents(force: bool = False) -> dict:
                         """,
                         (source_path, document_id, stat.st_mtime_ns, stat.st_size),
                     )
-                    db.commit()
                     if document_created:
-                        mark_cache_dirty()
+                        commit_database_change(db)
+                    else:
+                        db.commit()
                 except Exception:
                     db.rollback()
                     raise
