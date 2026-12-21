@@ -425,8 +425,37 @@ class CacheGenerationTests(unittest.TestCase):
             try:
                 # This committed write happens after the builder established its
                 # WAL read snapshot. It must not be hidden by the old publication.
-                self.add_document("A second passage committed during cache construction.", [0.0, 1.0, 0.0])
-                kb.mark_cache_dirty("Concurrent test write committed.")
+                concurrent_text = "A second passage committed during cache construction."
+                concurrent_digest = hashlib.sha256(
+                    concurrent_text.encode("utf-8")
+                ).hexdigest()
+                db = kb.connect_db()
+                try:
+                    cursor = db.execute(
+                        "INSERT INTO documents (content_hash, filename, extracted_text) "
+                        "VALUES (?, ?, ?)",
+                        (concurrent_digest, "concurrent.txt", concurrent_text),
+                    )
+                    concurrent_document_id = int(cursor.lastrowid)
+                    start, end, _piece = kb.split_into_chunks(concurrent_text)[0]
+                    db.execute(
+                        """
+                        INSERT INTO chunks
+                            (document_id, chunk_number, start_offset, end_offset,
+                             embedding, embedding_model)
+                        VALUES (?, 1, ?, ?, ?, ?)
+                        """,
+                        (
+                            concurrent_document_id,
+                            start,
+                            end,
+                            np.asarray([0.0, 1.0, 0.0], dtype="<f4").tobytes(),
+                            "test-embed",
+                        ),
+                    )
+                    kb.commit_database_change(db, "Concurrent test write committed.")
+                finally:
+                    db.close()
             finally:
                 allow_build_to_continue.set()
             worker.join(timeout=5.0)
