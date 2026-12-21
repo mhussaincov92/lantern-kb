@@ -2,9 +2,11 @@
 
 > **Document status (2026-12-21):** This file began as the pre-implementation Job 1 plan and is retained as a development history. Its original status snapshots and branch references below describe the point in time when those sections were written; they are not the current project status. The later implementation-progress sections and the current branch README supersede those early snapshots.
 >
-> **Current working branch:** `fix/reindex-cache-readiness` (isolated from `main`; not merged).
+> **Current working branch:** `fix/reindex-cache-readiness` (not merged into `main`; draft validation PR #1 is open and must not be merged without a separate decision).
 >
-> **Latest verified Windows regression result:** 87 tests passed on Windows Python 3.11 for branch commit `7c11328e2e897a59c619e94da04dc953ea78ea37`. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50715975297. The run covers the Python regression suite; it does not include the expensive PyInstaller package smoke build.
+> **Latest verified Windows regression result:** 89 tests passed on Windows Python 3.11 for branch commit `bb5454d226ee2c0ca3222d6d188cbb49b8591041`. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882499307.
+>
+> **Latest verified Windows package result:** the same commit passed the one-file PyInstaller build, executable verification, packaged PDF/DOCX ingestion, SQLite backup/restart recovery, and packaged restart-persistence checks. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882703669. The uploaded `LanternKB-windows-smoke-build` artifact is a CI smoke artifact, not a public release.
 >
 > **Current runtime shape:** `lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3` are the three runtime files. The documents source directory is separately configurable. Development-only tests, packaging metadata, and historical comparison files remain in the repository.
 >
@@ -397,7 +399,7 @@ The dedicated `job2-http-lifecycle` branch remains available as a historical dev
 
 This section records the state after the original Job 1 and Job 2 work described above.
 
-- The current working branch is `feature/transparent-proxy-api`; it is separate from the Android repository and does not modify the Android client.
+- At this historical transparent-proxy/configuration milestone, the working branch was `feature/transparent-proxy-api`; it remained separate from the Android repository and did not modify the Android client.
 - The proxy advertises ordinary upstream model IDs. The temporary legacy `-kb` suffix is accepted on incoming requests for migration compatibility, but is not advertised.
 - Android's existing `cached` and `loaded` model-availability fields are retained.
 - Retrieved reference material is added as a separate proxy-generated system message. The original user message and multimodal content are preserved.
@@ -429,3 +431,46 @@ This section records the state after the original Job 1 and Job 2 work described
 - Security note: the default listener binds all interfaces, so deployments exposed beyond a trusted network should configure a proxy key and use HTTPS or a secure tunnel. Secrets remain environment-only, not JSON configuration.
 - Windows CI run 50676558448 passed all 69 regression tests and the one-file PyInstaller smoke build. The packaged executable passed PDF/DOCX ingestion and SQLite restart-persistence checks; the smoke-build artifact was uploaded.
 - A follow-up static audit found that per-client credentials on a custom model-list endpoint must not share the process-wide model catalogue cache. The implementation now bypasses shared cache reads and writes for those requests, with regression tests; this follow-up change is awaiting its own Windows CI run.
+
+
+## 14. Startup safety hardening and current verification — 2026-12-21
+
+The current working branch `fix/reindex-cache-readiness` includes two additional
+startup protections:
+
+- **Atomic first-run configuration creation:** LanternKB writes a complete
+  temporary configuration beside the target, flushes it, then uses an atomic
+  create-if-absent hard link to publish it. If another start wins the race, the
+  later process leaves the existing configuration untouched. The temporary
+  file is cleaned up.
+- **One process per SQLite database:** the FastAPI application lifespan obtains
+  an operating-system-managed exclusive lock beside the configured database.
+  Windows uses a byte-range lock; POSIX uses an advisory file lock. A second
+  LanternKB process configured for the same database fails clearly at startup.
+  The OS releases the lock on process exit or crash; the small marker file may
+  remain and is harmless. Separate databases can still be used by separate
+  instances.
+
+New regression tests cover eight concurrent first-run config attempts and a
+separate process attempting to acquire an already-held database lock, including
+successful reacquisition after the owning process exits.
+
+**Verification on commit `bb5454d226ee2c0ca3222d6d188cbb49b8591041`:**
+
+- Windows Python 3.11 regression suite: **89 tests passed**.
+  Run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882499307
+- Windows PyInstaller one-file executable build and executable check: passed.
+- Packaged PDF/DOCX ingestion and SQLite restart recovery: passed.
+- Packaged ingestion/restart persistence check: passed.
+- Windows executable smoke artifact uploaded as
+  `LanternKB-windows-smoke-build` (34,368,271 bytes).
+  Full workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882703669
+- Draft pull request #1 exists only to run the package workflow. It remains
+  unmerged. No live Acer database was accessed.
+
+**Still not accepted / not verified:** a controlled runtime acceptance test on
+the user's Acer, real Ollama workload/performance, Windows battery behaviour,
+public release readiness, and the separate historical repository privacy
+review. CI success does not authorize deployment to the live
+`C:\\LanternKB` database. Preserve a verified stopped-service backup and
+agree a controlled test plan before any live acceptance work.
