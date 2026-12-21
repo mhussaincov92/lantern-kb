@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import errno
 import hashlib
 import hmac
 import html
@@ -26,6 +27,7 @@ import math
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
 import zipfile
 import posixpath
@@ -185,28 +187,40 @@ def _configured_path(
 
 
 def ensure_config_file() -> None:
-    """Create the starter config on first run without overwriting user settings."""
+    """Create the starter config atomically without replacing user settings."""
     if CONFIG_FILE.exists():
         return
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = CONFIG_FILE.with_name(
-        f"{CONFIG_FILE.name}.{os.getpid()}.tmp"
-    )
+    temporary: Path | None = None
     try:
-        temporary.write_text(
-            json.dumps(DEFAULT_CONFIG, indent=2) + "\n",
+        # Prepare the complete file beside its destination. A same-directory
+        # hard link is an atomic create-if-absent operation on supported local
+        # filesystems: competing starts cannot replace a winner's config or
+        # expose a partially-written file.
+        with tempfile.NamedTemporaryFile(
+            mode="w",
             encoding="utf-8",
-        )
+            prefix=f"{CONFIG_FILE.name}.",
+            suffix=".tmp",
+            dir=CONFIG_FILE.parent,
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(json.dumps(DEFAULT_CONFIG, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
         try:
-            temporary.replace(CONFIG_FILE)
+            os.link(temporary, CONFIG_FILE)
         except FileExistsError:
-            # Another instance created the file at the same time.
+            # Another instance completed first. Never replace its settings.
             pass
     finally:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            log.warning("Could not remove temporary config file %s", temporary)
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove temporary config file %s", temporary)
 
 
 BASE_DIR = Path(
@@ -334,6 +348,90 @@ logging.basicConfig(
 )
 log = logging.getLogger("lantern-kb")
 
+
+class DatabaseProcessLock:
+    """Hold an OS-managed exclusive lock for one SQLite database.
+
+    The lock file is a persistent marker beside the database. The operating
+    system releases the byte-range/file lock automatically when the process
+    exits, including after a crash; the marker file itself is harmless.
+    """
+
+    def __init__(self, database_path: Path):
+        resolved_database = Path(database_path).expanduser().resolve()
+        self.lock_path = resolved_database.with_name(
+            resolved_database.name + ".lantern-kb.lock"
+        )
+        self._handle = None
+
+    def acquire(self):
+        """Acquire the database lock or fail clearly if another instance owns it."""
+        if self._handle is not None:
+            return self
+
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.lock_path.open("a+b")
+        try:
+            # Windows byte-range locks require the requested byte to exist.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\\0")
+                handle.flush()
+            handle.seek(0)
+
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            contention_errnos = {
+                errno.EACCES,
+                errno.EAGAIN,
+                getattr(errno, "EDEADLK", errno.EAGAIN),
+            }
+            is_contention = (
+                isinstance(exc, BlockingIOError)
+                or exc.errno in contention_errnos
+                or getattr(exc, "winerror", None) in {33, 36}
+            )
+            if is_contention:
+                raise RuntimeError(
+                    "This LanternKB database is already in use by another "
+                    "LanternKB process. Stop the other instance before starting "
+                    "another one with this database."
+                ) from exc
+            raise
+
+        self._handle = handle
+        return self
+
+    def release(self) -> None:
+        """Release the OS lock. Closing the handle also releases it on failure."""
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            log.exception("Could not explicitly release database lock %s", self.lock_path)
+        finally:
+            handle.close()
+
+
 # Lock acquisition order (strictly enforced to prevent deadlocks):
 #   1. _ingest_lock      (non-blocking guard for POST /reindex)
 #   2. _cache_build_lock (serialises snapshot reads and cache construction)
@@ -371,7 +469,7 @@ def get_http_session() -> requests.Session:
 
 @asynccontextmanager
 async def app_lifespan(application: FastAPI):
-    """Own async upstream I/O and close all HTTP resources at shutdown."""
+    """Own the database process lock and all HTTP resources for app lifetime."""
     timeout = httpx.Timeout(
         connect=OLLAMA_CONNECT_TIMEOUT,
         read=OLLAMA_READ_TIMEOUT,
@@ -379,43 +477,48 @@ async def app_lifespan(application: FastAPI):
         pool=10.0,
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
-        with _publication_lock:
-            _shutdown_event.clear()
-        application.state.ollama_client = client
-        application.state.models_cache = None
-        application.state.models_cache_lock = asyncio.Lock()
         ensure_config_file()
-        initialise_database()
+        database_lock = DatabaseProcessLock(DATABASE_FILE)
+        database_lock.acquire()
         try:
-            rebuild_and_publish_cache(EMBED_MODEL)
-        except Exception as exc:
-            err = f"Initial cache load failed: {exc}"
-            record_cache_error(err)
-            log.exception(
-                "Initial cache load failed; retrieval unavailable until valid cache is built."
-            )
-        try:
-            yield
-        finally:
-            # Signal synchronous reindex workers before closing their sessions.
-            # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
-            # workers stop before starting another chunk or retry once they return.
-            # Share the publication lock with cache swaps. This makes the
-            # shutdown signal atomic relative to a final cache publication.
             with _publication_lock:
-                _shutdown_event.set()
-            # Do not close a Requests session while its worker is using it.
-            # Active workers close their own session as soon as the bounded
-            # request returns and observes the shutdown signal.
-            with _http_sessions_lock:
-                sessions = tuple(_http_sessions - _active_http_sessions)
-                _http_sessions.difference_update(sessions)
-            for session in sessions:
-                try:
-                    session._lantern_kb_closed = True
-                    session.close()
-                except Exception:
-                    log.exception("Failed to close an Ollama HTTP session")
+                _shutdown_event.clear()
+            application.state.ollama_client = client
+            application.state.models_cache = None
+            application.state.models_cache_lock = asyncio.Lock()
+            initialise_database()
+            try:
+                rebuild_and_publish_cache(EMBED_MODEL)
+            except Exception as exc:
+                err = f"Initial cache load failed: {exc}"
+                record_cache_error(err)
+                log.exception(
+                    "Initial cache load failed; retrieval unavailable until valid cache is built."
+                )
+            try:
+                yield
+            finally:
+                # Signal synchronous reindex workers before closing their sessions.
+                # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
+                # workers stop before starting another chunk or retry once they return.
+                # Share the publication lock with cache swaps. This makes the
+                # shutdown signal atomic relative to a final cache publication.
+                with _publication_lock:
+                    _shutdown_event.set()
+                # Do not close a Requests session while its worker is using it.
+                # Active workers close their own session as soon as the bounded
+                # request returns and observes the shutdown signal.
+                with _http_sessions_lock:
+                    sessions = tuple(_http_sessions - _active_http_sessions)
+                    _http_sessions.difference_update(sessions)
+                for session in sessions:
+                    try:
+                        session._lantern_kb_closed = True
+                        session.close()
+                    except Exception:
+                        log.exception("Failed to close an Ollama HTTP session")
+        finally:
+            database_lock.release()
 
 
 app = FastAPI(
