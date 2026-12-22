@@ -488,7 +488,7 @@ async def app_lifespan(application: FastAPI):
             application.state.models_cache_lock = asyncio.Lock()
             initialise_database()
             try:
-                rebuild_and_publish_cache(EMBED_MODEL)
+                rebuild_and_publish_cache()
             except Exception as exc:
                 err = f"Initial cache load failed: {exc}"
                 record_cache_error(err)
@@ -1167,9 +1167,46 @@ class OllamaEmbeddingProvider:
 _embedding_provider: EmbeddingProvider = OllamaEmbeddingProvider()
 
 
+def get_embedding_provider() -> EmbeddingProvider:
+    """Return the provider selected for this process."""
+    return _embedding_provider
+
+
+def configure_embedding_provider(provider: EmbeddingProvider) -> None:
+    """Select a provider during application startup, before serving requests.
+
+    Runtime hot-swapping is deliberately unsupported: changing providers while
+    ingestion or retrieval is active could mix embedding spaces in one operation.
+    """
+    required_attributes = ("provider_id", "model_id", "storage_identity")
+    for attribute in required_attributes:
+        value = getattr(provider, attribute, None)
+        if not isinstance(value, str) or not value.strip():
+            raise TypeError(
+                f"Embedding provider {attribute} must be a non-empty string."
+            )
+    if not callable(getattr(provider, "embed_document", None)):
+        raise TypeError("Embedding provider must implement embed_document().")
+    if not callable(getattr(provider, "embed_query", None)):
+        raise TypeError("Embedding provider must implement embed_query().")
+    global _embedding_provider
+    _embedding_provider = provider
+    log.info(
+        "Configured embedding provider=%s model=%s storage_identity=%s",
+        provider.provider_id,
+        provider.model_id,
+        provider.storage_identity,
+    )
+
+
+def _active_embedding_identity() -> str:
+    return get_embedding_provider().storage_identity
+
+
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     """Compatibility wrapper used by ingestion and existing callers/tests."""
-    return _embedding_provider.embed_document(text, timeout=timeout)
+    provider = get_embedding_provider()
+    return provider.embed_document(text, timeout=timeout)
 
 
 async def embed_text_async(
@@ -1178,7 +1215,8 @@ async def embed_text_async(
     timeout: float = QUERY_EMBED_TIMEOUT,
 ) -> np.ndarray:
     """Compatibility wrapper used by asynchronous retrieval."""
-    return await _embedding_provider.embed_query(text, client, timeout=timeout)
+    provider = get_embedding_provider()
+    return await provider.embed_query(text, client, timeout=timeout)
 
 
 def decode_and_normalize_blob(
@@ -1249,7 +1287,7 @@ def decode_and_normalize_blob(
 # Consistent-Snapshot In-Memory Cache Loader & Atomic Publication
 # ---------------------------------------------------------------------------
 
-def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
+def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
     """
     Construct a validated, immutable CacheGeneration from one consistent SQLite
     read transaction and atomically publish it.
@@ -1259,6 +1297,9 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
     valid and dimension-consistent; incomplete or corrupt data fails the
     generation rather than silently publishing a reduced search index.
     """
+    if model_name is None:
+        model_name = _active_embedding_identity()
+
     with _cache_build_lock:
         raise_if_shutting_down()
         with _publication_lock:
@@ -1816,6 +1857,7 @@ def import_documents(force: bool = False) -> dict:
     SQLite document has valid chunks for EMBED_MODEL—even if original source
     files are missing.
     """
+    embedding_identity = _active_embedding_identity()
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
     imported = 0
@@ -1946,7 +1988,7 @@ def import_documents(force: bool = False) -> dict:
                         document_id=doc_id,
                         filename=doc_row["filename"],
                         extracted_text=doc_row["extracted_text"],
-                        model_name=EMBED_MODEL,
+                        model_name=embedding_identity,
                         force=force,
                         reference_dim=reference_dim,
                     )
@@ -1965,7 +2007,7 @@ def import_documents(force: bool = False) -> dict:
                         written,
                         doc_id,
                         doc_row["filename"],
-                        EMBED_MODEL,
+                        embedding_identity,
                     )
             except ServiceShuttingDown:
                 raise
@@ -1983,7 +2025,7 @@ def import_documents(force: bool = False) -> dict:
         ).fetchone()["count"]
         chunk_count = db.execute(
             "SELECT COUNT(*) AS count FROM chunks WHERE embedding_model = ?",
-            (EMBED_MODEL,),
+            (embedding_identity,),
         ).fetchone()["count"]
     finally:
         db.close()
@@ -2025,11 +2067,12 @@ def _get_retrieval_cache() -> CacheGeneration | None:
         log.warning("Retrieval skipped: no active cache generation loaded.")
         return None
 
-    if cache_gen.embedding_model != EMBED_MODEL:
+    embedding_identity = _active_embedding_identity()
+    if cache_gen.embedding_model != embedding_identity:
         log.warning(
-            "Retrieval skipped: active cache model (%s) != configured EMBED_MODEL (%s).",
+            "Retrieval skipped: active cache identity (%s) != configured embedding identity (%s).",
             cache_gen.embedding_model,
-            EMBED_MODEL,
+            embedding_identity,
         )
         return None
 
@@ -2197,16 +2240,18 @@ async def retrieve_async(
 
 @app.get("/health")
 def health() -> dict:
+    provider = get_embedding_provider()
+    embedding_identity = provider.storage_identity
     with database() as db:
         documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         chunks = db.execute(
             "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?",
-            (EMBED_MODEL,),
+            (embedding_identity,),
         ).fetchone()[0]
 
     cache_gen, dirty, last_error = get_active_cache()
     model_matches = (
-        cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+        cache_gen is not None and cache_gen.embedding_model == embedding_identity
     )
     cache_ready = (
         cache_gen is not None
@@ -2225,7 +2270,9 @@ def health() -> dict:
         "cache_ready": cache_ready,
         "cache_generation": cache_gen.generation if cache_gen else None,
         "cache_model": cache_gen.embedding_model if cache_gen else None,
-        "configured_embed_model": EMBED_MODEL,
+        "configured_embed_model": provider.model_id,
+        "embedding_provider": provider.provider_id,
+        "embedding_storage_identity": embedding_identity,
         "cache_dimension": cache_gen.dimension if cache_gen else None,
         "cached_rows": cache_gen.row_count if cache_gen else 0,
         "skipped_corrupt_rows": cache_gen.skipped_corrupt_rows if cache_gen else 0,
@@ -2273,11 +2320,11 @@ def reindex(force: bool = False):
                 force
                 or dirty
                 or cache_gen is None
-                or cache_gen.embedding_model != EMBED_MODEL
+                or cache_gen.embedding_model != _active_embedding_identity()
             )
             if needs_rebuild:
                 try:
-                    rebuild_and_publish_cache(EMBED_MODEL)
+                    rebuild_and_publish_cache()
                     published = True
                 except Exception as exc:
                     err = f"Cache rebuild failed after ingestion: {exc}"
@@ -2287,7 +2334,8 @@ def reindex(force: bool = False):
 
         cache_gen, dirty, last_error = get_active_cache()
         model_matches = (
-            cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+            cache_gen is not None
+            and cache_gen.embedding_model == _active_embedding_identity()
         )
         ingest_result.update(
             {
@@ -2503,7 +2551,7 @@ async def chat_completions(request: Request):
         "query_embedding=%s cache_generation=%s embedding_model=%s",
         "ENABLED" if used_generation is not None else "SKIPPED",
         used_generation if used_generation is not None else "NONE",
-        EMBED_MODEL,
+        get_embedding_provider().model_id,
     )
 
     outgoing_messages = list(messages)
