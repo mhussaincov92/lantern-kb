@@ -103,7 +103,7 @@ class EmbeddingProviderInjectionTests(unittest.TestCase):
             db.execute(
                 "INSERT INTO chunks "
                 "(document_id, chunk_number, start_offset, end_offset, embedding, embedding_model) "
-                "VALUES (?, 1, 0, 22, ?, ?)",
+                "VALUES (?, 1, 0, 24, ?, ?)",
                 (
                     document_id,
                     np.asarray([1.0, 0.0, 0.0], dtype="<f4").tobytes(),

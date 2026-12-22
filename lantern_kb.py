@@ -1854,7 +1854,7 @@ def import_documents(force: bool = False) -> dict:
     """
     Explicit ingestion operation (caller must hold _ingest_lock).
     Imports new or changed files from DOCS_DIR into SQLite, then ensures every
-    SQLite document has valid chunks for EMBED_MODEL—even if original source
+    SQLite document has valid chunks for the active embedding identity—even if the original source
     files are missing.
     """
     embedding_identity = _active_embedding_identity()
