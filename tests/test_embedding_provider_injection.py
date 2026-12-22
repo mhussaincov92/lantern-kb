@@ -74,6 +74,14 @@ class EmbeddingProviderInjectionTests(unittest.TestCase):
         self.assertEqual(generation.embedding_model, self.provider.storage_identity)
         self.assertEqual(generation.row_count, 1)
 
+        health = kb.health()
+        self.assertEqual(health["embedding_provider"], self.provider.provider_id)
+        self.assertEqual(health["configured_embed_model"], self.provider.model_id)
+        self.assertEqual(
+            health["embedding_storage_identity"], self.provider.storage_identity
+        )
+        self.assertEqual(health["cached_rows"], 1)
+
         query_client = object()
         context, used_generation = asyncio.run(
             kb.retrieve_async(
