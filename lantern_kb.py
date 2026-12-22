@@ -38,7 +38,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Protocol
 
 import httpx
 import numpy as np
@@ -979,7 +979,7 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
 # Ollama embeddings & vector helpers
 # ---------------------------------------------------------------------------
 
-def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
+def _ollama_embed_document(text: str, timeout: float | None = None) -> np.ndarray:
     """Embed one document chunk with bounded I/O and cooperative shutdown."""
     raise_if_shutting_down()
     read_timeout = (
@@ -1060,7 +1060,7 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
                 log.exception("Failed to close an Ollama HTTP session after shutdown")
 
 
-async def embed_text_async(
+async def _ollama_embed_query(
     text: str,
     client: httpx.AsyncClient,
     timeout: float = QUERY_EMBED_TIMEOUT,
@@ -1108,6 +1108,77 @@ async def embed_text_async(
                 raise
 
     raise RuntimeError(f"Async embedding failed after {attempts} attempts: {last_exc}")
+
+
+class EmbeddingProvider(Protocol):
+    """Contract shared by document ingestion and query-time embedding."""
+
+    @property
+    def provider_id(self) -> str: ...
+
+    @property
+    def model_id(self) -> str: ...
+
+    @property
+    def storage_identity(self) -> str: ...
+
+    def embed_document(
+        self, text: str, timeout: float | None = None
+    ) -> np.ndarray: ...
+
+    async def embed_query(
+        self,
+        text: str,
+        client: httpx.AsyncClient,
+        timeout: float = QUERY_EMBED_TIMEOUT,
+    ) -> np.ndarray: ...
+
+
+class OllamaEmbeddingProvider:
+    """Ollama adapter retaining LanternKB's existing Nomic storage identity."""
+
+    @property
+    def provider_id(self) -> str:
+        return "ollama"
+
+    @property
+    def model_id(self) -> str:
+        return EMBED_MODEL
+
+    @property
+    def storage_identity(self) -> str:
+        # Compatibility is intentional: existing SQLite rows use this exact key.
+        return EMBED_MODEL
+
+    def embed_document(
+        self, text: str, timeout: float | None = None
+    ) -> np.ndarray:
+        return _ollama_embed_document(text, timeout=timeout)
+
+    async def embed_query(
+        self,
+        text: str,
+        client: httpx.AsyncClient,
+        timeout: float = QUERY_EMBED_TIMEOUT,
+    ) -> np.ndarray:
+        return await _ollama_embed_query(text, client, timeout=timeout)
+
+
+_embedding_provider: EmbeddingProvider = OllamaEmbeddingProvider()
+
+
+def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
+    """Compatibility wrapper used by ingestion and existing callers/tests."""
+    return _embedding_provider.embed_document(text, timeout=timeout)
+
+
+async def embed_text_async(
+    text: str,
+    client: httpx.AsyncClient,
+    timeout: float = QUERY_EMBED_TIMEOUT,
+) -> np.ndarray:
+    """Compatibility wrapper used by asynchronous retrieval."""
+    return await _embedding_provider.embed_query(text, client, timeout=timeout)
 
 
 def decode_and_normalize_blob(
