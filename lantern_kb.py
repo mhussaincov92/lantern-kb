@@ -1739,7 +1739,7 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                         stored = metadata_cursor.fetchone()
                         if stored is None:
                             raise ValueError(
-                                f"Document {document_id} is missing chunk "
+                                f"Document {document_id} is missing stored chunk "
                                 f"{expected_number}; run POST /reindex"
                             )
                         actual = (
