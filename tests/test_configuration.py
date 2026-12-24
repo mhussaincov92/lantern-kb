@@ -48,6 +48,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "retrieval.chunk_"):
                     kb._validated_chunk_settings(chunk_size, chunk_step)
 
+    def test_extracted_text_limit_accepts_only_the_supported_integer_range(self):
+        for value in (1024 * 1024, 64 * 1024 * 1024, 256 * 1024 * 1024):
+            with self.subTest(value=value):
+                self.assertEqual(kb._validated_extracted_text_size(value), value)
+
+        for value in (True, 1.5, 1024 * 1024 - 1, 256 * 1024 * 1024 + 1):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "ingestion.max_extracted_text_bytes"):
+                    kb._validated_extracted_text_size(value)
+
     def test_document_file_limit_accepts_only_the_supported_integer_range(self):
         for value in (1024 * 1024, 64 * 1024 * 1024, 256 * 1024 * 1024):
             with self.subTest(value=value):
@@ -181,6 +191,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
             self.assertEqual(created["server"]["max_concurrent_chats"], 2)
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
+            self.assertEqual(created["ingestion"]["max_extracted_text_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["retrieval"]["max_cache_mb"], 512)
 
 
