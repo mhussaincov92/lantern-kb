@@ -2996,6 +2996,42 @@ def reindex(force: bool = False):
         _ingest_lock.release()
 
 
+MAX_MODEL_LIST_RESPONSE_BYTES = 1 * 1024 * 1024
+
+
+async def _read_bounded_model_list_response(response) -> dict:
+    """Read a small, identity-encoded model catalogue before JSON parsing."""
+    encoding = str(response.headers.get("Content-Encoding", "identity")).strip().lower()
+    if encoding not in {"", "identity"}:
+        raise ValueError("Upstream model catalogue must use identity encoding.")
+
+    declared_length = response.headers.get("Content-Length")
+    if declared_length is not None:
+        try:
+            length = int(declared_length)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Upstream model catalogue has an invalid Content-Length.") from exc
+        if length < 0 or length > MAX_MODEL_LIST_RESPONSE_BYTES:
+            raise ValueError(
+                f"Upstream model catalogue exceeds the {MAX_MODEL_LIST_RESPONSE_BYTES}-byte limit."
+            )
+
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > MAX_MODEL_LIST_RESPONSE_BYTES:
+            raise ValueError(
+                f"Upstream model catalogue exceeds the {MAX_MODEL_LIST_RESPONSE_BYTES}-byte limit."
+            )
+        body.extend(chunk)
+
+    payload = json.loads(body)
+    if not isinstance(payload, dict):
+        raise ValueError("Model-list response must be a JSON object.")
+    return payload
+
+
 @app.get("/v1/models")
 async def list_models(request: Request) -> dict:
     """Return only upstream-confirmed models, with stale successful data during outages."""
@@ -3011,15 +3047,18 @@ async def list_models(request: Request) -> dict:
             try:
                 client: httpx.AsyncClient = request.app.state.ollama_client
                 model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
-                response = await client.get(
+                model_headers = {
+                    **_upstream_auth_headers(request, "models"),
+                    "Accept-Encoding": "identity",
+                }
+                async with client.stream(
+                    "GET",
                     model_list_url,
                     timeout=MODEL_LIST_TIMEOUT,
-                    headers=_upstream_auth_headers(request, "models"),
-                )
-                response.raise_for_status()
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise ValueError("Model-list response must be a JSON object.")
+                    headers=model_headers,
+                ) as response:
+                    response.raise_for_status()
+                    payload = await _read_bounded_model_list_response(response)
                 entries = payload.get("data")
                 if not isinstance(entries, list):
                     entries = payload.get("models")
