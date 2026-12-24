@@ -561,7 +561,7 @@ SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm", ".epub"
 }
 
-_URL_IN_LOG_PATTERN = re.compile(r"https?://[^\\s<>\"']+", re.IGNORECASE)
+_URL_IN_LOG_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
 
 def _redact_url_query_in_text(value: str) -> str:
