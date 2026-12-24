@@ -1249,6 +1249,81 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
 # Ollama embeddings & vector helpers
 # ---------------------------------------------------------------------------
 
+MAX_EMBEDDING_DIMENSION = 16_384
+MAX_EMBEDDING_RESPONSE_BYTES = 1 * 1024 * 1024
+
+
+def _validate_embedding_response_headers(headers) -> None:
+    """Reject compressed or oversized embedding responses before reading them."""
+    encoding = str(headers.get("Content-Encoding", "identity")).strip().lower()
+    if encoding not in {"", "identity"}:
+        raise ValueError(
+            "Embedding response must use identity encoding; compressed responses are not accepted."
+        )
+
+    declared_length = headers.get("Content-Length")
+    if declared_length is not None:
+        try:
+            length = int(declared_length)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Embedding response has an invalid Content-Length.") from exc
+        if length < 0 or length > MAX_EMBEDDING_RESPONSE_BYTES:
+            raise ValueError(
+                f"Embedding response exceeds the {MAX_EMBEDDING_RESPONSE_BYTES}-byte limit."
+            )
+
+
+def _embedding_vector_from_payload(payload) -> np.ndarray:
+    """Validate embedding JSON before creating a NumPy array."""
+    if not isinstance(payload, dict):
+        raise ValueError("Ollama returned an invalid embedding response object.")
+    vector = payload.get("embedding")
+    if not isinstance(vector, list) or not vector:
+        raise ValueError("Ollama returned an empty or invalid embedding vector.")
+    if len(vector) > MAX_EMBEDDING_DIMENSION:
+        raise ValueError(
+            f"Ollama embedding dimension exceeds the {MAX_EMBEDDING_DIMENSION}-value limit."
+        )
+
+    result = np.asarray(vector, dtype=np.float32)
+    if result.ndim != 1 or not np.isfinite(result).all():
+        raise ValueError("Ollama returned an invalid or non-finite embedding.")
+    norm = float(np.linalg.norm(result))
+    if norm == 0.0 or not np.isfinite(norm):
+        raise ValueError("Ollama returned a zero or non-finite norm embedding.")
+    return result
+
+
+def _read_requests_embedding_response(response) -> np.ndarray:
+    """Read a bounded, uncompressed Requests response before JSON parsing."""
+    _validate_embedding_response_headers(response.headers)
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > MAX_EMBEDDING_RESPONSE_BYTES:
+            raise ValueError(
+                f"Embedding response exceeds the {MAX_EMBEDDING_RESPONSE_BYTES}-byte limit."
+            )
+        body.extend(chunk)
+    return _embedding_vector_from_payload(json.loads(body))
+
+
+async def _read_httpx_embedding_response(response) -> np.ndarray:
+    """Read a bounded, raw identity-encoded HTTPX response."""
+    _validate_embedding_response_headers(response.headers)
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > MAX_EMBEDDING_RESPONSE_BYTES:
+            raise ValueError(
+                f"Embedding response exceeds the {MAX_EMBEDDING_RESPONSE_BYTES}-byte limit."
+            )
+        body.extend(chunk)
+    return _embedding_vector_from_payload(json.loads(body))
+
+
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     """Embed one document chunk with bounded I/O and cooperative shutdown."""
     raise_if_shutting_down()
@@ -1275,29 +1350,18 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     try:
         for attempt in range(1, attempts + 1):
             raise_if_shutting_down()
+            response = None
             try:
                 response = session.post(
                     f"{OLLAMA_URL}/api/embeddings",
                     json={"model": EMBED_MODEL, "prompt": text},
+                    headers={"Accept-Encoding": "identity"},
+                    stream=True,
                     timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
                 )
                 raise_if_shutting_down()
                 response.raise_for_status()
-                payload = response.json()
-                vector = payload.get("embedding")
-
-                if not isinstance(vector, list) or not vector:
-                    raise ValueError(
-                        f"Ollama returned an invalid embedding response: {payload!r}"
-                    )
-
-                result = np.asarray(vector, dtype=np.float32)
-                if result.ndim != 1 or not np.isfinite(result).all():
-                    raise ValueError("Ollama returned an invalid or non-finite embedding.")
-                norm = float(np.linalg.norm(result))
-                if norm == 0.0 or not np.isfinite(norm):
-                    raise ValueError("Ollama returned a zero or non-finite norm embedding.")
-                return result
+                return _read_requests_embedding_response(response)
             except requests.RequestException as exc:
                 raise_if_shutting_down()
                 last_exc = exc
@@ -1314,6 +1378,9 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
                         raise_if_shutting_down()
                 else:
                     raise
+            finally:
+                if response is not None:
+                    response.close()
 
         raise RuntimeError(f"Embedding failed after {attempts} attempts: {last_exc}")
     finally:
@@ -1341,27 +1408,15 @@ async def embed_text_async(
 
     for attempt in range(1, attempts + 1):
         try:
-            response = await client.post(
+            async with client.stream(
+                "POST",
                 f"{OLLAMA_URL}/api/embeddings",
                 json={"model": EMBED_MODEL, "prompt": text},
+                headers={"Accept-Encoding": "identity"},
                 timeout=timeout,
-            )
-            response.raise_for_status()
-            payload = response.json()
-            vector = payload.get("embedding")
-
-            if not isinstance(vector, list) or not vector:
-                raise ValueError(
-                    f"Ollama returned an invalid embedding response: {payload!r}"
-                )
-
-            result = np.asarray(vector, dtype=np.float32)
-            if result.ndim != 1 or not np.isfinite(result).all():
-                raise ValueError("Ollama returned an invalid or non-finite embedding.")
-            norm = float(np.linalg.norm(result))
-            if norm == 0.0 or not np.isfinite(norm):
-                raise ValueError("Ollama returned a zero or non-finite norm embedding.")
-            return result
+            ) as response:
+                response.raise_for_status()
+                return await _read_httpx_embedding_response(response)
         except (httpx.RequestError, httpx.HTTPStatusError) as exc:
             last_exc = exc
             if attempt < attempts:
@@ -1389,6 +1444,15 @@ def decode_and_normalize_blob(
     if blob is None:
         log.warning(
             "Skipping missing embedding BLOB for doc=%s chunk=%s",
+            document_id,
+            chunk_id,
+        )
+        return None
+
+    if len(blob) > MAX_EMBEDDING_DIMENSION * 4:
+        log.warning(
+            "Skipping embedding BLOB above the %d-dimension limit for doc=%s chunk=%s",
+            MAX_EMBEDDING_DIMENSION,
             document_id,
             chunk_id,
         )
