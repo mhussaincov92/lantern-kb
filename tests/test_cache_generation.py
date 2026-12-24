@@ -85,6 +85,26 @@ class CacheGenerationTests(unittest.TestCase):
 
         self.assertIs(kb.get_active_cache()[0], active)
 
+    def test_import_source_guard_rejects_windows_reparse_points(self):
+        from types import SimpleNamespace
+
+        directory_junction = SimpleNamespace(
+            st_mode=kb.stat_module.S_IFDIR | 0o755,
+            st_file_attributes=0x400,
+        )
+        regular_file = SimpleNamespace(
+            st_mode=kb.stat_module.S_IFREG | 0o644,
+            st_file_attributes=0,
+        )
+        symbolic_link = SimpleNamespace(
+            st_mode=kb.stat_module.S_IFLNK | 0o777,
+            st_file_attributes=0,
+        )
+
+        self.assertTrue(kb._is_link_or_reparse_point(directory_junction))
+        self.assertTrue(kb._is_link_or_reparse_point(symbolic_link))
+        self.assertFalse(kb._is_link_or_reparse_point(regular_file))
+
     def test_import_skips_files_above_the_configured_size_limit(self):
         docs_dir = Path(self.temp_dir.name) / "docs"
         docs_dir.mkdir()
