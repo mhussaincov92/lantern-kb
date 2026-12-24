@@ -264,6 +264,8 @@ Important configuration fields:
 - `retrieval.chunk_size` — chunk length in characters (default 850; maximum 8,192).
 - `retrieval.chunk_step` — distance between chunk starts (default 700; must be from 1 through `chunk_size`).
 - Each document is limited to 100,000 chunks. This rejects pathological overlap settings before allocating a huge chunk list.
+- `retrieval.max_cache_mb` — estimated in-memory cache generation budget (default 512 MiB; range 64–4096 MiB). The budget is checked before allocating the NumPy vector matrix. During a rebuild, the old and new generations can briefly coexist, so temporary cache memory can be higher than this per-generation budget.
+- `/health` reports `cache_matrix_bytes` and `cache_estimated_bytes` for the active vector cache. These are cache estimates, not total process or system RAM measurements.
 - Other `retrieval` settings control similarity, result count, retries and embedding commit batches.
 - `timeouts` — upstream connection, model-discovery, streaming and embedding timeouts.
 - `logging.level` — log verbosity.
