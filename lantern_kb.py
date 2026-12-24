@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import stat as stat_module
 import sys
@@ -560,11 +561,55 @@ SUPPORTED_EXTS = {
     ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm", ".epub"
 }
 
+_URL_IN_LOG_PATTERN = re.compile(r"https?://[^\\s<>\"']+", re.IGNORECASE)
+
+
+def _redact_url_query_in_text(value: str) -> str:
+    """Remove URL query strings and fragments from diagnostic text."""
+
+    def redact(match):
+        raw = match.group(0)
+        trailing = ""
+        while raw and raw[-1] in ".,;:)]}":
+            trailing = raw[-1] + trailing
+            raw = raw[:-1]
+        try:
+            parsed = urlsplit(raw)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+                return match.group(0)
+            if not parsed.query and not parsed.fragment:
+                return match.group(0)
+            safe = parsed._replace(query="", fragment="").geturl()
+            return safe + trailing
+        except ValueError:
+            return match.group(0)
+
+    return _URL_IN_LOG_PATTERN.sub(redact, value)
+
+
+class _URLQueryRedactionFilter(logging.Filter):
+    """Redact URL query parameters before HTTP-client or app messages are emitted."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            return True
+        redacted = _redact_url_query_in_text(rendered)
+        if redacted != rendered:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
 logging.basicConfig(
     level=LOG_LEVEL,
     format="%(asctime)s %(levelname)s %(message)s",
 )
 log = logging.getLogger("lantern-kb")
+_url_query_filter = _URLQueryRedactionFilter()
+log.addFilter(_url_query_filter)
+logging.getLogger("httpx").addFilter(_url_query_filter)
 
 
 class DatabaseProcessLock:
@@ -3126,8 +3171,8 @@ async def list_models(request: Request) -> dict:
             except Exception as exc:
                 log.warning(
                     "Could not retrieve upstream model list; serving the last "
-                    "successfully discovered catalogue when available.",
-                    exc_info=True,
+                    "successfully discovered catalogue when available (%s).",
+                    type(exc).__name__,
                 )
                 if cached is not None:
                     # A cached empty catalogue is still a successful discovery.
@@ -3213,10 +3258,13 @@ async def stream_ollama_chat(
         log.info("Downstream chat stream cancelled; upstream request closed")
         raise
     except httpx.RequestError as exc:
-        log.warning("Streaming request to upstream failed: %s", exc)
+        log.warning(
+            "Streaming request to upstream failed (%s)",
+            type(exc).__name__,
+        )
         yield (
             "data: "
-            + json.dumps({"error": {"message": str(exc)}})
+            + json.dumps({"error": {"message": "Upstream connection failed."}})
             + "\n\n"
         )
         yield "data: [DONE]\n\n"
@@ -3393,8 +3441,9 @@ async def _chat_completions_response(request: Request):
         except HTTPException:
             raise
         except httpx.RequestError as exc:
+            log.warning("Non-streaming chat connection failed (%s)", type(exc).__name__)
             raise HTTPException(
-                status_code=502, detail=f"Upstream connection failed: {exc}"
+                status_code=502, detail="Upstream connection failed."
             ) from exc
         except Exception as exc:
             log.exception("Non-streaming chat failed")
