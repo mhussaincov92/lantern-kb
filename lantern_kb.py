@@ -2432,7 +2432,7 @@ def reindex(force: bool = False):
                     rebuild_and_publish_cache(EMBED_MODEL)
                     published = True
                 except Exception as exc:
-                    err = f"Cache rebuild failed after ingestion: {exc}"
+                    err = "Cache is not ready; see local LanternKB logs for details."
                     record_cache_error(err)
                     log.exception("Cache rebuild failed after ingestion; retaining previous cache.")
                     ingest_result["cache_error"] = err
@@ -2458,14 +2458,19 @@ def reindex(force: bool = False):
             }
         )
         if last_error and "cache_error" not in ingest_result:
-            ingest_result["cache_error"] = last_error
+            ingest_result["cache_error"] = (
+                "Cache is not ready; see local LanternKB logs for details."
+            )
 
         return JSONResponse(ingest_result)
     except ServiceShuttingDown:
         raise
     except Exception as exc:
         log.exception("Import/reindex failed")
-        raise HTTPException(status_code=502, detail=f"Import failed: {exc}") from exc
+        raise HTTPException(
+            status_code=502,
+            detail="Import failed; see local LanternKB logs for details.",
+        ) from exc
     finally:
         _ingest_lock.release()
 
