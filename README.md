@@ -91,7 +91,11 @@ Put supported documents in `docs/`:
 
 The service does **not** scan or import documents at startup or during chat.
 Explicit reindex considers regular supported files under the configured source
-folder. It skips symbolic-link files, linked directories, Windows junctions and
+folder. Source files default to a 64 MiB maximum, and extracted text from any one
+document is separately limited to 64 MiB. The extracted-text budget is enforced
+while processing PDF pages, EPUB chapters, DOCX paragraphs/tables, CSV rows and
+HTML text; configure `ingestion.max_extracted_text_bytes` or
+`LANTERN_KB_MAX_EXTRACTED_TEXT_BYTES` to choose a limit from 1 MiB to 256 MiB. It skips symbolic-link files, linked directories, Windows junctions and
 other reparse points, and refuses paths that resolve outside that folder.
 Individual source files are limited to 64 MiB by default; oversized files are
 counted as skipped rather than read or imported. Configure
@@ -267,6 +271,7 @@ Important configuration fields:
 - `server.max_chat_request_bytes` — maximum incoming chat request body size in bytes (default `33554432`, or 32 MiB; range 1 MiB to 256 MiB).
 - `server.max_concurrent_chats` — maximum concurrent chat requests (default `2`; range 1–16).
 - `ingestion.max_file_bytes` — maximum size of an individual source document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
+- `ingestion.max_extracted_text_bytes` — maximum UTF-8 text retained from one document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
 - `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
