@@ -1011,6 +1011,13 @@ def extract_file_text(path: Path) -> str:
     return ""
 
 
+def _is_link_or_reparse_point(metadata) -> bool:
+    """Recognise symlinks plus Windows junctions and other reparse points."""
+    reparse_flag = getattr(stat_module, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    return stat_module.S_ISLNK(metadata.st_mode) or bool(attributes & reparse_flag)
+
+
 def _discover_import_sources(
     documents_root: Path, max_file_bytes: int
 ) -> tuple[list[Path], int, int]:
@@ -1043,7 +1050,7 @@ def _discover_import_sources(
             try:
                 metadata = candidate.lstat()
                 if (
-                    stat_module.S_ISLNK(metadata.st_mode)
+                    _is_link_or_reparse_point(metadata)
                     or not stat_module.S_ISDIR(metadata.st_mode)
                 ):
                     skipped += 1
@@ -1066,7 +1073,7 @@ def _discover_import_sources(
                 continue
             try:
                 metadata = candidate.lstat()
-                if not stat_module.S_ISREG(metadata.st_mode):
+                if _is_link_or_reparse_point(metadata) or not stat_module.S_ISREG(metadata.st_mode):
                     skipped += 1
                     log.warning("Skipping linked or non-regular source file: %s", candidate)
                     continue
@@ -1907,7 +1914,7 @@ def import_documents(force: bool = False) -> dict:
             raise_if_shutting_down()
             try:
                 metadata = path.lstat()
-                if not stat_module.S_ISREG(metadata.st_mode):
+                if _is_link_or_reparse_point(metadata) or not stat_module.S_ISREG(metadata.st_mode):
                     skipped += 1
                     log.warning("Source changed to a linked or non-regular file; skipped %s", path)
                     continue
