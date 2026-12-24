@@ -715,6 +715,117 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_sync_embedding_response_size_limit_is_checked_before_body_read(self):
+        response = MagicMock()
+        response.headers = {
+            "Content-Length": str(kb.MAX_EMBEDDING_RESPONSE_BYTES + 1)
+        }
+
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            kb._read_requests_embedding_response(response)
+
+        response.iter_content.assert_not_called()
+
+    def test_async_embedding_response_size_limit_closes_without_reading_body(self):
+        async def run():
+            class UnreadableStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("oversized embedding response must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = UnreadableStream()
+
+            class OversizedTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        headers={
+                            "Content-Length": str(kb.MAX_EMBEDDING_RESPONSE_BYTES + 1),
+                            "Content-Encoding": "identity",
+                        },
+                        stream=stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=OversizedTransport()) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    with self.assertRaisesRegex(ValueError, "exceeds"):
+                        await kb.embed_text_async("test query", client)
+
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_async_embedding_rejects_excessive_vector_dimension(self):
+        async def run():
+            class OversizedVectorTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "embedding": [1.0]
+                            * (kb.MAX_EMBEDDING_DIMENSION + 1)
+                        },
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(
+                transport=OversizedVectorTransport()
+            ) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    with self.assertRaisesRegex(ValueError, "dimension exceeds"):
+                        await kb.embed_text_async("test query", client)
+
+        asyncio.run(run())
+
+    def test_async_embedding_rejects_compressed_response_before_reading(self):
+        async def run():
+            class UnreadableStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("compressed embedding response must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = UnreadableStream()
+
+            class CompressedTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Encoding": "gzip"},
+                        stream=stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=CompressedTransport()) as client:
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    with self.assertRaisesRegex(ValueError, "identity encoding"):
+                        await kb.embed_text_async("test query", client)
+
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
     def test_async_query_embedding_cancels_and_closes_upstream(self):
         async def run():
             stream = _BlockingStream()
