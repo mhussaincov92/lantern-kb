@@ -140,6 +140,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 "docs",
             )
             self.assertEqual(created["server"]["port"], 8080)
+            self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
 
 
     def test_concurrent_first_run_creates_one_complete_config_without_overwrite(self):
