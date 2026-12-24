@@ -88,6 +88,7 @@ DEFAULT_CONFIG = {
     "retrieval": {
         "chunk_size": 850,
         "chunk_step": 700,
+        "max_cache_mb": 512,
         "minimum_similarity": 0.42,
         "top_k": 5,
         "embedding_retries": 3,
@@ -294,6 +295,29 @@ CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
     _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int),
 )
 MAX_CHUNKS_PER_DOCUMENT = 100_000
+
+
+def _validated_cache_memory_limit_mb(value: int) -> int:
+    """Validate a per-generation cache estimate budget in MiB."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 64 <= value <= 4096
+    ):
+        raise RuntimeError(
+            "retrieval.max_cache_mb must be an integer from 64 to 4096 MiB."
+        )
+    return value
+
+
+CACHE_MEMORY_LIMIT_MB = _validated_cache_memory_limit_mb(
+    _setting("retrieval", "max_cache_mb", "LANTERN_KB_MAX_CACHE_MB", 512, int)
+)
+CACHE_MEMORY_LIMIT_BYTES = CACHE_MEMORY_LIMIT_MB * 1024 * 1024
+# Five Python integer metadata columns plus tuple/list references can consume
+# substantially more than the raw four-byte vector values per row.
+CACHE_METADATA_ESTIMATE_BYTES_PER_ROW = 256
+
 MIN_SIMILARITY_SCORE = _setting(
     "retrieval", "minimum_similarity", "MIN_SIMILARITY_SCORE", 0.42, float
 )
@@ -1590,6 +1614,20 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                     f"No valid embeddings found among {total_rows} row(s) for model={model_name}"
                 )
 
+            # Account for the vector matrix and Python-side row metadata before
+            # allocating. A rebuild temporarily coexists with the active
+            # generation, so this is a per-generation ceiling, not a process RSS cap.
+            estimated_cache_bytes = total_rows * (
+                expected_dim * np.dtype(np.float32).itemsize
+                + CACHE_METADATA_ESTIMATE_BYTES_PER_ROW
+            )
+            if estimated_cache_bytes > CACHE_MEMORY_LIMIT_BYTES:
+                raise ValueError(
+                    f"Estimated cache generation size {estimated_cache_bytes / (1024 * 1024):.1f} MiB "
+                    f"exceeds retrieval.max_cache_mb={CACHE_MEMORY_LIMIT_MB} MiB; "
+                    "increase the configured limit or reduce the indexed chunk count."
+                )
+
             # Pre-allocate contiguous target matrix once (no duplicate BLOB list)
             matrix = np.empty((total_rows, expected_dim), dtype=np.float32)
             chunk_ids: list[int] = []
@@ -2386,6 +2424,15 @@ def health() -> dict:
         and model_matches
         and not dirty
     )
+    cached_rows = cache_gen.row_count if cache_gen else 0
+    cache_dimension = cache_gen.dimension if cache_gen else 0
+    cache_matrix_bytes = (
+        cached_rows * cache_dimension * np.dtype(np.float32).itemsize
+    )
+    cache_estimated_bytes = (
+        cache_matrix_bytes
+        + cached_rows * CACHE_METADATA_ESTIMATE_BYTES_PER_ROW
+    )
 
     payload = {
         # Keep status as process liveness for existing probes; readiness is
@@ -2401,7 +2448,10 @@ def health() -> dict:
         "cache_model": cache_gen.embedding_model if cache_gen else None,
         "configured_embed_model": EMBED_MODEL,
         "cache_dimension": cache_gen.dimension if cache_gen else None,
-        "cached_rows": cache_gen.row_count if cache_gen else 0,
+        "cached_rows": cached_rows,
+        "cache_matrix_bytes": cache_matrix_bytes,
+        "cache_estimated_bytes": cache_estimated_bytes,
+        "cache_memory_limit_bytes": CACHE_MEMORY_LIMIT_BYTES,
         "skipped_corrupt_rows": cache_gen.skipped_corrupt_rows if cache_gen else 0,
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
         "cache_built_at": cache_gen.built_at if cache_gen else None,
