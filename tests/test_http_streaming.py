@@ -302,6 +302,48 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_nonstream_success_response_is_bounded_before_json_parsing(self):
+        async def run():
+            class UnreadableStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("oversized non-streaming response must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = UnreadableStream()
+            transport = _SingleResponseTransport(200, stream)
+            transport.stream.headers = None if hasattr(transport.stream, "headers") else None
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(
+                    kb, "retrieve_async", new=AsyncMock(return_value=("", None))
+                ), patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model",
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+
+            self.assertEqual(response.status_code, 502)
+            self.assertIn(
+                "Upstream chat response exceeds", response.json()["detail"]
+            )
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
     def test_nonstream_upstream_error_is_closed_without_reading_body(self):
         async def run():
             class UnreadableErrorStream(httpx.AsyncByteStream):
@@ -413,6 +455,10 @@ class UpstreamStreamingTests(unittest.TestCase):
                 upstream._transport.request.headers["authorization"],
                 "Bearer model-token",
             )
+            self.assertEqual(
+                upstream._transport.request.headers["accept-encoding"],
+                "identity",
+            )
 
         asyncio.run(run())
 
@@ -514,6 +560,53 @@ class UpstreamStreamingTests(unittest.TestCase):
             self.assertEqual(second, first)
             self.assertEqual(len(calls), 1)
             self.assertEqual(state.models_cache[1], ())
+
+        asyncio.run(run())
+
+    def test_model_list_oversized_response_is_closed_before_body_read(self):
+        async def run():
+            class UnreadableStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("oversized model catalogue body must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = UnreadableStream()
+
+            class OversizedTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    self.request = request
+                    return httpx.Response(
+                        200,
+                        headers={
+                            "Content-Length": str(kb.MAX_MODEL_LIST_RESPONSE_BYTES + 1),
+                            "Content-Encoding": "identity",
+                        },
+                        stream=stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=OversizedTransport()) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=None,
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    with self.assertRaises(kb.HTTPException) as raised:
+                        await kb.list_models(request)
+
+            self.assertEqual(raised.exception.status_code, 502)
+            self.assertTrue(stream.closed)
 
         asyncio.run(run())
 
