@@ -290,6 +290,47 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_nonstream_upstream_error_is_closed_without_reading_body(self):
+        async def run():
+            class UnreadableErrorStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("non-streaming error response body must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = UnreadableErrorStream()
+            transport = _SingleResponseTransport(503, stream)
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(
+                    kb, "retrieve_async", new=AsyncMock(return_value=("", None))
+                ), patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model",
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(
+                response.json()["detail"], "Upstream returned HTTP 503."
+            )
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
     def test_model_list_is_cached_for_configured_ttl(self):
         async def run():
             calls = []
