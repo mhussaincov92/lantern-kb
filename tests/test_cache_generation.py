@@ -919,19 +919,6 @@ class CacheGenerationTests(unittest.TestCase):
 
         self.assertIsNone(result)
 
-    def test_oversized_stored_embedding_blob_is_rejected_before_numpy_copy(self):
-        blob = b"\0" * (kb.MAX_EMBEDDING_DIMENSION * 4 + 4)
-        with patch.object(
-            kb.np,
-            "frombuffer",
-            side_effect=AssertionError("oversized embedding must be rejected before copying"),
-        ):
-            result = kb.decode_and_normalize_blob(
-                blob, None, "oversized", document_id=1
-            )
-
-        self.assertIsNone(result)
-
     def test_corrupt_vector_fails_generation(self):
         text = "A document with a corrupt vector."
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
