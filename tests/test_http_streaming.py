@@ -596,7 +596,7 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_upstream_http_error_becomes_openai_sse_error_and_done(self):
+    def test_upstream_http_error_becomes_openai_sse_error_without_reading_body(self):
         async def run():
             stream = _BytesStream(b'{"error":"model unavailable"}')
             transport = _SingleResponseTransport(503, stream)
@@ -611,7 +611,41 @@ class UpstreamStreamingTests(unittest.TestCase):
                     )
                 )
             self.assertIn('"status": 503', result)
-            self.assertIn("model unavailable", result)
+            self.assertIn("Upstream returned HTTP 503.", result)
+            self.assertNotIn("model unavailable", result)
+            self.assertTrue(result.endswith("data: [DONE]\n\n"))
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_large_upstream_error_body_is_closed_without_iteration(self):
+        async def run():
+            class UnreadableErrorStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("error response body must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = UnreadableErrorStream()
+            transport = _SingleResponseTransport(502, stream)
+            async with httpx.AsyncClient(transport=transport) as client:
+                result = "".join(
+                    await _collect(
+                        kb.stream_ollama_chat(
+                            client,
+                            "http://ollama.test/v1/chat/completions",
+                            {"stream": True},
+                        )
+                    )
+                )
+
+            self.assertIn('"status": 502', result)
+            self.assertIn("Upstream returned HTTP 502.", result)
             self.assertTrue(result.endswith("data: [DONE]\n\n"))
             self.assertTrue(stream.closed)
 
