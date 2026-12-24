@@ -30,6 +30,14 @@ class RuntimeConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "server.port"):
                 kb._setting("server", "port", "TEST_PORT", 8080, int)
 
+    def test_chunk_settings_are_bounded_and_step_cannot_skip_text(self):
+        self.assertEqual(kb._validated_chunk_settings(850, 700), (850, 700))
+        invalid_settings = ((0, 700), (8193, 700), (850, 0), (850, 851))
+        for chunk_size, chunk_step in invalid_settings:
+            with self.subTest(chunk_size=chunk_size, chunk_step=chunk_step):
+                with self.assertRaisesRegex(RuntimeError, "retrieval.chunk_"):
+                    kb._validated_chunk_settings(chunk_size, chunk_step)
+
     def test_document_file_limit_accepts_only_the_supported_integer_range(self):
         for value in (1024 * 1024, 64 * 1024 * 1024, 256 * 1024 * 1024):
             with self.subTest(value=value):
