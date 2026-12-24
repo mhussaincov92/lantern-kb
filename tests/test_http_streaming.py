@@ -365,6 +365,63 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_nonstream_chat_rejects_chunked_body_over_limit(self):
+        async def run():
+            class OversizedStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    yield b"x" * 17
+
+                async def aclose(self):
+                    self.closed = True
+
+            class ChunkedTransport(httpx.AsyncBaseTransport):
+                def __init__(self):
+                    self.stream = OversizedStream()
+
+                async def handle_async_request(self, request):
+                    self.request = request
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Encoding": "identity"},
+                        stream=self.stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            transport = ChunkedTransport()
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(
+                    kb, "retrieve_async", new=AsyncMock(return_value=("", None))
+                ), patch.object(
+                    kb, "MAX_NONSTREAM_CHAT_RESPONSE_BYTES", 16
+                ), patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "model": "example-model",
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+
+            self.assertEqual(response.status_code, 502)
+            self.assertTrue(transport.stream.closed)
+            self.assertEqual(
+                transport.request.headers["accept-encoding"], "identity"
+            )
+
+        asyncio.run(run())
+
     def test_nonstream_upstream_error_is_closed_without_reading_body(self):
         async def run():
             class UnreadableErrorStream(httpx.AsyncByteStream):
