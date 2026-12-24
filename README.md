@@ -261,7 +261,10 @@ Important configuration fields:
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
 - `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
-- `retrieval` — chunking, similarity and result-count settings.
+- `retrieval.chunk_size` — chunk length in characters (default 850; maximum 8,192).
+- `retrieval.chunk_step` — distance between chunk starts (default 700; must be from 1 through `chunk_size`).
+- Each document is limited to 100,000 chunks. This rejects pathological overlap settings before allocating a huge chunk list.
+- Other `retrieval` settings control similarity, result count, retries and embedding commit batches.
 - `timeouts` — upstream connection, model-discovery, streaming and embedding timeouts.
 - `logging.level` — log verbosity.
 
