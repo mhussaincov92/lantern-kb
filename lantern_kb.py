@@ -276,8 +276,24 @@ if not EMBED_MODEL:
     raise RuntimeError("upstream.embedding_model must not be empty.")
 if not DEFAULT_MODEL:
     raise RuntimeError("upstream.default_model must not be empty.")
-CHUNK_SIZE = _setting("retrieval", "chunk_size", "CHUNK_SIZE", 850, int)
-CHUNK_STEP = _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int)
+def _validated_chunk_settings(chunk_size: int, chunk_step: int) -> tuple[int, int]:
+    """Bound one embedding input and prevent chunk steps from skipping text."""
+    if not 1 <= chunk_size <= 8192:
+        raise RuntimeError(
+            "retrieval.chunk_size must be between 1 and 8192 characters."
+        )
+    if not 1 <= chunk_step <= chunk_size:
+        raise RuntimeError(
+            "retrieval.chunk_step must be between 1 and retrieval.chunk_size."
+        )
+    return chunk_size, chunk_step
+
+
+CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
+    _setting("retrieval", "chunk_size", "CHUNK_SIZE", 850, int),
+    _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int),
+)
+MAX_CHUNKS_PER_DOCUMENT = 100_000
 MIN_SIMILARITY_SCORE = _setting(
     "retrieval", "minimum_similarity", "MIN_SIMILARITY_SCORE", 0.42, float
 )
@@ -288,8 +304,6 @@ EMBED_MAX_RETRIES = _setting(
 EMBED_RETRY_BACKOFF = _setting(
     "retrieval", "retry_backoff_seconds", "EMBED_RETRY_BACKOFF", 1.0, float
 )
-if CHUNK_SIZE < 1 or CHUNK_STEP < 1:
-    raise RuntimeError("retrieval.chunk_size and retrieval.chunk_step must be positive integers.")
 if TOP_K < 1:
     raise RuntimeError("retrieval.top_k must be a positive integer.")
 if EMBED_MAX_RETRIES < 1:
@@ -1162,6 +1176,13 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
 
     step = max(1, CHUNK_STEP)
     size = max(1, CHUNK_SIZE)
+    expected_chunk_count = (len(cleaned) + step - 1) // step
+    if expected_chunk_count > MAX_CHUNKS_PER_DOCUMENT:
+        raise ValueError(
+            f"Document would create {expected_chunk_count:,} chunks; "
+            f"the per-document limit is {MAX_CHUNKS_PER_DOCUMENT:,}. "
+            "Increase retrieval.chunk_step or reduce the source document size."
+        )
 
     pieces = []
     for start in range(0, len(cleaned), step):
