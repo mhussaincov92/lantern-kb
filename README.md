@@ -185,6 +185,13 @@ Query embeddings now use the same cancellable async client. Synchronous Requests
 sessions remain for document-embedding work during explicit reindexing; those
 sessions are registered and closed during application shutdown.
 
+Both embedding paths request identity-encoded responses and enforce a 1 MiB
+response-body ceiling before JSON parsing. Embedding vectors are limited to
+16,384 values, and oversized stored SQLite embedding BLOBs are rejected before
+NumPy copies them. This prevents malformed upstream dimensions from creating
+unexpectedly large per-vector allocations before the cache-generation budget
+is checked.
+
 Job 2 regression tests cover async retrieval, query-embedding cancellation, SSE
 framing, upstream HTTP error conversion, model discovery caching and recovery,
 API compatibility, and downstream cancellation closing the upstream response. They are offline tests;
