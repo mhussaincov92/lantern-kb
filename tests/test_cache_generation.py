@@ -95,6 +95,63 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertNotIn(private_query, combined_logs)
         self.assertNotIn("private-query-marker", combined_logs)
 
+    def test_retrieval_reads_only_the_selected_excerpt_from_large_documents(self):
+        prefix = "😀 café — " * 100_000
+        excerpt = "This is the one passage the model needs."
+        suffix = "unused document content 🙂 " * 100_000
+        document_text = prefix + excerpt + suffix
+        document_id = self.add_document(document_text)
+
+        matrix = np.asarray([[1.0, 0.0, 0.0]], dtype=np.float32)
+        matrix.flags.writeable = False
+        generation = kb.CacheGeneration(
+            generation=99,
+            embedding_model="test-embed",
+            matrix=matrix,
+            chunk_ids=(1,),
+            document_ids=(document_id,),
+            chunk_numbers=(1,),
+            start_offsets=(len(prefix),),
+            end_offsets=(len(prefix) + len(excerpt),),
+            dimension=3,
+            row_count=1,
+            skipped_corrupt_rows=0,
+            built_at="test",
+        )
+
+        statements = []
+        real_database = kb.database
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def recording_database():
+            with real_database() as connection:
+                class RecordingConnection:
+                    def execute(self, sql, parameters=()):
+                        statements.append(" ".join(sql.split()).lower())
+                        return connection.execute(sql, parameters)
+
+                yield RecordingConnection()
+
+        with patch.object(kb, "database", recording_database):
+            context, used_generation = kb._search_cache(
+                "retrieve the selected passage",
+                np.asarray([1.0, 0.0, 0.0], dtype=np.float32),
+                generation,
+                top_k=1,
+                min_score=0.1,
+            )
+
+        self.assertEqual(used_generation, generation.generation)
+        self.assertIn(excerpt, context)
+        self.assertNotIn("unused document content", context)
+        self.assertTrue(any("substr(extracted_text, ?, ?)" in sql for sql in statements))
+        self.assertFalse(any(
+            "select id, filename, extracted_text from documents" in sql
+            for sql in statements
+        ))
+
     def test_missing_document_chunks_fail_without_replacing_active_generation(self):
         self.add_document("An indexed passage already in the cache.", [1.0, 0.0, 0.0])
         active = kb.rebuild_and_publish_cache("test-embed")
