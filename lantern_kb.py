@@ -968,6 +968,57 @@ def _extract_epub_text(path: Path) -> str:
         return "\n\n".join(metadata + chapters)
 
 
+DOCX_ARCHIVE_MAX_MEMBERS = 10_000
+DOCX_ARCHIVE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+DOCX_ARCHIVE_MAX_MEMBER_BYTES = 64 * 1024 * 1024
+DOCX_ARCHIVE_MAX_COMPRESSION_RATIO = 1_000
+
+
+def _validate_docx_archive(path: Path) -> None:
+    """Reject DOCX ZIPs whose metadata signals excessive expansion or complexity."""
+    with zipfile.ZipFile(path) as archive:
+        members = archive.infolist()
+
+    if not members or len(members) > DOCX_ARCHIVE_MAX_MEMBERS:
+        raise ValueError(
+            f"DOCX archive must contain 1 to {DOCX_ARCHIVE_MAX_MEMBERS} members"
+        )
+
+    total_uncompressed = 0
+    seen_names = set()
+    for member in members:
+        if member.filename in seen_names:
+            raise ValueError(f"DOCX archive contains a duplicate member: {member.filename}")
+        seen_names.add(member.filename)
+
+        if member.flag_bits & 0x1:
+            raise ValueError("Encrypted DOCX archive members are not supported")
+        if member.file_size < 0 or member.compress_size < 0:
+            raise ValueError("DOCX archive contains invalid member sizes")
+        if member.file_size > DOCX_ARCHIVE_MAX_MEMBER_BYTES:
+            raise ValueError(
+                f"DOCX archive member is too large: {member.filename}"
+            )
+        if member.file_size > 0 and member.compress_size == 0:
+            raise ValueError(
+                f"DOCX archive member has an invalid compressed size: {member.filename}"
+            )
+        if (
+            member.compress_size > 0
+            and member.file_size / member.compress_size
+            > DOCX_ARCHIVE_MAX_COMPRESSION_RATIO
+        ):
+            raise ValueError(
+                f"DOCX archive member has a suspicious compression ratio: {member.filename}"
+            )
+
+        total_uncompressed += member.file_size
+        if total_uncompressed > DOCX_ARCHIVE_MAX_TOTAL_BYTES:
+            raise ValueError(
+                "DOCX archive exceeds the 128 MiB uncompressed import limit"
+            )
+
+
 def extract_file_text(path: Path) -> str:
     extension = path.suffix.lower()
 
@@ -985,6 +1036,7 @@ def extract_file_text(path: Path) -> str:
         return "\n".join(page.extract_text() or "" for page in reader.pages)
 
     if extension == ".docx":
+        _validate_docx_archive(path)
         doc = Document(str(path))
         parts = [paragraph.text for paragraph in doc.paragraphs if paragraph.text.strip()]
         for table in doc.tables:
