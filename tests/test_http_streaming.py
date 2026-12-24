@@ -59,6 +59,18 @@ async def _collect(generator):
     return [part async for part in generator]
 
 
+def _json_stream_response(status_code: int, payload, request, headers=None):
+    body = json.dumps(payload).encode("utf-8")
+    response_headers = {"Content-Length": str(len(body)), "Content-Encoding": "identity"}
+    response_headers.update(headers or {})
+    return httpx.Response(
+        status_code,
+        headers=response_headers,
+        stream=_BytesStream(body),
+        request=request,
+    )
+
+
 class UpstreamStreamingTests(unittest.TestCase):
     def test_chat_limit_holds_slot_until_stream_finishes(self):
         async def run():
@@ -338,10 +350,10 @@ class UpstreamStreamingTests(unittest.TestCase):
             class ModelTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
                     calls.append(request.url.path)
-                    return httpx.Response(
+                    return _json_stream_response(
                         200,
-                        json={"models": [{"name": "qwen:test"}, {"name": "nomic-embed-text"}]},
-                        request=request,
+                        {"models": [{"name": "qwen:test"}, {"name": "nomic-embed-text"}]},
+                        request,
                     )
 
                 async def aclose(self):
@@ -373,10 +385,10 @@ class UpstreamStreamingTests(unittest.TestCase):
             class CompatibleTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
                     self.request = request
-                    return httpx.Response(
+                    return _json_stream_response(
                         200,
-                        json={"data": [{"id": "provider-model"}, {"id": "nomic-embed-text"}]},
-                        request=request,
+                        {"data": [{"id": "provider-model"}, {"id": "nomic-embed-text"}]},
+                        request,
                     )
 
                 async def aclose(self):
@@ -445,10 +457,8 @@ class UpstreamStreamingTests(unittest.TestCase):
 
             class OnlineTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
-                    return httpx.Response(
-                        200,
-                        json={"models": [{"name": "recovered-model"}]},
-                        request=request,
+                    return _json_stream_response(
+                        200, {"models": [{"name": "recovered-model"}]}, request
                     )
 
                 async def aclose(self):
@@ -482,7 +492,7 @@ class UpstreamStreamingTests(unittest.TestCase):
             class EmptyTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
                     calls.append(request.url.path)
-                    return httpx.Response(200, json={"models": []}, request=request)
+                    return _json_stream_response(200, {"models": []}, request)
 
                 async def aclose(self):
                     return None
@@ -542,10 +552,8 @@ class UpstreamStreamingTests(unittest.TestCase):
                 async def handle_async_request(self, request):
                     token = request.headers["authorization"]
                     model = "account-a-model" if token == "Bearer key-a" else "account-b-model"
-                    return httpx.Response(
-                        200,
-                        json={"data": [{"id": model}]},
-                        request=request,
+                    return _json_stream_response(
+                        200, {"data": [{"id": model}]}, request
                     )
 
                 async def aclose(self):
@@ -581,10 +589,8 @@ class UpstreamStreamingTests(unittest.TestCase):
             class CaptureTimeoutTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
                     self.timeout = request.extensions["timeout"]
-                    return httpx.Response(
-                        200,
-                        json={"data": [{"id": "confirmed-model"}]},
-                        request=request,
+                    return _json_stream_response(
+                        200, {"data": [{"id": "confirmed-model"}]}, request
                     )
 
                 async def aclose(self):
