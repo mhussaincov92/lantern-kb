@@ -2158,7 +2158,7 @@ def import_documents(force: bool = False) -> dict:
         "indexing_failures": indexing_failures,
         "documents_in_database": document_count,
         "searchable_chunks": chunk_count,
-        "database": str(DATABASE_FILE),
+        "database": DATABASE_FILE.name,
     }
     log.info("Import check: %s", result)
     return result
