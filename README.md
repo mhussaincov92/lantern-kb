@@ -95,7 +95,8 @@ counted as skipped rather than read or imported. Configure
 `ingestion.max_file_bytes` or `LANTERN_KB_MAX_DOCUMENT_BYTES` to use a limit
 from 1 MiB to 256 MiB. Before parsing a DOCX, LanternKB also checks its ZIP
 metadata: no more than 10,000 members, 64 MiB per uncompressed member, 128 MiB
-uncompressed in total, and a maximum 1,000:1 compression ratio.
+uncompressed in total, and a maximum 1,000:1 compression ratio. PDF extraction
+also stops before page-text processing when a document exceeds 10,000 pages.
 Startup loads the active embedding model's vectors from SQLite into a validated,
 read-only in-memory cache. Ordinary chat embeds only the incoming query and
 scores it against that cache.
