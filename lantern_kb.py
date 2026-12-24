@@ -1889,6 +1889,7 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                     f"exceeds retrieval.max_cache_mb={CACHE_MEMORY_LIMIT_MB} MiB; "
                     "increase the configured limit or reduce the indexed chunk count."
                 )
+            _ensure_cache_build_memory_headroom(estimated_cache_bytes)
 
             # Pre-allocate contiguous target matrix once (no duplicate BLOB list)
             matrix = np.empty((total_rows, expected_dim), dtype=np.float32)
@@ -2923,6 +2924,7 @@ def health() -> dict:
         "cache_matrix_bytes": cache_matrix_bytes,
         "cache_estimated_bytes": cache_estimated_bytes,
         "cache_memory_limit_bytes": CACHE_MEMORY_LIMIT_BYTES,
+        "cache_build_min_free_ram_bytes": CACHE_BUILD_MIN_FREE_RAM_BYTES,
         "max_concurrent_chats": MAX_CONCURRENT_CHATS,
         "skipped_corrupt_rows": cache_gen.skipped_corrupt_rows if cache_gen else 0,
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
