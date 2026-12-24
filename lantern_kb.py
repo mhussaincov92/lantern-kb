@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import html
 from html.parser import HTMLParser
+import io
 import json
 import logging
 import math
@@ -78,7 +79,10 @@ DEFAULT_CONFIG = {
         "max_chat_request_bytes": 32 * 1024 * 1024,
         "max_concurrent_chats": 2,
     },
-    "ingestion": {"max_file_bytes": 64 * 1024 * 1024},
+    "ingestion": {
+        "max_file_bytes": 64 * 1024 * 1024,
+        "max_extracted_text_bytes": 64 * 1024 * 1024,
+    },
     "upstream": {
         "ollama_url": "http://127.0.0.1:11434",
         "chat_completions_url": "",
@@ -421,6 +425,57 @@ MAX_DOCUMENT_BYTES = _validated_document_size(
         int,
     )
 )
+
+
+def _validated_extracted_text_size(value: int) -> int:
+    """Bound the UTF-8 text retained from one extracted source document."""
+    minimum = 1 * 1024 * 1024
+    maximum = 256 * 1024 * 1024
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not minimum <= value <= maximum
+    ):
+        raise RuntimeError(
+            "ingestion.max_extracted_text_bytes must be an integer between "
+            "1048576 and 268435456 bytes (1 MiB to 256 MiB)."
+        )
+    return value
+
+
+MAX_EXTRACTED_TEXT_BYTES = _validated_extracted_text_size(
+    _setting(
+        "ingestion",
+        "max_extracted_text_bytes",
+        "LANTERN_KB_MAX_EXTRACTED_TEXT_BYTES",
+        64 * 1024 * 1024,
+        int,
+    )
+)
+
+
+class _BoundedTextBuilder:
+    """Accumulate extracted text without exceeding a UTF-8 byte budget."""
+
+    def __init__(self, max_bytes: int = MAX_EXTRACTED_TEXT_BYTES):
+        self.max_bytes = max_bytes
+        self.bytes_written = 0
+        self._buffer = io.StringIO()
+
+    def append(self, value: str) -> None:
+        if not value:
+            return
+        value_bytes = len(value.encode("utf-8"))
+        if self.bytes_written + value_bytes > self.max_bytes:
+            raise ValueError(
+                "Extracted text exceeds the configured per-document limit "
+                f"of {self.max_bytes} UTF-8 bytes."
+            )
+        self._buffer.write(value)
+        self.bytes_written += value_bytes
+
+    def build(self) -> str:
+        return self._buffer.getvalue()
 
 
 def _validated_chat_request_limit(value: int) -> int:
