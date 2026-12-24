@@ -183,6 +183,60 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertTrue(kb._is_link_or_reparse_point(symbolic_link))
         self.assertFalse(kb._is_link_or_reparse_point(regular_file))
 
+    def test_document_backfill_iterates_rows_without_fetching_all_text_at_once(self):
+        vector = [1.0, 0.0, 0.0]
+        for index in range(3):
+            self.add_document(f"Small existing document number {index}.", vector)
+
+        docs_dir = Path(self.temp_dir.name) / "empty-docs"
+        docs_dir.mkdir()
+        real_connect_db = kb.connect_db
+        observed = {"document_cursor": 0, "rows_iterated": 0}
+
+        class IterationOnlyCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def __iter__(self):
+                for row in self.cursor:
+                    observed["rows_iterated"] += 1
+                    yield row
+
+            def fetchall(self):
+                raise AssertionError(
+                    "document backfill must not materialise all extracted text"
+                )
+
+        class GuardedConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, sql, parameters=()):
+                cursor = self.connection.execute(sql, parameters)
+                normalized = " ".join(sql.split()).lower()
+                if normalized == (
+                    "select id, filename, extracted_text from documents order by id"
+                ):
+                    observed["document_cursor"] += 1
+                    return IterationOnlyCursor(cursor)
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        def guarded_connect_db(read_only=False):
+            return GuardedConnection(real_connect_db(read_only=read_only))
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "connect_db", side_effect=guarded_connect_db):
+            result = kb.import_documents()
+
+        self.assertEqual(result["status"], "unchanged")
+        self.assertEqual(result["documents_in_database"], 3)
+        self.assertEqual(observed["document_cursor"], 1)
+        self.assertEqual(observed["rows_iterated"], 3)
+
     def test_import_skips_files_above_the_configured_size_limit(self):
         docs_dir = Path(self.temp_dir.name) / "docs"
         docs_dir.mkdir()
