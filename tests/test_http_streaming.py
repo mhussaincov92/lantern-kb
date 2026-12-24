@@ -316,9 +316,23 @@ class UpstreamStreamingTests(unittest.TestCase):
                     self.closed = True
 
             stream = UnreadableStream()
-            transport = _SingleResponseTransport(200, stream)
-            transport.stream.headers = None if hasattr(transport.stream, "headers") else None
-            async with httpx.AsyncClient(transport=transport) as upstream:
+
+            class OversizedTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        headers={
+                            "Content-Length": str(kb.MAX_NONSTREAM_CHAT_RESPONSE_BYTES + 1),
+                            "Content-Encoding": "identity",
+                        },
+                        stream=stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=OversizedTransport()) as upstream:
                 kb.app.state.ollama_client = upstream
                 inbound = httpx.ASGITransport(app=kb.app)
                 with patch.object(
