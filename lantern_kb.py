@@ -2250,10 +2250,10 @@ def _search_cache(
     }
 
     formatted_parts = []
+    # The query may contain private user content; never write it to proxy logs.
     log.info(
-        "Knowledge search (gen=%d): %r (threshold=%.2f)",
+        "Knowledge search (gen=%d) (threshold=%.2f)",
         cache_gen.generation,
-        clean_query,
         min_score,
     )
     for idx in selected_indices:
