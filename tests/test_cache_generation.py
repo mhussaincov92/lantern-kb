@@ -74,6 +74,85 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertTrue(np.allclose(np.linalg.norm(generation.matrix, axis=1), 1.0))
         self.assertIs(kb.get_active_cache()[0], generation)
 
+    def test_chunk_offset_iterator_matches_text_chunks_without_building_text_list(self):
+        text = "  alpha 😀 beta  gamma café delta  " * 40
+        pieces = kb.split_into_chunks(text)
+        offsets = list(kb.iter_chunk_offsets(text))
+        self.assertEqual(offsets, [(start, end) for start, end, _piece in pieces])
+
+    def test_cache_layout_validation_streams_offsets_and_metadata(self):
+        text = ("A searchable passage with Unicode café and emoji 😀. " * 45)
+        document_id = self.add_document(text)
+        pieces = kb.split_into_chunks(text)
+        vector_blob = np.asarray([1.0, 0.0, 0.0], dtype="<f4").tobytes()
+        with kb.database() as db:
+            for number, (start, end, _piece) in enumerate(pieces, start=1):
+                db.execute(
+                    """
+                    INSERT INTO chunks
+                        (document_id, chunk_number, start_offset, end_offset,
+                         embedding, embedding_model)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (document_id, number, start, end, vector_blob, "test-embed"),
+                )
+
+        real_connect_db = kb.connect_db
+        observed = {"metadata_rows": 0, "metadata_queries": 0}
+
+        class IterationOnlyCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def __iter__(self):
+                for row in self.cursor:
+                    observed["metadata_rows"] += 1
+                    yield row
+
+            def fetchone(self):
+                row = self.cursor.fetchone()
+                if row is not None:
+                    observed["metadata_rows"] += 1
+                return row
+
+            def fetchall(self):
+                raise AssertionError("cache metadata must not use fetchall")
+
+            def close(self):
+                self.cursor.close()
+
+        class GuardedConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, sql, parameters=()):
+                cursor = self.connection.execute(sql, parameters)
+                normalized = " ".join(sql.split()).lower()
+                if normalized.startswith(
+                    "select chunk_number, start_offset, end_offset from chunks "
+                ):
+                    observed["metadata_queries"] += 1
+                    return IterationOnlyCursor(cursor)
+                return cursor
+
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+
+        def guarded_connect_db(read_only=False):
+            return GuardedConnection(real_connect_db(read_only=read_only))
+
+        with patch.object(
+            kb, "connect_db", side_effect=guarded_connect_db
+        ), patch.object(
+            kb, "split_into_chunks",
+            side_effect=AssertionError("cache layout validation must not build chunk text"),
+        ):
+            generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, len(pieces))
+        self.assertEqual(observed["metadata_queries"], 1)
+        self.assertEqual(observed["metadata_rows"], len(pieces))
+
     def test_search_query_content_is_not_written_to_proxy_logs(self):
         self.add_document("A stored passage for the privacy logging test.", [1.0, 0.0, 0.0])
         generation = kb.rebuild_and_publish_cache("test-embed")
