@@ -798,6 +798,38 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(health["readiness"], "degraded")
         self.assertFalse(health["cache_ready"])
 
+    def test_health_reports_vector_cache_memory_estimate(self):
+        self.add_document("A passage used for the cache memory estimate.", [1.0, 0.0, 0.0])
+        generation = kb.rebuild_and_publish_cache("test-embed")
+
+        with patch.object(kb, "EMBED_MODEL", "test-embed"):
+            health = kb.health()
+
+        self.assertEqual(health["cache_matrix_bytes"], generation.matrix.nbytes)
+        self.assertEqual(
+            health["cache_estimated_bytes"],
+            generation.matrix.nbytes
+            + generation.row_count * kb.CACHE_METADATA_ESTIMATE_BYTES_PER_ROW,
+        )
+        self.assertEqual(health["cache_memory_limit_bytes"], kb.CACHE_MEMORY_LIMIT_BYTES)
+
+    def test_cache_budget_rejects_before_matrix_allocation_and_keeps_active_generation(self):
+        self.add_document("A passage for the cache budget check.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        estimate = (
+            active.matrix.nbytes
+            + active.row_count * kb.CACHE_METADATA_ESTIMATE_BYTES_PER_ROW
+        )
+
+        with patch.object(kb, "CACHE_MEMORY_LIMIT_BYTES", estimate - 1), patch.object(
+            kb.np, "empty", side_effect=AssertionError("matrix allocation must be rejected")
+        ):
+            with self.assertRaisesRegex(ValueError, "exceeds retrieval.max_cache_mb"):
+                kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertFalse(kb.get_active_cache()[1])
+
     def test_health_reports_degraded_when_cache_is_dirty(self):
         self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
         kb.rebuild_and_publish_cache("test-embed")
