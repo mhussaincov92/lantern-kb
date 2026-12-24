@@ -978,6 +978,44 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertIs(kb.get_active_cache()[0], active)
         self.assertFalse(kb.get_active_cache()[1])
 
+    def test_cache_rebuild_respects_live_available_system_ram_before_allocation(self):
+        self.add_document("A passage for the live memory headroom guard.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        estimated_new_bytes = (
+            active.matrix.nbytes
+            + active.row_count * kb.CACHE_METADATA_ESTIMATE_BYTES_PER_ROW
+        )
+        insufficient_available = (
+            estimated_new_bytes + kb.CACHE_BUILD_MIN_FREE_RAM_BYTES - 1
+        )
+        fake_metrics = {
+            "system_memory_available": True,
+            "system_ram_available_bytes": insufficient_available,
+        }
+
+        with patch.object(
+            kb, "_get_process_memory_metrics", return_value=fake_metrics
+        ), patch.object(
+            kb.np, "empty",
+            side_effect=AssertionError("cache allocation must be blocked by RAM headroom"),
+        ):
+            with self.assertRaisesRegex(ValueError, "Not enough available system RAM"):
+                kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertFalse(kb.get_active_cache()[1])
+
+    def test_cache_rebuild_continues_when_system_memory_metrics_are_unavailable(self):
+        self.add_document("A passage for unavailable system memory telemetry.", [1.0, 0.0, 0.0])
+        with patch.object(
+            kb, "_get_process_memory_metrics",
+            return_value={"system_memory_available": False, "system_ram_available_bytes": None},
+        ):
+            generation = kb.rebuild_and_publish_cache("test-embed")
+
+        self.assertEqual(generation.row_count, 1)
+        self.assertEqual(generation.embedding_model, "test-embed")
+
     def test_health_reports_degraded_when_cache_is_dirty(self):
         self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
         kb.rebuild_and_publish_cache("test-embed")
