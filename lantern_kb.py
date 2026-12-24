@@ -457,8 +457,8 @@ MAX_EXTRACTED_TEXT_BYTES = _validated_extracted_text_size(
 class _BoundedTextBuilder:
     """Accumulate extracted text without exceeding a UTF-8 byte budget."""
 
-    def __init__(self, max_bytes: int = MAX_EXTRACTED_TEXT_BYTES):
-        self.max_bytes = max_bytes
+    def __init__(self, max_bytes: int | None = None):
+        self.max_bytes = MAX_EXTRACTED_TEXT_BYTES if max_bytes is None else max_bytes
         self.bytes_written = 0
         self._buffer = io.StringIO()
 
@@ -476,6 +476,22 @@ class _BoundedTextBuilder:
 
     def build(self) -> str:
         return self._buffer.getvalue()
+
+
+def _read_bounded_text_file(
+    path: Path,
+    encoding: str,
+    max_bytes: int | None = None,
+) -> str:
+    """Read a text source incrementally under the extracted-text byte budget."""
+    extracted = _BoundedTextBuilder(max_bytes)
+    with path.open("r", encoding=encoding, errors="replace", newline="") as file:
+        while True:
+            chunk = file.read(64 * 1024)
+            if not chunk:
+                break
+            extracted.append(chunk)
+    return extracted.build()
 
 
 def _validated_chat_request_limit(value: int) -> int:
@@ -982,7 +998,11 @@ def _extract_html_text(source: str) -> str:
     content = parser.parts.build().strip()
     title = " ".join(parser.title_parts).strip()
     if title and title.casefold() not in content.casefold():
-        content = f"{title}\n\n{content}" if content else title
+        combined = _BoundedTextBuilder()
+        combined.append(f"{title}\n\n" if content else title)
+        if content:
+            combined.append(content)
+        content = combined.build()
     return content
 
 
@@ -1144,7 +1164,7 @@ def extract_file_text(path: Path) -> str:
     extension = path.suffix.lower()
 
     if extension in {".txt", ".md", ".log"}:
-        return path.read_text(encoding="utf-8", errors="replace")
+        return _read_bounded_text_file(path, "utf-8")
 
     if extension in {".html", ".htm"}:
         return _extract_html_text(path.read_text(encoding="utf-8-sig", errors="replace"))
@@ -1203,7 +1223,7 @@ def extract_file_text(path: Path) -> str:
     if extension == ".json":
         # JSON is already text. Keep the original representation rather than
         # building a second Python object graph and a pretty-printed copy.
-        return path.read_text(encoding="utf-8-sig", errors="replace")
+        return _read_bounded_text_file(path, "utf-8-sig")
 
     return ""
 
