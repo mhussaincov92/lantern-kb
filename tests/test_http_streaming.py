@@ -497,6 +497,54 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_model_list_rejects_chunked_body_that_exceeds_limit(self):
+        async def run():
+            class OversizedStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    yield b"x" * (kb.MAX_MODEL_LIST_RESPONSE_BYTES + 1)
+
+                async def aclose(self):
+                    self.closed = True
+
+            class ChunkedTransport(httpx.AsyncBaseTransport):
+                def __init__(self):
+                    self.stream = OversizedStream()
+
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Encoding": "identity"},
+                        stream=self.stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            transport = ChunkedTransport()
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=(0.0, ("previous-model",)),
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 0.0
+                ):
+                    result = await kb.list_models(request)
+
+            self.assertEqual(
+                [item["id"] for item in result["data"]],
+                ["previous-model"],
+            )
+            self.assertTrue(transport.stream.closed)
+
+        asyncio.run(run())
+
     def test_model_list_supports_openai_compatible_data_array(self):
         async def run():
             class CompatibleTransport(httpx.AsyncBaseTransport):
