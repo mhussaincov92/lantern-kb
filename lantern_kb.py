@@ -2658,6 +2658,190 @@ async def retrieve_async(
     )
 
 
+def _parse_linux_memory_metrics(
+    status_text: str, smaps_text: str, meminfo_text: str
+) -> dict:
+    """Parse Linux process and system memory figures from procfs."""
+    def kib_value(source: str, key: str) -> int | None:
+        for line in source.splitlines():
+            if line.startswith(f"{key}:"):
+                fields = line.split()
+                if len(fields) < 2:
+                    return None
+                try:
+                    value = int(fields[1])
+                except ValueError:
+                    return None
+                if len(fields) > 2 and fields[2].lower() == "kb":
+                    return value * 1024
+                return value
+        return None
+
+    rss = kib_value(status_text, "VmRSS")
+    peak_rss = kib_value(status_text, "VmHWM")
+    private_values = [
+        value
+        for key in ("Private_Clean", "Private_Dirty", "Private_Hugetlb")
+        if (value := kib_value(smaps_text, key)) is not None
+    ]
+    private_resident = sum(private_values) if private_values else None
+    total_ram = kib_value(meminfo_text, "MemTotal")
+    available_ram = kib_value(meminfo_text, "MemAvailable")
+
+    return {
+        "process_memory_available": rss is not None or peak_rss is not None,
+        "process_memory_source": "linux-procfs",
+        "process_rss_bytes": rss,
+        "process_peak_rss_bytes": peak_rss,
+        "process_private_bytes": private_resident,
+        "process_private_bytes_kind": (
+            "private_resident" if private_resident is not None else None
+        ),
+        "system_memory_available": (
+            total_ram is not None and available_ram is not None
+        ),
+        "system_memory_source": "linux-procfs",
+        "system_ram_total_bytes": total_ram,
+        "system_ram_available_bytes": available_ram,
+        "system_ram_used_percent": (
+            round((total_ram - available_ram) * 100 / total_ram, 1)
+            if total_ram and available_ram is not None
+            else None
+        ),
+    }
+
+
+def _get_process_memory_metrics() -> dict:
+    """Return OS-reported process RSS and system RAM without extra dependencies.
+
+    Windows reports the current/peak working set and private commit. Linux
+    reports RSS/peak RSS and private resident pages through procfs. Unsupported
+    or inaccessible platforms return explicit unavailable values.
+    """
+    metrics = {
+        "process_memory_available": False,
+        "process_memory_source": "unavailable",
+        "process_rss_bytes": None,
+        "process_peak_rss_bytes": None,
+        "process_private_bytes": None,
+        "process_private_bytes_kind": None,
+        "system_memory_available": False,
+        "system_memory_source": "unavailable",
+        "system_ram_total_bytes": None,
+        "system_ram_available_bytes": None,
+        "system_ram_used_percent": None,
+    }
+
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            psapi = ctypes.WinDLL("psapi", use_last_error=True)
+
+            class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.c_ulong),
+                    ("PageFaultCount", ctypes.c_ulong),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                    ("PrivateUsage", ctypes.c_size_t),
+                ]
+
+            get_current_process = kernel32.GetCurrentProcess
+            get_current_process.restype = ctypes.c_void_p
+            counters = PROCESS_MEMORY_COUNTERS_EX()
+            counters.cb = ctypes.sizeof(counters)
+            get_process_memory_info = psapi.GetProcessMemoryInfo
+            get_process_memory_info.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+                ctypes.c_ulong,
+            ]
+            get_process_memory_info.restype = ctypes.c_int
+
+            if get_process_memory_info(
+                get_current_process(), ctypes.byref(counters), counters.cb
+            ):
+                metrics.update(
+                    {
+                        "process_memory_available": True,
+                        "process_memory_source": "windows-process-counters",
+                        "process_rss_bytes": int(counters.WorkingSetSize),
+                        "process_peak_rss_bytes": int(counters.PeakWorkingSetSize),
+                        "process_private_bytes": int(counters.PrivateUsage),
+                        "process_private_bytes_kind": "private_commit",
+                    }
+                )
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
+
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            state = MEMORYSTATUSEX()
+            state.dwLength = ctypes.sizeof(state)
+            global_memory_status = kernel32.GlobalMemoryStatusEx
+            global_memory_status.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
+            global_memory_status.restype = ctypes.c_int
+            if global_memory_status(ctypes.byref(state)):
+                total_ram = int(state.ullTotalPhys)
+                available_ram = int(state.ullAvailPhys)
+                metrics.update(
+                    {
+                        "system_memory_available": True,
+                        "system_memory_source": "windows-global-memory-status",
+                        "system_ram_total_bytes": total_ram,
+                        "system_ram_available_bytes": available_ram,
+                        "system_ram_used_percent": (
+                            round((total_ram - available_ram) * 100 / total_ram, 1)
+                            if total_ram
+                            else None
+                        ),
+                    }
+                )
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
+
+        return metrics
+
+    if sys.platform.startswith("linux"):
+        try:
+            status_text = Path("/proc/self/status").read_text(
+                encoding="ascii", errors="replace"
+            )
+            smaps_text = Path("/proc/self/smaps_rollup").read_text(
+                encoding="ascii", errors="replace"
+            )
+            meminfo_text = Path("/proc/meminfo").read_text(
+                encoding="ascii", errors="replace"
+            )
+            return _parse_linux_memory_metrics(
+                status_text, smaps_text, meminfo_text
+            )
+        except OSError:
+            return metrics
+
+    return metrics
+
+
 # ---------------------------------------------------------------------------
 # Lantern-compatible API
 # ---------------------------------------------------------------------------
@@ -2713,6 +2897,8 @@ def health() -> dict:
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
         "cache_built_at": cache_gen.built_at if cache_gen else None,
     }
+    # Report the process and system separately from the vector-cache estimate.
+    payload.update(_get_process_memory_metrics())
     if last_error:
         # Detailed exception text can contain private paths and source names.
         # Keep health useful while leaving the full detail in local server logs.
