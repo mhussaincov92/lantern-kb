@@ -172,6 +172,8 @@ class CacheGenerationTests(unittest.TestCase):
 
         self.assertEqual(result["new_documents"], 1)
         self.assertEqual(result["skipped_sources"], 2)
+        self.assertEqual(result["database"], kb.DATABASE_FILE.name)
+        self.assertNotIn(str(kb.DATABASE_FILE.parent), result["database"])
         with kb.database() as db:
             stored_texts = {
                 row["extracted_text"]
