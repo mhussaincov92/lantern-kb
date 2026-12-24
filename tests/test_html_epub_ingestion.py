@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import lantern_kb as kb
 
@@ -40,6 +41,66 @@ class HTMLAndEPUBIngestionTests(unittest.TestCase):
         self.assertNotIn("Navigation clutter", extracted)
         self.assertNotIn("Cookie settings", extracted)
         self.assertNotIn(".hidden", extracted)
+
+    def test_html_extracted_text_is_bounded_during_parsing(self):
+        source = self.root / "large.html"
+        source.write_text(
+            "<html><body><p>" + ("readable " * 20) + "</p></body></html>",
+            encoding="utf-8",
+        )
+
+        with patch.object(kb, "MAX_EXTRACTED_TEXT_BYTES", 32):
+            with self.assertRaisesRegex(ValueError, "Extracted text exceeds"):
+                kb.extract_file_text(source)
+
+    def test_plain_text_file_is_read_with_the_extracted_text_budget(self):
+        source = self.root / "large.txt"
+        source.write_text("A" * 100, encoding="utf-8")
+
+        with patch.object(kb, "MAX_EXTRACTED_TEXT_BYTES", 16):
+            with self.assertRaisesRegex(ValueError, "Extracted text exceeds"):
+                kb.extract_file_text(source)
+
+    def test_json_is_imported_as_original_text_without_building_object_graph(self):
+        source = self.root / "sample.json"
+        original = '{ "items": [1, 2, 3], "name": "Lantern" }\n'
+        source.write_text(original, encoding="utf-8")
+
+        with patch.object(
+            kb.json, "loads", side_effect=AssertionError("JSON should stay as text")
+        ):
+            extracted = kb.extract_file_text(source)
+
+        self.assertEqual(extracted, original)
+
+    def test_epub_combined_chapter_text_is_bounded(self):
+        source = self.root / "large-text.epub"
+        with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:
+            book.writestr(
+                "META-INF/container.xml",
+                """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>""",
+            )
+            book.writestr(
+                "OPS/package.opf",
+                """<package xmlns="http://www.idpf.org/2007/opf">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>Book</dc:title></metadata>
+                <manifest>
+                  <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/>
+                </manifest>
+                <spine><itemref idref="one"/><itemref idref="two"/></spine></package>""",
+            )
+            for name in ("one.xhtml", "two.xhtml"):
+                book.writestr(
+                    f"OPS/{name}",
+                    "<html><body><p>" + ("x" * 100) + "</p></body></html>",
+                )
+
+        with patch.object(kb, "MAX_EXTRACTED_TEXT_BYTES", 160):
+            with self.assertRaisesRegex(ValueError, "Extracted text exceeds"):
+                kb.extract_file_text(source)
 
     def test_epub_extracts_metadata_chapters_and_ignores_non_content(self):
         source = self.root / "handbook.epub"
