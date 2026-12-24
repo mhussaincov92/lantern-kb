@@ -3077,7 +3077,7 @@ async def list_models(request: Request) -> dict:
             try:
                 client: httpx.AsyncClient = request.app.state.ollama_client
                 model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
-                model_headers = dict(_upstream_auth_headers(request, "models"))
+                model_headers = dict(_upstream_auth_headers(request, "models") or {})
                 model_headers["Accept-Encoding"] = "identity"
                 async with client.stream(
                     "GET",
@@ -3369,7 +3369,7 @@ async def _chat_completions_response(request: Request):
 
     if not payload["stream"]:
         try:
-            chat_headers = dict(_upstream_auth_headers(request, "chat"))
+            chat_headers = dict(_upstream_auth_headers(request, "chat") or {})
             chat_headers["Accept-Encoding"] = "identity"
             async with client.stream(
                 "POST",
