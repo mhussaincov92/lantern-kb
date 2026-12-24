@@ -8,6 +8,9 @@
     "port": 8080,
     "max_chat_request_bytes": 33554432
   },
+  "ingestion": {
+    "max_file_bytes": 67108864
+  },
   "upstream": {
     "ollama_url": "http://127.0.0.1:11434",
     "embedding_model": "nomic-embed-text",
