@@ -376,6 +376,24 @@ SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).stri
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
 
 
+def _validated_chat_concurrency(value: int) -> int:
+    """Bound simultaneously active chat requests and their retained payloads."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= 16
+    ):
+        raise RuntimeError(
+            "server.max_concurrent_chats must be an integer between 1 and 16."
+        )
+    return value
+
+
+MAX_CONCURRENT_CHATS = _validated_chat_concurrency(
+    _setting("server", "max_concurrent_chats", "LANTERN_KB_MAX_CONCURRENT_CHATS", 2, int)
+)
+
+
 def _validated_document_size(value: int) -> int:
     """Reject import limits that are invalid or dangerously permissive."""
     minimum = 1 * 1024 * 1024
@@ -585,6 +603,8 @@ async def app_lifespan(application: FastAPI):
             application.state.ollama_client = client
             application.state.models_cache = None
             application.state.models_cache_lock = asyncio.Lock()
+            application.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
+            application.state.chat_semaphore_loop = asyncio.get_running_loop()
             initialise_database()
             try:
                 rebuild_and_publish_cache(EMBED_MODEL)
@@ -2473,6 +2493,7 @@ def health() -> dict:
         "cache_matrix_bytes": cache_matrix_bytes,
         "cache_estimated_bytes": cache_estimated_bytes,
         "cache_memory_limit_bytes": CACHE_MEMORY_LIMIT_BYTES,
+        "max_concurrent_chats": MAX_CONCURRENT_CHATS,
         "skipped_corrupt_rows": cache_gen.skipped_corrupt_rows if cache_gen else 0,
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
         "cache_built_at": cache_gen.built_at if cache_gen else None,
@@ -2752,8 +2773,47 @@ async def _read_chat_request_body(request: Request, max_bytes: int) -> bytes:
     return bytes(body)
 
 
+def _get_chat_semaphore(request: Request) -> asyncio.Semaphore:
+    """Return a semaphore owned by the current ASGI event loop."""
+    loop = asyncio.get_running_loop()
+    semaphore = getattr(request.app.state, "chat_semaphore", None)
+    owner_loop = getattr(request.app.state, "chat_semaphore_loop", None)
+    if semaphore is None or owner_loop is not loop:
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
+        request.app.state.chat_semaphore = semaphore
+        request.app.state.chat_semaphore_loop = loop
+    return semaphore
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
+    # Acquire before reading the request body so queued requests do not each
+    # retain a 32 MiB body plus a parsed JSON object while Ollama is busy.
+    semaphore = _get_chat_semaphore(request)
+    await semaphore.acquire()
+    streaming_owns_slot = False
+    try:
+        response = await _chat_completions_response(request)
+        if isinstance(response, StreamingResponse):
+            upstream_iterator = response.body_iterator
+
+            async def stream_while_holding_slot():
+                try:
+                    async for chunk in upstream_iterator:
+                        yield chunk
+                finally:
+                    # Also runs on downstream cancellation/disconnect.
+                    semaphore.release()
+
+            response.body_iterator = stream_while_holding_slot()
+            streaming_owns_slot = True
+        return response
+    finally:
+        if not streaming_owns_slot:
+            semaphore.release()
+
+
+async def _chat_completions_response(request: Request):
     try:
         raw_body = await _read_chat_request_body(request, MAX_CHAT_REQUEST_BYTES)
         body = json.loads(raw_body)
