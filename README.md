@@ -280,7 +280,10 @@ Important configuration fields:
 - `retrieval.chunk_step` — distance between chunk starts (default 700; must be from 1 through `chunk_size`).
 - Each document is limited to 100,000 chunks and a 4:1 maximum projected chunk-text expansion ratio. Pathological overlap settings are rejected before allocating the chunk list and its repeated text excerpts.
 - `retrieval.max_cache_mb` — estimated in-memory cache generation budget (default 512 MiB; range 64–4096 MiB). The budget is checked before allocating the NumPy vector matrix. During a rebuild, the old and new generations can briefly coexist, so temporary cache memory can be higher than this per-generation budget.
-- `/health` reports `cache_matrix_bytes` and `cache_estimated_bytes` for the active vector cache. These are cache estimates, not total process or system RAM measurements.
+- `/health` reports `cache_matrix_bytes` and `cache_estimated_bytes` for the active vector cache. These are separate from actual process memory.
+- On Windows, `/health` reports the LanternKB process working set and peak working set, private commit, and total/available physical system RAM. On Linux it reports process RSS/peak RSS, private resident pages when available, and total/available RAM from procfs.
+- `process_rss_bytes` is the process's current resident memory; `system_ram_total_bytes` and `system_ram_available_bytes` describe the whole machine. `system_ram_used_percent` is derived from the OS-reported physical RAM figures. These values are observations at the time of the health request, not forecasts or Ollama-only memory estimates.
+- The meaning of `process_private_bytes` is identified by `process_private_bytes_kind`: Windows reports private commit, while Linux reports private resident pages.
 - Other `retrieval` settings control similarity, result count, retries and embedding commit batches.
 - `timeouts` — upstream connection, model-discovery, streaming and embedding timeouts.
 - `logging.level` — log verbosity.
