@@ -183,7 +183,10 @@ for 10 seconds by default. Only model IDs returned by the configured upstream
 are advertised. A successfully discovered empty catalogue remains empty.
 If the upstream becomes unavailable, the proxy serves the last successfully
 discovered catalogue during the cache backoff window; if no successful
-catalogue exists, the endpoint returns HTTP 502 rather than inventing models.
+catalogue exists, the endpoint returns HTTP 502 rather than inventing models. The
+upstream catalogue is requested without compression and capped at 1 MiB before
+JSON parsing; an oversized or compressed response is treated as an upstream
+failure, so an older successful catalogue remains available when present.
 
 Query embeddings now use the same cancellable async client. Synchronous Requests
 sessions remain for document-embedding work during explicit reindexing; those
