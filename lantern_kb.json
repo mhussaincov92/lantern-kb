@@ -21,6 +21,7 @@
   "retrieval": {
     "chunk_size": 850,
     "chunk_step": 700,
+    "max_cache_mb": 512,
     "minimum_similarity": 0.42,
     "top_k": 5,
     "embedding_retries": 3,
