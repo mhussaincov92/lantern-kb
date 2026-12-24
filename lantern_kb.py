@@ -485,7 +485,7 @@ def _read_bounded_text_file(
 ) -> str:
     """Read a text source incrementally under the extracted-text byte budget."""
     extracted = _BoundedTextBuilder(max_bytes)
-    with path.open("r", encoding=encoding, errors="replace", newline="") as file:
+    with path.open("r", encoding=encoding, errors="replace") as file:
         while True:
             chunk = file.read(64 * 1024)
             if not chunk:
