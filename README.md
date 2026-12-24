@@ -205,6 +205,8 @@ Lantern already has an optional API-key field in its server settings. When `LANT
 
 The proxy listens on all interfaces by default. Anyone who can reach it can use its API unless `LANTERN_KB_API_KEY` is configured. Bearer credentials sent over plain HTTP are visible to anyone able to observe that network traffic, so use a trusted network or protect remote access with HTTPS/a secure tunnel. Do not put either secret in the JSON configuration file or share it in logs.
 
+Incoming `POST /v1/chat/completions` bodies are limited to 32 MiB by default. The proxy checks both a declared `Content-Length` and the actual streamed bytes before JSON parsing, returning HTTP 413 when the request is too large. This also bounds large multimodal/image requests without changing the message format or rewriting image content. Configure `server.max_chat_request_bytes` or set `LANTERN_KB_MAX_CHAT_REQUEST_BYTES` to choose a limit from 1 MiB to 256 MiB; restart LanternKB after changing it.
+
 Changing the document source directory never deletes previously imported SQLite records. SQLite remains authoritative even when the configured source directory is empty, moved, or erased. If the database itself is lost but the original documents still exist, point `documents_directory` at them and run `/reindex` to rebuild the database. Changing `database_file` points the service at a different database; it does not move or copy the old database. Treat that as selecting a different knowledge store, not as a routine path change.
 
 The first run creates `lantern_kb.json` if it is missing. The complete starter
@@ -239,6 +241,7 @@ Important configuration fields:
 - `paths.documents_directory` — folder scanned by explicit `/reindex`.
 - `paths.database_file` — permanent SQLite database path.
 - `server.host` and `server.port` — listener address and port (defaults `0.0.0.0:8080`).
+- `server.max_chat_request_bytes` — maximum incoming chat request body size in bytes (default `33554432`, or 32 MiB; range 1 MiB to 256 MiB).
 - `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
