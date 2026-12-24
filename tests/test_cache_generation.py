@@ -74,6 +74,27 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertTrue(np.allclose(np.linalg.norm(generation.matrix, axis=1), 1.0))
         self.assertIs(kb.get_active_cache()[0], generation)
 
+    def test_search_query_content_is_not_written_to_proxy_logs(self):
+        self.add_document("A stored passage for the privacy logging test.", [1.0, 0.0, 0.0])
+        generation = kb.rebuild_and_publish_cache("test-embed")
+        private_query = "private-query-marker should never appear in logs"
+
+        with self.assertLogs(kb.log, level="INFO") as captured:
+            context, used_generation = kb._search_cache(
+                private_query,
+                np.asarray([1.0, 0.0, 0.0], dtype=np.float32),
+                generation,
+                top_k=1,
+                min_score=0.1,
+            )
+
+        combined_logs = "\n".join(captured.output)
+        self.assertIn("A stored passage for the privacy logging test.", context)
+        self.assertEqual(used_generation, generation.generation)
+        self.assertIn("Knowledge search (gen=", combined_logs)
+        self.assertNotIn(private_query, combined_logs)
+        self.assertNotIn("private-query-marker", combined_logs)
+
     def test_missing_document_chunks_fail_without_replacing_active_generation(self):
         self.add_document("An indexed passage already in the cache.", [1.0, 0.0, 0.0])
         active = kb.rebuild_and_publish_cache("test-embed")
