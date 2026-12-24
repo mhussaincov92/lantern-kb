@@ -1907,12 +1907,12 @@ def import_documents(force: bool = False) -> dict:
             raise_if_shutting_down()
             try:
                 metadata = path.lstat()
-                resolved_path = path.resolve(strict=True)
-                resolved_path.relative_to(DOCS_DIR.resolve(strict=True))
                 if not stat_module.S_ISREG(metadata.st_mode):
                     skipped += 1
                     log.warning("Source changed to a linked or non-regular file; skipped %s", path)
                     continue
+                resolved_path = path.resolve(strict=True)
+                resolved_path.relative_to(DOCS_DIR.resolve(strict=True))
                 file_stat = path.stat()
                 if file_stat.st_size > MAX_DOCUMENT_BYTES:
                     skipped += 1
