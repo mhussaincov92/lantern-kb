@@ -33,6 +33,17 @@ MemAvailable:    40000 kB
         self.assertEqual(metrics["system_ram_available_bytes"], 40000 * 1024)
         self.assertEqual(metrics["system_ram_used_percent"], 60.0)
 
+    def test_linux_procfs_parser_keeps_rss_when_private_pages_are_unavailable(self):
+        status = "VmRSS: 100 kB\nVmHWM: 200 kB\n"
+        meminfo = "MemTotal: 1000 kB\nMemAvailable: 400 kB\n"
+        metrics = kb._parse_linux_memory_metrics(status, "", meminfo)
+
+        self.assertTrue(metrics["process_memory_available"])
+        self.assertEqual(metrics["process_rss_bytes"], 100 * 1024)
+        self.assertIsNone(metrics["process_private_bytes"])
+        self.assertTrue(metrics["system_memory_available"])
+        self.assertEqual(metrics["system_ram_used_percent"], 60.0)
+
     def test_health_includes_process_and_system_memory_separately_from_cache(self):
         metrics = {
             "process_memory_available": True,
