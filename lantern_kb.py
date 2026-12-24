@@ -1421,6 +1421,8 @@ def iter_chunk_offsets_from_cleaned(cleaned: str) -> Iterator[tuple[int, int]]:
 
 MAX_EMBEDDING_DIMENSION = 16_384
 MAX_EMBEDDING_RESPONSE_BYTES = 1 * 1024 * 1024
+MAX_MODEL_LIST_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_NONSTREAM_CHAT_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 def _validate_embedding_response_headers(headers) -> None:
@@ -1492,6 +1494,41 @@ async def _read_httpx_embedding_response(response) -> np.ndarray:
             )
         body.extend(chunk)
     return _embedding_vector_from_payload(json.loads(body))
+
+
+async def _read_bounded_upstream_json_response(
+    response,
+    max_bytes: int,
+    response_label: str,
+):
+    """Read bounded, identity-encoded provider JSON without eager buffering."""
+    encoding = str(response.headers.get("Content-Encoding", "identity")).strip().lower()
+    if encoding not in {"", "identity"}:
+        raise ValueError(
+            f"{response_label} must use identity encoding; compressed responses are not accepted."
+        )
+
+    declared_length = response.headers.get("Content-Length")
+    if declared_length is not None:
+        try:
+            length = int(declared_length)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{response_label} has an invalid Content-Length.") from exc
+        if length < 0 or length > max_bytes:
+            raise ValueError(
+                f"{response_label} exceeds the {max_bytes}-byte response limit."
+            )
+
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > max_bytes:
+            raise ValueError(
+                f"{response_label} exceeds the {max_bytes}-byte response limit."
+            )
+        body.extend(chunk)
+    return json.loads(body)
 
 
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
@@ -3040,13 +3077,20 @@ async def list_models(request: Request) -> dict:
             try:
                 client: httpx.AsyncClient = request.app.state.ollama_client
                 model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
-                response = await client.get(
+                model_headers = dict(_upstream_auth_headers(request, "models"))
+                model_headers["Accept-Encoding"] = "identity"
+                async with client.stream(
+                    "GET",
                     model_list_url,
                     timeout=MODEL_LIST_TIMEOUT,
-                    headers=_upstream_auth_headers(request, "models"),
-                )
-                response.raise_for_status()
-                payload = response.json()
+                    headers=model_headers,
+                ) as response:
+                    response.raise_for_status()
+                    payload = await _read_bounded_upstream_json_response(
+                        response,
+                        MAX_MODEL_LIST_RESPONSE_BYTES,
+                        "Upstream model catalogue",
+                    )
                 if not isinstance(payload, dict):
                     raise ValueError("Model-list response must be a JSON object.")
                 entries = payload.get("data")
@@ -3325,11 +3369,13 @@ async def _chat_completions_response(request: Request):
 
     if not payload["stream"]:
         try:
+            chat_headers = dict(_upstream_auth_headers(request, "chat"))
+            chat_headers["Accept-Encoding"] = "identity"
             async with client.stream(
                 "POST",
                 upstream_url,
                 json=payload,
-                headers=_upstream_auth_headers(request, "chat"),
+                headers=chat_headers,
             ) as response:
                 if not response.is_success:
                     # Close the upstream response without buffering an error
@@ -3338,10 +3384,12 @@ async def _chat_completions_response(request: Request):
                         status_code=502,
                         detail=f"Upstream returned HTTP {response.status_code}.",
                     )
-                # Successful non-streaming responses retain their existing
-                # JSON behaviour; the no-read path above is for failures.
-                await response.aread()
-                return JSONResponse(response.json())
+                response_payload = await _read_bounded_upstream_json_response(
+                    response,
+                    MAX_NONSTREAM_CHAT_RESPONSE_BYTES,
+                    "Upstream chat response",
+                )
+                return JSONResponse(response_payload)
         except HTTPException:
             raise
         except httpx.RequestError as exc:
