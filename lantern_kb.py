@@ -1180,9 +1180,10 @@ def extract_file_text(path: Path) -> str:
                 f"PDF exceeds the {PDF_MAX_PAGES:,}-page extraction limit"
             )
         extracted = _BoundedTextBuilder()
-        for page in pages:
+        for index, page in enumerate(pages):
+            if index:
+                extracted.append("\n")
             extracted.append(page.extract_text() or "")
-            extracted.append("\n")
         return extracted.build()
 
     if extension == ".docx":
