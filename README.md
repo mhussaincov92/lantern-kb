@@ -88,11 +88,12 @@ Put supported documents in `docs/`:
 
 The service does **not** scan or import documents at startup or during chat.
 Explicit reindex considers regular supported files under the configured source
-folder, does not follow symbolic-link files or directories, and skips files that
-resolve outside that folder. Individual source files are limited to 64 MiB by
-default; oversized files are counted as skipped rather than read or imported.
-Configure `ingestion.max_file_bytes` or `LANTERN_KB_MAX_DOCUMENT_BYTES` to use a
-limit from 1 MiB to 256 MiB.
+folder. It skips symbolic-link files, linked directories, Windows junctions and
+other reparse points, and refuses paths that resolve outside that folder.
+Individual source files are limited to 64 MiB by default; oversized files are
+counted as skipped rather than read or imported. Configure
+`ingestion.max_file_bytes` or `LANTERN_KB_MAX_DOCUMENT_BYTES` to use a limit
+from 1 MiB to 256 MiB.
 Startup loads the active embedding model's vectors from SQLite into a validated,
 read-only in-memory cache. Ordinary chat embeds only the incoming query and
 scores it against that cache.
