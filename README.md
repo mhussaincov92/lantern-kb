@@ -192,6 +192,7 @@ they do not contact Ollama or the live knowledge database.
 - SQLite is the authoritative knowledge store; the in-memory vector cache is disposable and rebuilt from SQLite at startup.
 - `/reindex` is the only route that scans `docs/`, imports changed files, or backfills missing embeddings.
 - Concurrent `/reindex` requests are rejected with HTTP 409 rather than waiting behind another ingestion run.
+- Reindex API errors keep their HTTP status and JSON fields but return generic diagnostic text; detailed exception paths and source filenames remain in the local LanternKB server logs, not in the response sent over the network.
 - A replacement cache is published only after ingestion completes without partial failures and the complete replacement validates. A failed rebuild leaves the previous cache generation in service and reports it as dirty.
 - `/health` keeps `status: ok` as the process-liveness signal and adds `readiness: ready|degraded`; `cache_ready` is false when the active cache is missing, uses the wrong model, or is dirty. It also reports generation, dimensions, row count, and a generic cache-error indicator. The `database` field contains only the database filename, not its absolute path. Detailed cache exception text remains in the local server logs and is not returned by the health endpoint.
 - An imported non-empty document set with no stored chunks is treated as an indexing problem, not as a healthy empty cache. Run `/reindex` to repair it.
