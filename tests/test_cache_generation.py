@@ -611,6 +611,53 @@ class CacheGenerationTests(unittest.TestCase):
         finally:
             kb._shutdown_event.clear()
 
+    def test_reindex_cache_rebuild_error_is_sanitized_in_json_response(self):
+        private_error = r"Cache rebuild failed for C:\Users\private-user\secret.sqlite3"
+
+        with patch.object(
+            kb,
+            "import_documents",
+            return_value={"status": "unchanged", "indexing_failures": 0},
+        ), patch.object(
+            kb,
+            "get_active_cache",
+            side_effect=[
+                (None, False, None),
+                (None, True, private_error),
+            ],
+        ), patch.object(
+            kb,
+            "rebuild_and_publish_cache",
+            side_effect=RuntimeError(private_error),
+        ):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            payload["cache_error"],
+            "Cache is not ready; see local LanternKB logs for details.",
+        )
+        self.assertNotIn(private_error, str(payload))
+        self.assertNotIn("private-user", str(payload))
+
+    def test_reindex_unhandled_import_error_is_sanitized_and_keeps_502(self):
+        private_error = r"Permission denied: C:\Users\private-user\secret.txt"
+
+        with patch.object(
+            kb, "import_documents", side_effect=OSError(private_error)
+        ):
+            with self.assertRaises(kb.HTTPException) as raised:
+                kb.reindex()
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(
+            raised.exception.detail,
+            "Import failed; see local LanternKB logs for details.",
+        )
+        self.assertNotIn(private_error, raised.exception.detail)
+        self.assertNotIn("private-user", raised.exception.detail)
+
     def test_health_hides_absolute_database_path_and_raw_cache_error(self):
         private_path = r"C:\Users\private-user\private-folder\secret.sqlite3"
         private_error = r"Could not load source C:\Users\private-user\private-folder\secret.txt"
