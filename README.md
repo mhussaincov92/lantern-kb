@@ -261,6 +261,9 @@ Important configuration fields:
 - `timeouts` — upstream connection, model-discovery, streaming and embedding timeouts.
 - `logging.level` — log verbosity.
 
+Retrieval logs record cache generation and similarity threshold, but deliberately
+do not include the user's search query text.
+
 ## Regression tests
 
 Run the offline cache lifecycle tests from the repository root:
