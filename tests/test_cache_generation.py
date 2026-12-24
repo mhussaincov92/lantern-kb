@@ -85,6 +85,62 @@ class CacheGenerationTests(unittest.TestCase):
 
         self.assertIs(kb.get_active_cache()[0], active)
 
+    def test_import_skips_files_above_the_configured_size_limit(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "too-large.txt").write_text("x" * 64, encoding="utf-8")
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "MAX_DOCUMENT_BYTES", 32
+        ), patch.object(kb, "EMBED_MODEL", "test-embed"), patch.object(
+            kb, "embed_text", side_effect=AssertionError("oversized files must not be embedded")
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["skipped_sources"], 1)
+        self.assertEqual(result["new_documents"], 0)
+        self.assertEqual(result["failed_sources"], 0)
+        with kb.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 0)
+
+    def test_import_skips_symlink_files_and_directories_outside_source_root(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        outside_dir = Path(self.temp_dir.name) / "outside"
+        docs_dir.mkdir()
+        outside_dir.mkdir()
+        (outside_dir / "secret.txt").write_text(
+            "This content is outside the configured import root.", encoding="utf-8"
+        )
+        (docs_dir / "local.txt").write_text(
+            "This regular file is inside the configured import root.", encoding="utf-8"
+        )
+
+        try:
+            (docs_dir / "linked-file.txt").symlink_to(outside_dir / "secret.txt")
+            (docs_dir / "linked-directory").symlink_to(
+                outside_dir, target_is_directory=True
+            )
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"Symbolic links are unavailable in this test environment: {exc}")
+
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "embed_text", return_value=vector):
+            result = kb.import_documents()
+
+        self.assertEqual(result["new_documents"], 1)
+        self.assertEqual(result["skipped_sources"], 2)
+        with kb.database() as db:
+            stored_texts = {
+                row["extracted_text"]
+                for row in db.execute("SELECT extracted_text FROM documents")
+            }
+        self.assertEqual(
+            stored_texts,
+            {"This regular file is inside the configured import root."},
+        )
+
     def test_reindex_detects_changed_content_with_same_size_and_timestamp(self):
         docs_dir = Path(self.temp_dir.name) / "docs"
         docs_dir.mkdir()
