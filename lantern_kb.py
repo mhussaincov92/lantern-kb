@@ -1805,43 +1805,60 @@ def _prune_obsolete_chunks_if_complete(
     reference_dim: int | None,
 ) -> bool:
     """
-    Remove only chunk rows beyond the new expected range, and only after every
-    replacement row has valid offsets and a usable embedding. The document row
-    and extracted source text are never modified.
+    Remove obsolete chunk rows only after every expected row validates.
+    Stream embedding BLOBs one at a time; authoritative document text is never
+    modified by chunk pruning.
     """
-    rows = db.execute(
+    cursor = db.execute(
         """
         SELECT id, chunk_number, start_offset, end_offset, embedding
         FROM chunks
         WHERE document_id = ? AND embedding_model = ?
+        ORDER BY chunk_number
         """,
         (document_id, model_name),
-    ).fetchall()
-    by_number = {int(row["chunk_number"]): row for row in rows}
+    )
+    expected_number = 1
+    obsolete_ids: list[int] = []
+    valid = True
 
-    for number, (start, end, _piece) in enumerate(pieces, start=1):
-        row = by_number.get(number)
-        if row is None:
-            return False
-        if (int(row["start_offset"]), int(row["end_offset"])) != (start, end):
-            return False
-        vector = decode_and_normalize_blob(
-            row["embedding"], reference_dim, f"#{number}", document_id
-        )
-        if vector is None:
-            return False
+    try:
+        for row in cursor:
+            number = int(row["chunk_number"])
+            if number > len(pieces):
+                obsolete_ids.append(int(row["id"]))
+                continue
+            if number != expected_number:
+                valid = False
+                break
 
-    obsolete_ids = [
-        int(row["id"])
-        for number, row in by_number.items()
-        if number > len(pieces)
-    ]
-    if not obsolete_ids:
+            expected_start, expected_end, _piece = pieces[expected_number - 1]
+            if (
+                int(row["start_offset"]) != expected_start
+                or int(row["end_offset"]) != expected_end
+            ):
+                valid = False
+                break
+
+            vector = decode_and_normalize_blob(
+                row["embedding"], reference_dim, f"#{number}", document_id
+            )
+            if vector is None:
+                valid = False
+                break
+            expected_number += 1
+    finally:
+        cursor.close()
+
+    if not valid or expected_number != len(pieces) + 1 or not obsolete_ids:
         return False
 
     db.execute("BEGIN IMMEDIATE")
     try:
-        db.executemany("DELETE FROM chunks WHERE id = ?", [(row_id,) for row_id in obsolete_ids])
+        db.executemany(
+            "DELETE FROM chunks WHERE id = ?",
+            [(row_id,) for row_id in obsolete_ids],
+        )
         commit_database_change(db)
     except Exception:
         db.rollback()
@@ -1877,61 +1894,65 @@ def _ensure_document_chunks(
     if not pieces:
         return (False, 0, 0, reference_dim)
 
-    existing_rows = db.execute(
-        """
-        SELECT chunk_number, start_offset, end_offset, embedding
-        FROM chunks
-        WHERE document_id = ? AND embedding_model = ?
-        """,
-        (document_id, model_name),
-    ).fetchall()
-    existing_by_num = {int(r["chunk_number"]): r for r in existing_rows}
-
+    # Keep only offsets and a validity flag in memory. Embedding BLOBs are
+    # decoded one at a time and released instead of retaining every vector for
+    # a large document in both a SQLite fetchall list and a dictionary.
+    existing_by_num: dict[int, tuple[int, int, bool]] = {}
     dim_ref = reference_dim
-    if dim_ref is None and not force:
-        for r in existing_rows:
-            norm_vec = decode_and_normalize_blob(
-                r["embedding"], None, f"#{r['chunk_number']}", document_id
-            )
-            if norm_vec is not None:
-                dim_ref = int(norm_vec.shape[0])
-                break
+    if not force:
+        cursor = db.execute(
+            """
+            SELECT chunk_number, start_offset, end_offset, embedding
+            FROM chunks
+            WHERE document_id = ? AND embedding_model = ?
+            ORDER BY chunk_number
+            """,
+            (document_id, model_name),
+        )
+        try:
+            for row in cursor:
+                number = int(row["chunk_number"])
+                if number > len(pieces) and dim_ref is not None:
+                    continue
 
-    pending_work: list[tuple[int, int, int, str]] = []
-    for number, (start_offset, end_offset, piece) in enumerate(pieces, start=1):
-        current = existing_by_num.get(number)
-        needs_embed = force or current is None
-        if not needs_embed and current is not None:
-            if (
-                int(current["start_offset"]) != start_offset
-                or int(current["end_offset"]) != end_offset
-            ):
-                needs_embed = True
-            else:
                 norm_vec = decode_and_normalize_blob(
-                    current["embedding"],
+                    row["embedding"],
                     dim_ref,
                     f"#{number}",
                     document_id,
                 )
-                if norm_vec is None:
-                    needs_embed = True
+                is_valid = norm_vec is not None
+                if is_valid and dim_ref is None:
+                    dim_ref = int(norm_vec.shape[0])
 
-        if needs_embed:
-            pending_work.append((number, start_offset, end_offset, piece))
-
-    if not pending_work:
-        pruned = _prune_obsolete_chunks_if_complete(
-            db, document_id, model_name, pieces, dim_ref
-        )
-        return (pruned, 0, 0, dim_ref)
+                if number <= len(pieces):
+                    existing_by_num[number] = (
+                        int(row["start_offset"]),
+                        int(row["end_offset"]),
+                        is_valid,
+                    )
+        finally:
+            cursor.close()
 
     batch: list[tuple[int, int, int, int, bytes, str]] = []
     written = 0
     chunk_failures = 0
 
-    for number, start_offset, end_offset, piece in pending_work:
+    for number, (start_offset, end_offset, piece) in enumerate(pieces, start=1):
         raise_if_shutting_down()
+        current = existing_by_num.get(number)
+        needs_embed = force or current is None
+        if not needs_embed and current is not None:
+            current_start, current_end, current_is_valid = current
+            needs_embed = (
+                current_start != start_offset
+                or current_end != end_offset
+                or not current_is_valid
+            )
+
+        if not needs_embed:
+            continue
+
         try:
             vec = embed_text(piece).astype("<f4")
             if dim_ref is None:
