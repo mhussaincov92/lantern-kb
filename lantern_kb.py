@@ -2711,13 +2711,14 @@ async def stream_ollama_chat(
             "POST", upstream_url, json=payload, headers=headers
         ) as response:
             if not response.is_success:
-                error_text = (await response.aread()).decode("utf-8", errors="replace")[:1000]
+                # Do not buffer an upstream error body just to truncate it.
+                # Error pages can be arbitrarily large or highly compressed.
                 yield (
                     "data: "
                     + json.dumps(
                         {
                             "error": {
-                                "message": error_text,
+                                "message": f"Upstream returned HTTP {response.status_code}.",
                                 "status": response.status_code,
                             }
                         }
