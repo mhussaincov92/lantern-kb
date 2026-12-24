@@ -183,6 +183,12 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertTrue(kb._is_link_or_reparse_point(symbolic_link))
         self.assertFalse(kb._is_link_or_reparse_point(regular_file))
 
+    def test_chunking_rejects_excessive_overlap_before_allocating_pieces(self):
+        text = "x" * (kb.MAX_CHUNKS_PER_DOCUMENT + 1)
+        with patch.object(kb, "CHUNK_STEP", 1):
+            with self.assertRaisesRegex(ValueError, "per-document limit"):
+                kb.split_into_chunks(text)
+
     def test_document_backfill_iterates_rows_without_fetching_all_text_at_once(self):
         vector = [1.0, 0.0, 0.0]
         for index in range(3):
