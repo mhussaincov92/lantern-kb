@@ -10,7 +10,8 @@
     "max_concurrent_chats": 2
   },
   "ingestion": {
-    "max_file_bytes": 67108864
+    "max_file_bytes": 67108864,
+    "max_extracted_text_bytes": 67108864
   },
   "upstream": {
     "ollama_url": "http://127.0.0.1:11434",
