@@ -87,6 +87,12 @@ Put supported documents in `docs/`:
 - `.epub` — book metadata and chapter content in the publication's reading order
 
 The service does **not** scan or import documents at startup or during chat.
+Explicit reindex considers regular supported files under the configured source
+folder, does not follow symbolic-link files or directories, and skips files that
+resolve outside that folder. Individual source files are limited to 64 MiB by
+default; oversized files are counted as skipped rather than read or imported.
+Configure `ingestion.max_file_bytes` or `LANTERN_KB_MAX_DOCUMENT_BYTES` to use a
+limit from 1 MiB to 256 MiB.
 Startup loads the active embedding model's vectors from SQLite into a validated,
 read-only in-memory cache. Ordinary chat embeds only the incoming query and
 scores it against that cache.
@@ -242,6 +248,7 @@ Important configuration fields:
 - `paths.database_file` — permanent SQLite database path.
 - `server.host` and `server.port` — listener address and port (defaults `0.0.0.0:8080`).
 - `server.max_chat_request_bytes` — maximum incoming chat request body size in bytes (default `33554432`, or 32 MiB; range 1 MiB to 256 MiB).
+- `ingestion.max_file_bytes` — maximum size of an individual source document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
 - `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
