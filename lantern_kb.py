@@ -1313,15 +1313,15 @@ def _discover_import_sources(
     return sorted(set(paths)), skipped, scan_failures
 
 
-def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
-    """Return character offsets and excerpts; chunk text is not duplicated in SQLite."""
+def _prepare_chunk_layout(text: str) -> tuple[str, int, int]:
+    """Validate the projected chunk work without creating repeated text slices."""
     cleaned = text.strip()
-    if not cleaned:
-        return []
-
     step = max(1, CHUNK_STEP)
     size = max(1, CHUNK_SIZE)
     text_length = len(cleaned)
+    if not text_length:
+        return cleaned, size, step
+
     if text_length <= size:
         expected_chunk_count = 1
         projected_chunk_characters = text_length
@@ -1344,8 +1344,12 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
             f"the maximum expansion ratio is {MAX_CHUNK_TEXT_EXPANSION_RATIO}:1. "
             "Increase retrieval.chunk_step or reduce retrieval.chunk_size."
         )
+    return cleaned, size, step
 
-    pieces = []
+
+def iter_chunk_offsets(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the validated chunk offsets without retaining each chunk's text."""
+    cleaned, size, step = _prepare_chunk_layout(text)
     for start in range(0, len(cleaned), step):
         raw_piece = cleaned[start : start + size]
         left_trim = len(raw_piece) - len(raw_piece.lstrip())
@@ -1353,12 +1357,34 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
         excerpt_start = start + left_trim
         excerpt_end = start + right_edge
         if excerpt_end > excerpt_start:
-            pieces.append(
-                (excerpt_start, excerpt_end, cleaned[excerpt_start:excerpt_end])
-            )
+            yield excerpt_start, excerpt_end
         if start + size >= len(cleaned):
             break
-    return pieces
+
+
+def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
+    """Return character offsets and excerpts; chunk text is not duplicated in SQLite."""
+    cleaned, _size, _step = _prepare_chunk_layout(text)
+    return [
+        (start, end, cleaned[start:end])
+        for start, end in iter_chunk_offsets_from_cleaned(cleaned)
+    ]
+
+
+def iter_chunk_offsets_from_cleaned(cleaned: str) -> Iterator[tuple[int, int]]:
+    """Yield offsets for already-trimmed text after its chunk layout was validated."""
+    size = max(1, CHUNK_SIZE)
+    step = max(1, CHUNK_STEP)
+    for start in range(0, len(cleaned), step):
+        raw_piece = cleaned[start : start + size]
+        left_trim = len(raw_piece) - len(raw_piece.lstrip())
+        right_edge = len(raw_piece.rstrip())
+        excerpt_start = start + left_trim
+        excerpt_end = start + right_edge
+        if excerpt_end > excerpt_start:
+            yield excerpt_start, excerpt_end
+        if start + size >= len(cleaned):
+            break
 
 
 # ---------------------------------------------------------------------------
