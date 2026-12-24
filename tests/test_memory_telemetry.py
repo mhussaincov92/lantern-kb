@@ -45,6 +45,20 @@ MemAvailable:    40000 kB
         self.assertEqual(metrics["system_ram_used_percent"], 60.0)
 
     def test_health_includes_process_and_system_memory_separately_from_cache(self):
+        from contextlib import contextmanager
+
+        class FakeCursor:
+            def fetchone(self):
+                return (0,)
+
+        @contextmanager
+        def empty_database():
+            class FakeDatabase:
+                def execute(self, _sql, _parameters=()):
+                    return FakeCursor()
+
+            yield FakeDatabase()
+
         metrics = {
             "process_memory_available": True,
             "process_memory_source": "test",
@@ -58,7 +72,9 @@ MemAvailable:    40000 kB
             "system_ram_available_bytes": 3 * 1024 * 1024 * 1024,
             "system_ram_used_percent": 81.25,
         }
-        with patch.object(kb, "_get_process_memory_metrics", return_value=metrics):
+        with patch.object(kb, "database", empty_database), patch.object(
+            kb, "_get_process_memory_metrics", return_value=metrics
+        ):
             health = kb.health()
 
         self.assertEqual(health["process_rss_bytes"], 50 * 1024 * 1024)
