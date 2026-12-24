@@ -2999,6 +2999,38 @@ def reindex(force: bool = False):
 MAX_MODEL_LIST_RESPONSE_BYTES = 1 * 1024 * 1024
 
 
+MAX_NONSTREAM_CHAT_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
+async def _read_bounded_nonstream_chat_response(response):
+    """Read an identity-encoded non-streaming completion under a fixed byte cap."""
+    encoding = str(response.headers.get("Content-Encoding", "identity")).strip().lower()
+    if encoding not in {"", "identity"}:
+        raise ValueError("Upstream chat response must use identity encoding.")
+
+    declared_length = response.headers.get("Content-Length")
+    if declared_length is not None:
+        try:
+            length = int(declared_length)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Upstream chat response has an invalid Content-Length.") from exc
+        if length < 0 or length > MAX_NONSTREAM_CHAT_RESPONSE_BYTES:
+            raise ValueError(
+                f"Upstream chat response exceeds the {MAX_NONSTREAM_CHAT_RESPONSE_BYTES}-byte limit."
+            )
+
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > MAX_NONSTREAM_CHAT_RESPONSE_BYTES:
+            raise ValueError(
+                f"Upstream chat response exceeds the {MAX_NONSTREAM_CHAT_RESPONSE_BYTES}-byte limit."
+            )
+        body.extend(chunk)
+    return json.loads(body)
+
+
 async def _read_bounded_model_list_response(response) -> dict:
     """Read a small, identity-encoded model catalogue before JSON parsing."""
     encoding = str(response.headers.get("Content-Encoding", "identity")).strip().lower()
@@ -3335,11 +3367,15 @@ async def _chat_completions_response(request: Request):
 
     if not payload["stream"]:
         try:
+            chat_headers = dict(
+                _upstream_auth_headers(request, "chat") or {}
+            )
+            chat_headers["Accept-Encoding"] = "identity"
             async with client.stream(
                 "POST",
                 upstream_url,
                 json=payload,
-                headers=_upstream_auth_headers(request, "chat"),
+                headers=chat_headers,
             ) as response:
                 if not response.is_success:
                     # Close the upstream response without buffering an error
@@ -3348,10 +3384,10 @@ async def _chat_completions_response(request: Request):
                         status_code=502,
                         detail=f"Upstream returned HTTP {response.status_code}.",
                     )
-                # Successful non-streaming responses retain their existing
-                # JSON behaviour; the no-read path above is for failures.
-                await response.aread()
-                return JSONResponse(response.json())
+                # Stream successful JSON under a byte cap as well; only then
+                # construct the response object for the client.
+                result = await _read_bounded_nonstream_chat_response(response)
+                return JSONResponse(result)
         except HTTPException:
             raise
         except httpx.RequestError as exc:
