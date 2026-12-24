@@ -968,6 +968,8 @@ def _extract_epub_text(path: Path) -> str:
         return "\n\n".join(metadata + chapters)
 
 
+PDF_MAX_PAGES = 10_000
+
 DOCX_ARCHIVE_MAX_MEMBERS = 10_000
 DOCX_ARCHIVE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
 DOCX_ARCHIVE_MAX_MEMBER_BYTES = 64 * 1024 * 1024
@@ -1033,7 +1035,12 @@ def extract_file_text(path: Path) -> str:
 
     if extension == ".pdf":
         reader = PdfReader(str(path))
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
+        pages = reader.pages
+        if len(pages) > PDF_MAX_PAGES:
+            raise ValueError(
+                f"PDF exceeds the {PDF_MAX_PAGES:,}-page extraction limit"
+            )
+        return "\n".join(page.extract_text() or "" for page in pages)
 
     if extension == ".docx":
         _validate_docx_archive(path)
