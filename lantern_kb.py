@@ -1715,18 +1715,12 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
             for document_row in coverage_cursor:
                 raise_if_shutting_down()
                 document_id = int(document_row["id"])
-                expected_pieces = split_into_chunks(document_row["extracted_text"])
                 stored_chunks = int(document_row["stored_chunks"])
-                if stored_chunks != len(expected_pieces):
-                    raise ValueError(
-                        f"Document {document_id} has {stored_chunks} "
-                        f"stored chunk(s), expected {len(expected_pieces)} for model="
-                        f"{model_name}; run POST /reindex"
-                    )
 
-                # Matching counts alone are insufficient: stale chunk numbers
-                # or offsets can make retrieval return the wrong excerpt.
-                stored_metadata = db.execute(
+                # Compare the expected character spans directly against a
+                # streaming SQLite cursor. Do not build a list containing every
+                # repeated chunk string just to validate offsets on startup.
+                metadata_cursor = db.execute(
                     """
                     SELECT chunk_number, start_offset, end_offset
                     FROM chunks
@@ -1734,27 +1728,40 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                     ORDER BY chunk_number
                     """,
                     (document_id, model_name),
-                ).fetchall()
-                for expected_number, (expected_start, expected_end, _piece) in enumerate(
-                    expected_pieces, start=1
-                ):
-                    if expected_number > len(stored_metadata):
-                        raise ValueError(
-                            f"Document {document_id} is missing chunk "
-                            f"{expected_number}; run POST /reindex"
+                )
+                expected_count = 0
+                try:
+                    for expected_number, (expected_start, expected_end) in enumerate(
+                        iter_chunk_offsets(document_row["extracted_text"]), start=1
+                    ):
+                        raise_if_shutting_down()
+                        expected_count = expected_number
+                        stored = metadata_cursor.fetchone()
+                        if stored is None:
+                            raise ValueError(
+                                f"Document {document_id} is missing chunk "
+                                f"{expected_number}; run POST /reindex"
+                            )
+                        actual = (
+                            int(stored["chunk_number"]),
+                            int(stored["start_offset"]),
+                            int(stored["end_offset"]),
                         )
-                    stored = stored_metadata[expected_number - 1]
-                    actual = (
-                        int(stored["chunk_number"]),
-                        int(stored["start_offset"]),
-                        int(stored["end_offset"]),
+                        expected = (expected_number, expected_start, expected_end)
+                        if actual != expected:
+                            raise ValueError(
+                                f"Document {document_id} chunk metadata mismatch: "
+                                f"stored={actual}, expected={expected}; run POST /reindex"
+                            )
+                finally:
+                    metadata_cursor.close()
+
+                if stored_chunks != expected_count:
+                    raise ValueError(
+                        f"Document {document_id} has {stored_chunks} "
+                        f"stored chunk(s), expected {expected_count} for model="
+                        f"{model_name}; run POST /reindex"
                     )
-                    expected = (expected_number, expected_start, expected_end)
-                    if actual != expected:
-                        raise ValueError(
-                            f"Document {document_id} chunk metadata mismatch: "
-                            f"stored={actual}, expected={expected}; run POST /reindex"
-                        )
 
             if total_rows == 0:
                 # An empty chunks table is only a valid empty cache when there
