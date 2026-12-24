@@ -697,9 +697,12 @@ class UpstreamStreamingTests(unittest.TestCase):
             class EmbeddingTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
                     self.request = request
+                    body = json.dumps({"embedding": [3.0, 4.0, 0.0]}).encode()
+                    self.stream = _BytesStream(body)
                     return httpx.Response(
                         200,
-                        json={"embedding": [3.0, 4.0, 0.0]},
+                        headers={"Content-Length": str(len(body))},
+                        stream=self.stream,
                         request=request,
                     )
 
@@ -769,12 +772,17 @@ class UpstreamStreamingTests(unittest.TestCase):
         async def run():
             class OversizedVectorTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
-                    return httpx.Response(
-                        200,
-                        json={
+                    body = json.dumps(
+                        {
                             "embedding": [1.0]
                             * (kb.MAX_EMBEDDING_DIMENSION + 1)
-                        },
+                        }
+                    ).encode()
+                    self.stream = _BytesStream(body)
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Length": str(len(body))},
+                        stream=self.stream,
                         request=request,
                     )
 
