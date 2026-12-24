@@ -30,6 +30,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "server.port"):
                 kb._setting("server", "port", "TEST_PORT", 8080, int)
 
+    def test_cache_memory_limit_accepts_only_the_supported_integer_range(self):
+        for value in (64, 512, 4096):
+            with self.subTest(value=value):
+                self.assertEqual(kb._validated_cache_memory_limit_mb(value), value)
+
+        for value in (True, 1.5, 63, 4097):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "retrieval.max_cache_mb"):
+                    kb._validated_cache_memory_limit_mb(value)
+
     def test_chunk_settings_are_bounded_and_step_cannot_skip_text(self):
         self.assertEqual(kb._validated_chunk_settings(850, 700), (850, 700))
         invalid_settings = ((0, 700), (8193, 700), (850, 0), (850, 851))
@@ -160,6 +170,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(created["server"]["port"], 8080)
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
+            self.assertEqual(created["retrieval"]["max_cache_mb"], 512)
 
 
     def test_concurrent_first_run_creates_one_complete_config_without_overwrite(self):
