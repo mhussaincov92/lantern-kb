@@ -696,6 +696,7 @@ class UpstreamStreamingTests(unittest.TestCase):
         async def run():
             class EmbeddingTransport(httpx.AsyncBaseTransport):
                 async def handle_async_request(self, request):
+                    self.request = request
                     return httpx.Response(
                         200,
                         json={"embedding": [3.0, 4.0, 0.0]},
@@ -705,10 +706,12 @@ class UpstreamStreamingTests(unittest.TestCase):
                 async def aclose(self):
                     return None
 
-            async with httpx.AsyncClient(transport=EmbeddingTransport()) as client:
+            transport = EmbeddingTransport()
+            async with httpx.AsyncClient(transport=transport) as client:
                 with patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
                     vector = await kb.embed_text_async("test query", client)
             self.assertEqual(vector.tolist(), [3.0, 4.0, 0.0])
+            self.assertEqual(transport.request.headers["accept-encoding"], "identity")
 
         asyncio.run(run())
 
@@ -834,7 +837,8 @@ class UpstreamStreamingTests(unittest.TestCase):
 
     def test_document_embedding_uses_separate_connect_and_read_timeouts(self):
         response = MagicMock()
-        response.json.return_value = {"embedding": [1.0, 0.0]}
+        response.headers = {}
+        response.iter_content.return_value = iter([b'{"embedding":[1.0,0.0]}'])
         session = MagicMock()
         session.post.return_value = response
         kb._shutdown_event.clear()
@@ -842,9 +846,12 @@ class UpstreamStreamingTests(unittest.TestCase):
             with patch.object(kb, "get_http_session", return_value=session):
                 vector = kb.embed_text("document chunk")
             self.assertEqual(vector.tolist(), [1.0, 0.0])
+            response.close.assert_called_once_with()
             session.post.assert_called_once_with(
                 "http://127.0.0.1:11434/api/embeddings",
                 json={"model": kb.EMBED_MODEL, "prompt": "document chunk"},
+                headers={"Accept-Encoding": "identity"},
+                stream=True,
                 timeout=(kb.OLLAMA_CONNECT_TIMEOUT, kb.DOCUMENT_EMBED_READ_TIMEOUT),
             )
         finally:
