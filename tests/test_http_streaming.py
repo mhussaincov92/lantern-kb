@@ -577,6 +577,47 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_bounded_upstream_json_reader_checks_actual_streamed_bytes(self):
+        async def run():
+            class ChunkedStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+                    self.chunks = 0
+
+                async def __aiter__(self):
+                    for chunk in (b"1234", b"5678", b"90"):
+                        self.chunks += 1
+                        yield chunk
+
+                async def aclose(self):
+                    self.closed = True
+
+            stream = ChunkedStream()
+
+            class ChunkedTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Encoding": "identity"},
+                        stream=stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(transport=ChunkedTransport()) as client:
+                async with client.stream("GET", "http://provider.test/models") as response:
+                    with self.assertRaisesRegex(ValueError, "7-byte response limit"):
+                        await kb._read_bounded_upstream_json_response(
+                            response, 7, "Test JSON"
+                        )
+
+            self.assertEqual(stream.chunks, 2)
+            self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
     def test_model_list_oversized_response_is_closed_before_body_read(self):
         async def run():
             class UnreadableStream(httpx.AsyncByteStream):
