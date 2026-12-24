@@ -76,6 +76,7 @@ DEFAULT_CONFIG = {
         "host": "0.0.0.0",
         "port": 8080,
         "max_chat_request_bytes": 32 * 1024 * 1024,
+        "max_concurrent_chats": 2,
     },
     "ingestion": {"max_file_bytes": 64 * 1024 * 1024},
     "upstream": {
