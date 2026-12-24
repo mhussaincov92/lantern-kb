@@ -30,6 +30,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "server.port"):
                 kb._setting("server", "port", "TEST_PORT", 8080, int)
 
+    def test_chat_request_limit_accepts_only_the_supported_integer_range(self):
+        for value in (1024 * 1024, 32 * 1024 * 1024, 256 * 1024 * 1024):
+            with self.subTest(value=value):
+                self.assertEqual(kb._validated_chat_request_limit(value), value)
+
+        for value in (True, 1.5, 1024 * 1024 - 1, 256 * 1024 * 1024 + 1):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "server.max_chat_request_bytes"):
+                    kb._validated_chat_request_limit(value)
+
     def test_float_settings_reject_non_finite_values(self):
         for value in ("nan", "inf", "-inf"):
             with self.subTest(value=value):
