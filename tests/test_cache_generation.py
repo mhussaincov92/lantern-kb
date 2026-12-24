@@ -243,6 +243,67 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(observed["document_cursor"], 1)
         self.assertEqual(observed["rows_iterated"], 3)
 
+    def test_existing_embedding_blobs_are_streamed_during_backfill_and_pruning(self):
+        text = "An existing indexed passage remains valid."
+        vector = [1.0, 0.0, 0.0]
+        document_id = self.add_document(text, vector)
+        expected_queries = {
+            "select chunk_number, start_offset, end_offset, embedding from chunks where document_id = ? and embedding_model = ? order by chunk_number": "backfill",
+            "select id, chunk_number, start_offset, end_offset, embedding from chunks where document_id = ? and embedding_model = ? order by chunk_number": "prune",
+        }
+        observed = {
+            "backfill_queries": 0,
+            "prune_queries": 0,
+            "backfill_rows": 0,
+            "prune_rows": 0,
+        }
+
+        class IterationOnlyCursor:
+            def __init__(self, cursor, phase):
+                self.cursor = cursor
+                self.phase = phase
+
+            def __iter__(self):
+                for row in self.cursor:
+                    observed[f"{self.phase}_rows"] += 1
+                    yield row
+
+            def fetchall(self):
+                raise AssertionError(
+                    "per-document embedding BLOBs must not be materialised with fetchall"
+                )
+
+            def close(self):
+                self.cursor.close()
+
+        class GuardedConnection:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, sql, parameters=()):
+                cursor = self.connection.execute(sql, parameters)
+                normalized = " ".join(sql.split()).lower()
+                phase = expected_queries.get(normalized)
+                if phase is not None:
+                    observed[f"{phase}_queries"] += 1
+                    return IterationOnlyCursor(cursor, phase)
+                return cursor
+
+        with kb.database() as connection, patch.object(kb, "EMBED_MODEL", "test-embed"):
+            result = kb._ensure_document_chunks(
+                GuardedConnection(connection),
+                document_id,
+                "test.txt",
+                text,
+                "test-embed",
+            )
+
+        self.assertEqual(result, (False, 0, 0, 3))
+        self.assertEqual(observed["backfill_queries"], 1)
+        self.assertEqual(observed["prune_queries"], 1)
+        self.assertEqual(observed["backfill_rows"], 1)
+        self.assertEqual(observed["prune_rows"], 1)
+
     def test_import_skips_files_above_the_configured_size_limit(self):
         docs_dir = Path(self.temp_dir.name) / "docs"
         docs_dir.mkdir()
