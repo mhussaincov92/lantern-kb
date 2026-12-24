@@ -1053,7 +1053,12 @@ def _extract_epub_text(path: Path) -> str:
             elif local == "itemref" and node.attrib.get("idref"):
                 spine.append(node.attrib["idref"])
 
-        chapters: list[str] = []
+        extracted = _BoundedTextBuilder()
+        for item in metadata:
+            extracted.append(item)
+            extracted.append("\n\n")
+        chapters_found = False
+
         for index, item_id in enumerate(spine, start=1):
             href = manifest.get(item_id)
             if not href:
@@ -1071,11 +1076,15 @@ def _extract_epub_text(path: Path) -> str:
             chapter_html = _safe_epub_member(archive, member).decode("utf-8-sig", errors="replace")
             chapter_text = _extract_html_text(chapter_html)
             if chapter_text:
-                chapters.append(f"Chapter {index}\n{chapter_text}")
+                if chapters_found:
+                    extracted.append("\n\n")
+                extracted.append(f"Chapter {index}\n")
+                extracted.append(chapter_text)
+                chapters_found = True
 
-        if not chapters:
+        if not chapters_found:
             raise ValueError("EPUB contains no readable chapters")
-        return "\n\n".join(metadata + chapters)
+        return extracted.build()
 
 
 PDF_MAX_PAGES = 10_000
@@ -1150,32 +1159,51 @@ def extract_file_text(path: Path) -> str:
             raise ValueError(
                 f"PDF exceeds the {PDF_MAX_PAGES:,}-page extraction limit"
             )
-        return "\n".join(page.extract_text() or "" for page in pages)
+        extracted = _BoundedTextBuilder()
+        for page in pages:
+            extracted.append(page.extract_text() or "")
+            extracted.append("\n")
+        return extracted.build()
 
     if extension == ".docx":
         _validate_docx_archive(path)
         doc = Document(str(path))
-        parts = [paragraph.text for paragraph in doc.paragraphs if paragraph.text.strip()]
+        extracted = _BoundedTextBuilder()
+        wrote_text = False
+        for paragraph in doc.paragraphs:
+            if paragraph.text.strip():
+                if wrote_text:
+                    extracted.append("\n")
+                extracted.append(paragraph.text)
+                wrote_text = True
         for table in doc.tables:
             for row in table.rows:
                 cells = [cell.text.strip() for cell in row.cells]
                 row_text = " | ".join(cell for cell in cells if cell)
                 if row_text:
-                    parts.append(row_text)
-        return "\n".join(parts)
+                    if wrote_text:
+                        extracted.append("\n")
+                    extracted.append(row_text)
+                    wrote_text = True
+        return extracted.build()
 
     if extension == ".csv":
+        extracted = _BoundedTextBuilder()
         with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as file:
             reader = csv.reader(file)
-            return "\n".join(
-                ", ".join(row)
-                for row in reader
-                if any(cell.strip() for cell in row)
-            )
+            wrote_row = False
+            for row in reader:
+                if any(cell.strip() for cell in row):
+                    if wrote_row:
+                        extracted.append("\n")
+                    extracted.append(", ".join(row))
+                    wrote_row = True
+        return extracted.build()
 
     if extension == ".json":
-        with path.open("r", encoding="utf-8-sig", errors="replace") as file:
-            return json.dumps(json.load(file), indent=2, ensure_ascii=False)
+        # JSON is already text. Keep the original representation rather than
+        # building a second Python object graph and a pretty-printed copy.
+        return path.read_text(encoding="utf-8-sig", errors="replace")
 
     return ""
 
