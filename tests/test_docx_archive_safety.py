@@ -51,6 +51,18 @@ class DocxArchiveSafetyTests(unittest.TestCase):
 
         self.assertIn("DOCX text remains available after archive checks.", extracted)
 
+    def test_docx_extracted_text_is_bounded_while_collecting_paragraphs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "large-text.docx"
+            doc = Document()
+            doc.add_paragraph("12345")
+            doc.add_paragraph("67890")
+            doc.save(path)
+
+            with patch.object(kb, "MAX_EXTRACTED_TEXT_BYTES", 8):
+                with self.assertRaisesRegex(ValueError, "Extracted text exceeds"):
+                    kb.extract_file_text(path)
+
     def test_archive_member_count_is_bounded(self):
         members = [
             zip_member(f"word/part-{index}.xml", 0, 0)
