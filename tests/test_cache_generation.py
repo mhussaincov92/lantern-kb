@@ -611,6 +611,27 @@ class CacheGenerationTests(unittest.TestCase):
         finally:
             kb._shutdown_event.clear()
 
+    def test_health_hides_absolute_database_path_and_raw_cache_error(self):
+        private_path = r"C:\Users\private-user\private-folder\secret.sqlite3"
+        private_error = r"Could not load source C:\Users\private-user\private-folder\secret.txt"
+
+        with patch.object(
+            kb, "get_active_cache", return_value=(None, True, private_error)
+        ):
+            health = kb.health()
+
+        self.assertEqual(health["database"], kb.DATABASE_FILE.name)
+        self.assertNotIn("private-user", health["database"])
+        self.assertEqual(
+            health["cache_error"],
+            "Cache is not ready; see local LanternKB logs for details.",
+        )
+        self.assertNotIn(private_path, str(health))
+        self.assertNotIn(private_error, str(health))
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(health["readiness"], "degraded")
+        self.assertFalse(health["cache_ready"])
+
     def test_health_reports_degraded_when_cache_is_dirty(self):
         self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
         kb.rebuild_and_publish_cache("test-embed")
