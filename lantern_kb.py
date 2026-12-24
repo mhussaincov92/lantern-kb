@@ -2827,9 +2827,13 @@ def _get_process_memory_metrics() -> dict:
             status_text = Path("/proc/self/status").read_text(
                 encoding="ascii", errors="replace"
             )
-            smaps_text = Path("/proc/self/smaps_rollup").read_text(
-                encoding="ascii", errors="replace"
-            )
+            try:
+                smaps_text = Path("/proc/self/smaps_rollup").read_text(
+                    encoding="ascii", errors="replace"
+                )
+            except OSError:
+                # RSS and system totals remain useful on kernels without smaps_rollup.
+                smaps_text = ""
             meminfo_text = Path("/proc/meminfo").read_text(
                 encoding="ascii", errors="replace"
             )
