@@ -2080,9 +2080,12 @@ def import_documents(force: bool = False) -> dict:
                 source_failures += 1
                 log.exception("Could not import %s", path)
 
+        # Iterate the documents cursor instead of materialising every
+        # extracted_text value in one list. This keeps backfill memory bounded
+        # by the current document rather than the total knowledge-base size.
         docs_to_check = db.execute(
             "SELECT id, filename, extracted_text FROM documents ORDER BY id"
-        ).fetchall()
+        )
 
         reference_dim: int | None = None
         for doc_row in docs_to_check:
