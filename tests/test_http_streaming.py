@@ -60,6 +60,150 @@ async def _collect(generator):
 
 
 class UpstreamStreamingTests(unittest.TestCase):
+    def test_chat_limit_holds_slot_until_stream_finishes(self):
+        async def run():
+            started = asyncio.Event()
+            release = asyncio.Event()
+            calls = 0
+            payload = (
+                b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+                b"data: [DONE]\n\n"
+            )
+
+            class GatedStream(httpx.AsyncByteStream):
+                def __init__(self, should_wait):
+                    self.should_wait = should_wait
+
+                async def __aiter__(self):
+                    if self.should_wait:
+                        started.set()
+                        await release.wait()
+                    yield payload
+
+                async def aclose(self):
+                    return None
+
+            class MultiResponseTransport(httpx.AsyncBaseTransport):
+                async def handle_async_request(self, request):
+                    nonlocal calls
+                    calls += 1
+                    return httpx.Response(
+                        200,
+                        stream=GatedStream(should_wait=(calls == 1)),
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            async with httpx.AsyncClient(
+                transport=MultiResponseTransport()
+            ) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "MAX_CONCURRENT_CHATS", 1), patch.object(
+                    kb, "retrieve_async", new=AsyncMock(return_value=("", None))
+                ), patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        request_body = {
+                            "model": "example-model",
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hello"}],
+                        }
+                        first = asyncio.create_task(
+                            client.post("/v1/chat/completions", json=request_body)
+                        )
+                        await asyncio.wait_for(started.wait(), timeout=1.0)
+                        second = asyncio.create_task(
+                            client.post("/v1/chat/completions", json=request_body)
+                        )
+                        await asyncio.sleep(0.05)
+
+                        # The first response is still streaming, so the second
+                        # chat must not start another upstream request.
+                        self.assertEqual(calls, 1)
+
+                        release.set()
+                        first_response, second_response = await asyncio.wait_for(
+                            asyncio.gather(first, second), timeout=3.0
+                        )
+
+            self.assertEqual(first_response.status_code, 200)
+            self.assertEqual(second_response.status_code, 200)
+            self.assertEqual(calls, 2)
+
+        asyncio.run(run())
+
+    def test_chat_limit_releases_slot_when_client_cancels_stream(self):
+        async def run():
+            started = asyncio.Event()
+            closed = asyncio.Event()
+            payload = b"data: [DONE]\n\n"
+
+            class CancellableStream(httpx.AsyncByteStream):
+                def __init__(self, should_block):
+                    self.should_block = should_block
+
+                async def __aiter__(self):
+                    if self.should_block:
+                        started.set()
+                        await asyncio.Event().wait()
+                    yield payload
+
+                async def aclose(self):
+                    closed.set()
+
+            class MultiResponseTransport(httpx.AsyncBaseTransport):
+                def __init__(self):
+                    self.calls = 0
+
+                async def handle_async_request(self, request):
+                    self.calls += 1
+                    return httpx.Response(
+                        200,
+                        stream=CancellableStream(should_block=(self.calls == 1)),
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            transport = MultiResponseTransport()
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "MAX_CONCURRENT_CHATS", 1), patch.object(
+                    kb, "retrieve_async", new=AsyncMock(return_value=("", None))
+                ), patch.object(kb, "OLLAMA_URL", "http://ollama.test"):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        request_body = {
+                            "model": "example-model",
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hello"}],
+                        }
+                        first = asyncio.create_task(
+                            client.post("/v1/chat/completions", json=request_body)
+                        )
+                        await asyncio.wait_for(started.wait(), timeout=1.0)
+                        first.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await first
+                        await asyncio.wait_for(closed.wait(), timeout=1.0)
+
+                        second = await asyncio.wait_for(
+                            client.post("/v1/chat/completions", json=request_body),
+                            timeout=2.0,
+                        )
+
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(transport.calls, 2)
+
+        asyncio.run(run())
+
     def test_chat_route_preserves_standard_model_ids_and_multimodal_messages(self):
         async def run():
             raw = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
