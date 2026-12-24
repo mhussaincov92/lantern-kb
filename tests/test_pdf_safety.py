@@ -29,7 +29,7 @@ class PDFSafetyTests(unittest.TestCase):
         with patch.object(kb, "PdfReader", return_value=reader), patch.object(
             kb, "MAX_EXTRACTED_TEXT_BYTES", 12
         ):
-            with self.assertRaisesRegex(ValueError, "extracted text exceeds"):
+            with self.assertRaisesRegex(ValueError, "Extracted text exceeds"):
                 kb.extract_file_text(Path("large-text.pdf"))
 
         for page in pages:
