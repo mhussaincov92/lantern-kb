@@ -71,7 +71,11 @@ DEFAULT_CONFIG = {
         "documents_directory": "docs",
         "database_file": "lantern_knowledge.sqlite3",
     },
-    "server": {"host": "0.0.0.0", "port": 8080},
+    "server": {
+        "host": "0.0.0.0",
+        "port": 8080,
+        "max_chat_request_bytes": 32 * 1024 * 1024,
+    },
     "upstream": {
         "ollama_url": "http://127.0.0.1:11434",
         "chat_completions_url": "",
@@ -330,6 +334,34 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
 )
 SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
+
+
+def _validated_chat_request_limit(value: int) -> int:
+    """Keep multimodal requests practical while preventing unbounded buffering."""
+    minimum = 1 * 1024 * 1024
+    maximum = 256 * 1024 * 1024
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not minimum <= value <= maximum
+    ):
+        raise RuntimeError(
+            "server.max_chat_request_bytes must be an integer between "
+            "1048576 and 268435456 bytes (1 MiB to 256 MiB)."
+        )
+    return value
+
+
+MAX_CHAT_REQUEST_BYTES = _validated_chat_request_limit(
+    _setting(
+        "server",
+        "max_chat_request_bytes",
+        "LANTERN_KB_MAX_CHAT_REQUEST_BYTES",
+        32 * 1024 * 1024,
+        int,
+    )
+)
+
 if not 1 <= SERVER_PORT <= 65535:
     raise RuntimeError("server.port must be between 1 and 65535.")
 if not SERVER_HOST:
@@ -2398,10 +2430,44 @@ async def stream_ollama_chat(
         )
         yield "data: [DONE]\n\n"
 
+async def _read_chat_request_body(request: Request, max_bytes: int) -> bytes:
+    """Read a chat body incrementally and reject it before unbounded buffering."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            declared_length = None
+        if declared_length is not None and declared_length > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "Request body exceeds the configured maximum of "
+                    f"{max_bytes} bytes."
+                ),
+            )
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "Request body exceeds the configured maximum of "
+                    f"{max_bytes} bytes."
+                ),
+            )
+        body.extend(chunk)
+    return bytes(body)
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     try:
-        body = await request.json()
+        raw_body = await _read_chat_request_body(request, MAX_CHAT_REQUEST_BYTES)
+        body = json.loads(raw_body)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
 
