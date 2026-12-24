@@ -27,6 +27,9 @@ This creates/uses the local `.venv` and installs the packages declared in
 If you do not already have uv, install it using the official Windows
 installation instructions at https://docs.astral.sh/uv/getting-started/installation/
 
+The dependency minimums are deliberate: FastAPI 0.165.1 requires Starlette
+1.6.0 or newer, and Requests 2.33.0 includes the fix for CVE-2026-25645.
+
 ## Run
 
 ```powershell
