@@ -296,6 +296,7 @@ CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
     _setting("retrieval", "chunk_step", "CHUNK_STEP", 700, int),
 )
 MAX_CHUNKS_PER_DOCUMENT = 100_000
+MAX_CHUNK_TEXT_EXPANSION_RATIO = 4
 
 
 def _validated_cache_memory_limit_mb(value: int) -> int:
@@ -1221,12 +1222,28 @@ def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
 
     step = max(1, CHUNK_STEP)
     size = max(1, CHUNK_SIZE)
-    expected_chunk_count = (len(cleaned) + step - 1) // step
+    text_length = len(cleaned)
+    if text_length <= size:
+        expected_chunk_count = 1
+        projected_chunk_characters = text_length
+    else:
+        full_chunk_count = ((text_length - size) // step) + 1
+        next_start = full_chunk_count * step
+        tail_length = max(0, text_length - next_start)
+        expected_chunk_count = full_chunk_count + (1 if tail_length else 0)
+        projected_chunk_characters = full_chunk_count * size + tail_length
+
     if expected_chunk_count > MAX_CHUNKS_PER_DOCUMENT:
         raise ValueError(
             f"Document would create {expected_chunk_count:,} chunks; "
             f"the per-document limit is {MAX_CHUNKS_PER_DOCUMENT:,}. "
             "Increase retrieval.chunk_step or reduce the source document size."
+        )
+    if projected_chunk_characters > text_length * MAX_CHUNK_TEXT_EXPANSION_RATIO:
+        raise ValueError(
+            "Chunk overlap would copy too much text into the in-memory chunk list; "
+            f"the maximum expansion ratio is {MAX_CHUNK_TEXT_EXPANSION_RATIO}:1. "
+            "Increase retrieval.chunk_step or reduce retrieval.chunk_size."
         )
 
     pieces = []
