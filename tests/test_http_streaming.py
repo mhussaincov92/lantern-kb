@@ -368,6 +368,61 @@ class UpstreamStreamingTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_model_list_rejects_oversized_body_before_read_and_serves_stale_cache(self):
+        async def run():
+            class UnreadableStream(httpx.AsyncByteStream):
+                def __init__(self):
+                    self.closed = False
+
+                async def __aiter__(self):
+                    raise AssertionError("oversized catalogue body must not be read")
+                    yield b"unreachable"
+
+                async def aclose(self):
+                    self.closed = True
+
+            class OversizedTransport(httpx.AsyncBaseTransport):
+                def __init__(self):
+                    self.stream = UnreadableStream()
+
+                async def handle_async_request(self, request):
+                    self.request = request
+                    return httpx.Response(
+                        200,
+                        headers={
+                            "Content-Length": str(kb.MAX_MODEL_LIST_RESPONSE_BYTES + 1)
+                        },
+                        stream=self.stream,
+                        request=request,
+                    )
+
+                async def aclose(self):
+                    return None
+
+            transport = OversizedTransport()
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                state = SimpleNamespace(
+                    ollama_client=upstream,
+                    models_cache=(0.0, ("previous-model",)),
+                    models_cache_lock=asyncio.Lock(),
+                )
+                request = SimpleNamespace(app=SimpleNamespace(state=state))
+                with patch.object(kb, "OLLAMA_URL", "http://ollama.test"), patch.object(
+                    kb, "MODEL_LIST_CACHE_TTL", 0.0
+                ):
+                    result = await kb.list_models(request)
+
+            self.assertEqual(
+                [item["id"] for item in result["data"]],
+                ["previous-model"],
+            )
+            self.assertEqual(
+                transport.request.headers["accept-encoding"], "identity"
+            )
+            self.assertTrue(transport.stream.closed)
+
+        asyncio.run(run())
+
     def test_model_list_supports_openai_compatible_data_array(self):
         async def run():
             class CompatibleTransport(httpx.AsyncBaseTransport):
