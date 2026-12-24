@@ -273,7 +273,7 @@ Important configuration fields:
 - `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
 - `retrieval.chunk_size` — chunk length in characters (default 850; maximum 8,192).
 - `retrieval.chunk_step` — distance between chunk starts (default 700; must be from 1 through `chunk_size`).
-- Each document is limited to 100,000 chunks. This rejects pathological overlap settings before allocating a huge chunk list.
+- Each document is limited to 100,000 chunks and a 4:1 maximum projected chunk-text expansion ratio. Pathological overlap settings are rejected before allocating the chunk list and its repeated text excerpts.
 - `retrieval.max_cache_mb` — estimated in-memory cache generation budget (default 512 MiB; range 64–4096 MiB). The budget is checked before allocating the NumPy vector matrix. During a rebuild, the old and new generations can briefly coexist, so temporary cache memory can be higher than this per-generation budget.
 - `/health` reports `cache_matrix_bytes` and `cache_estimated_bytes` for the active vector cache. These are cache estimates, not total process or system RAM measurements.
 - Other `retrieval` settings control similarity, result count, retries and embedding commit batches.
