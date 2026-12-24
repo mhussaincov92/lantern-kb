@@ -26,6 +26,7 @@ import logging
 import math
 import os
 import sqlite3
+import stat as stat_module
 import sys
 import tempfile
 import threading
@@ -76,6 +77,7 @@ DEFAULT_CONFIG = {
         "port": 8080,
         "max_chat_request_bytes": 32 * 1024 * 1024,
     },
+    "ingestion": {"max_file_bytes": 64 * 1024 * 1024},
     "upstream": {
         "ollama_url": "http://127.0.0.1:11434",
         "chat_completions_url": "",
@@ -118,7 +120,7 @@ def _load_config() -> dict:
         raise RuntimeError(
             f"Configuration file {CONFIG_FILE} must contain a JSON object."
         )
-    for section in ("paths", "server", "upstream", "retrieval", "timeouts", "logging"):
+    for section in ("paths", "server", "ingestion", "upstream", "retrieval", "timeouts", "logging"):
         if section in loaded and not isinstance(loaded[section], dict):
             raise RuntimeError(
                 f"Configuration section '{section}' in {CONFIG_FILE} must be an object."
@@ -334,6 +336,33 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
 )
 SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
+
+
+def _validated_document_size(value: int) -> int:
+    """Reject import limits that are invalid or dangerously permissive."""
+    minimum = 1 * 1024 * 1024
+    maximum = 256 * 1024 * 1024
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not minimum <= value <= maximum
+    ):
+        raise RuntimeError(
+            "ingestion.max_file_bytes must be an integer between "
+            "1048576 and 268435456 bytes (1 MiB to 256 MiB)."
+        )
+    return value
+
+
+MAX_DOCUMENT_BYTES = _validated_document_size(
+    _setting(
+        "ingestion",
+        "max_file_bytes",
+        "LANTERN_KB_MAX_DOCUMENT_BYTES",
+        64 * 1024 * 1024,
+        int,
+    )
+)
 
 
 def _validated_chat_request_limit(value: int) -> int:
@@ -980,6 +1009,83 @@ def extract_file_text(path: Path) -> str:
             return json.dumps(json.load(file), indent=2, ensure_ascii=False)
 
     return ""
+
+
+def _discover_import_sources(
+    documents_root: Path, max_file_bytes: int
+) -> tuple[list[Path], int, int]:
+    """Find regular supported files without following links or leaving the root.
+
+    Returns (safe_paths, skipped_entries, scan_failures). Paths are resolved so
+    the database records a stable canonical source path.
+    """
+    root = Path(documents_root).resolve(strict=True)
+    if not root.is_dir():
+        raise RuntimeError(f"Document source is not a directory: {root}")
+
+    paths: list[Path] = []
+    skipped = 0
+    scan_failures = 0
+
+    def on_walk_error(error: OSError) -> None:
+        nonlocal scan_failures
+        scan_failures += 1
+        log.warning("Could not scan document source directory: %s", error)
+
+    for current, directory_names, filenames in os.walk(
+        root, topdown=True, onerror=on_walk_error, followlinks=False
+    ):
+        current_path = Path(current)
+        safe_directories = []
+
+        for directory_name in sorted(directory_names):
+            candidate = current_path / directory_name
+            try:
+                metadata = candidate.lstat()
+                if (
+                    stat_module.S_ISLNK(metadata.st_mode)
+                    or not stat_module.S_ISDIR(metadata.st_mode)
+                ):
+                    skipped += 1
+                    log.warning("Skipping linked or non-directory source entry: %s", candidate)
+                    continue
+                resolved = candidate.resolve(strict=True)
+                resolved.relative_to(root)
+            except (OSError, ValueError):
+                skipped += 1
+                log.warning("Skipping unsafe or unavailable source directory: %s", candidate)
+                continue
+            safe_directories.append(directory_name)
+
+        # Prune symlink directories before os.walk can visit them.
+        directory_names[:] = safe_directories
+
+        for filename in sorted(filenames):
+            candidate = current_path / filename
+            if candidate.suffix.lower() not in SUPPORTED_EXTS:
+                continue
+            try:
+                metadata = candidate.lstat()
+                if not stat_module.S_ISREG(metadata.st_mode):
+                    skipped += 1
+                    log.warning("Skipping linked or non-regular source file: %s", candidate)
+                    continue
+                resolved = candidate.resolve(strict=True)
+                resolved.relative_to(root)
+                if metadata.st_size > max_file_bytes:
+                    skipped += 1
+                    log.warning(
+                        "Skipping source file above the %d-byte import limit: %s",
+                        max_file_bytes,
+                        candidate,
+                    )
+                    continue
+                paths.append(resolved)
+            except (OSError, ValueError):
+                skipped += 1
+                log.warning("Skipping unsafe or unavailable source file: %s", candidate)
+
+    return sorted(set(paths)), skipped, scan_failures
 
 
 def split_into_chunks(text: str) -> list[tuple[int, int, str]]:
@@ -1789,18 +1895,34 @@ def import_documents(force: bool = False) -> dict:
     backfilled_docs = 0
     backfilled_chunks = 0
 
-    paths = sorted(
-        path for path in DOCS_DIR.rglob("*")
-        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTS
+    paths, skipped, scan_failures = _discover_import_sources(
+        DOCS_DIR, MAX_DOCUMENT_BYTES
     )
+    failures += scan_failures
+    source_failures += scan_failures
 
     db = connect_db(read_only=False)
     try:
         for path in paths:
             raise_if_shutting_down()
             try:
-                stat = path.stat()
-                source_path = str(path.resolve())
+                metadata = path.lstat()
+                resolved_path = path.resolve(strict=True)
+                resolved_path.relative_to(DOCS_DIR.resolve(strict=True))
+                if not stat_module.S_ISREG(metadata.st_mode):
+                    skipped += 1
+                    log.warning("Source changed to a linked or non-regular file; skipped %s", path)
+                    continue
+                file_stat = path.stat()
+                if file_stat.st_size > MAX_DOCUMENT_BYTES:
+                    skipped += 1
+                    log.warning(
+                        "Source grew above the %d-byte import limit; skipped %s",
+                        MAX_DOCUMENT_BYTES,
+                        path,
+                    )
+                    continue
+                source_path = str(resolved_path)
 
                 if not force:
                     previous = db.execute(
@@ -1831,8 +1953,8 @@ def import_documents(force: bool = False) -> dict:
                 if (
                     not force
                     and previous
-                    and previous["file_mtime_ns"] == stat.st_mtime_ns
-                    and previous["file_size"] == stat.st_size
+                    and previous["file_mtime_ns"] == file_stat.st_mtime_ns
+                    and previous["file_size"] == file_stat.st_size
                     and previous["content_hash"] == content_hash
                 ):
                     unchanged += 1
@@ -1873,7 +1995,7 @@ def import_documents(force: bool = False) -> dict:
                             file_size = excluded.file_size,
                             imported_at = CURRENT_TIMESTAMP
                         """,
-                        (source_path, document_id, stat.st_mtime_ns, stat.st_size),
+                        (source_path, document_id, file_stat.st_mtime_ns, file_stat.st_size),
                     )
                     if document_created:
                         commit_database_change(db)
