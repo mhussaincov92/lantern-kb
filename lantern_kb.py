@@ -2892,18 +2892,25 @@ async def _chat_completions_response(request: Request):
 
     if not payload["stream"]:
         try:
-            response = await client.post(
+            async with client.stream(
+                "POST",
                 upstream_url,
                 json=payload,
                 headers=_upstream_auth_headers(request, "chat"),
-            )
-            response.raise_for_status()
-            return JSONResponse(response.json())
-        except httpx.HTTPStatusError as exc:
-            detail = exc.response.text[:1000]
-            raise HTTPException(
-                status_code=502, detail=f"Upstream error: {detail}"
-            ) from exc
+            ) as response:
+                if not response.is_success:
+                    # Close the upstream response without buffering an error
+                    # page that will not be used by the client.
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Upstream returned HTTP {response.status_code}.",
+                    )
+                # Successful non-streaming responses retain their existing
+                # JSON behaviour; the no-read path above is for failures.
+                await response.aread()
+                return JSONResponse(response.json())
+        except HTTPException:
+            raise
         except httpx.RequestError as exc:
             raise HTTPException(
                 status_code=502, detail=f"Upstream connection failed: {exc}"
