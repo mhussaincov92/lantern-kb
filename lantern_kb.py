@@ -2370,7 +2370,8 @@ def health() -> dict:
         "readiness": "ready" if cache_ready else "degraded",
         "documents": documents,
         "chunks": chunks,
-        "database": str(DATABASE_FILE),
+        # Keep the diagnostic field but never disclose the configured absolute path.
+        "database": DATABASE_FILE.name,
         "cache_ready": cache_ready,
         "cache_generation": cache_gen.generation if cache_gen else None,
         "cache_model": cache_gen.embedding_model if cache_gen else None,
@@ -2382,7 +2383,9 @@ def health() -> dict:
         "cache_built_at": cache_gen.built_at if cache_gen else None,
     }
     if last_error:
-        payload["cache_error"] = last_error
+        # Detailed exception text can contain private paths and source names.
+        # Keep health useful while leaving the full detail in local server logs.
+        payload["cache_error"] = "Cache is not ready; see local LanternKB logs for details."
     return payload
 
 
