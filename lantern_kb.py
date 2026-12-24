@@ -321,9 +321,36 @@ CACHE_MEMORY_LIMIT_MB = _validated_cache_memory_limit_mb(
     _setting("retrieval", "max_cache_mb", "LANTERN_KB_MAX_CACHE_MB", 512, int)
 )
 CACHE_MEMORY_LIMIT_BYTES = CACHE_MEMORY_LIMIT_MB * 1024 * 1024
+# Keep this much physical RAM available for the OS, Ollama and unrelated work
+# after allocating a replacement cache generation.
+CACHE_BUILD_MIN_FREE_RAM_BYTES = 256 * 1024 * 1024
 # Five Python integer metadata columns plus tuple/list references can consume
 # substantially more than the raw four-byte vector values per row.
 CACHE_METADATA_ESTIMATE_BYTES_PER_ROW = 256
+
+
+def _ensure_cache_build_memory_headroom(estimated_cache_bytes: int) -> None:
+    """Refuse a new cache allocation when live OS memory headroom is too small.
+
+    The active cache is already reflected in the OS's current available-memory
+    reading. The new generation estimate is added to a fixed reserve for the OS,
+    Ollama and other processes. If the OS metric is unavailable, the configured
+    per-generation cache limit remains the fallback guard.
+    """
+    metrics = _get_process_memory_metrics()
+    available_bytes = metrics.get("system_ram_available_bytes")
+    if not isinstance(available_bytes, int) or isinstance(available_bytes, bool):
+        return
+
+    required_bytes = estimated_cache_bytes + CACHE_BUILD_MIN_FREE_RAM_BYTES
+    if available_bytes < required_bytes:
+        raise ValueError(
+            "Not enough available system RAM to build a replacement cache: "
+            f"{available_bytes / (1024 * 1024):.1f} MiB available, "
+            f"{estimated_cache_bytes / (1024 * 1024):.1f} MiB estimated for the new cache "
+            f"plus {CACHE_BUILD_MIN_FREE_RAM_BYTES / (1024 * 1024):.0f} MiB reserved. "
+            "Free system memory or reduce the indexed chunk count before retrying."
+        )
 
 MIN_SIMILARITY_SCORE = _setting(
     "retrieval", "minimum_similarity", "MIN_SIMILARITY_SCORE", 0.42, float
