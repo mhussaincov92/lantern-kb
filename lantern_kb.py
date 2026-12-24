@@ -927,15 +927,15 @@ class _ReadableHTMLParser(HTMLParser):
 
     _ignored = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "aside", "form"}
     _blocks = {"address", "article", "blockquote", "br", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "li", "main", "ol", "p", "pre", "section", "table", "tr", "td", "th", "ul"}
+    _max_title_bytes = 8192
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
+        self.parts = _BoundedTextBuilder()
         self.title_parts: list[str] = []
-        self.heading_parts: list[str] = []
+        self._title_bytes = 0
         self._ignored_depth = 0
         self._in_title = False
-        self._heading_depth = 0
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
@@ -946,8 +946,6 @@ class _ReadableHTMLParser(HTMLParser):
             return
         if tag == "title":
             self._in_title = True
-        if tag in {"h1", "h2", "h3"}:
-            self._heading_depth += 1
         if tag in self._blocks:
             self.parts.append("\n")
 
@@ -960,8 +958,6 @@ class _ReadableHTMLParser(HTMLParser):
             return
         if tag == "title":
             self._in_title = False
-        if tag in {"h1", "h2", "h3"}:
-            self._heading_depth = max(0, self._heading_depth - 1)
         if tag in self._blocks:
             self.parts.append("\n")
 
@@ -973,22 +969,21 @@ class _ReadableHTMLParser(HTMLParser):
             return
         self.parts.append(value + " ")
         if self._in_title:
-            self.title_parts.append(value)
-        if self._heading_depth:
-            self.heading_parts.append(value)
+            title_bytes = len(value.encode("utf-8"))
+            if self._title_bytes + title_bytes <= self._max_title_bytes:
+                self.title_parts.append(value)
+                self._title_bytes += title_bytes
 
 
 def _extract_html_text(source: str) -> str:
     parser = _ReadableHTMLParser()
     parser.feed(source)
     parser.close()
-    body = "".join(parser.parts)
-    lines = [" ".join(line.split()) for line in body.splitlines()]
-    content = "\n".join(line for line in lines if line)
+    content = parser.parts.build().strip()
     title = " ".join(parser.title_parts).strip()
     if title and title.casefold() not in content.casefold():
         content = f"{title}\n\n{content}" if content else title
-    return content.strip()
+    return content
 
 
 def _safe_epub_member(archive: zipfile.ZipFile, member: str) -> bytes:
