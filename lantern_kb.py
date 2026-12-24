@@ -2236,19 +2236,6 @@ def _search_cache(
         )
         return "", cache_gen.generation
 
-    doc_ids = sorted({cache_gen.document_ids[idx] for idx in selected_indices})
-    placeholders = ",".join("?" for _ in doc_ids)
-    with database() as db:
-        doc_rows = db.execute(
-            f"SELECT id, filename, extracted_text FROM documents WHERE id IN ({placeholders})",
-            doc_ids,
-        ).fetchall()
-
-    docs_by_id = {
-        int(row["id"]): (row["filename"], row["extracted_text"])
-        for row in doc_rows
-    }
-
     formatted_parts = []
     # The query may contain private user content; never write it to proxy logs.
     log.info(
@@ -2256,25 +2243,38 @@ def _search_cache(
         cache_gen.generation,
         min_score,
     )
-    for idx in selected_indices:
-        doc_id = cache_gen.document_ids[idx]
-        doc_entry = docs_by_id.get(doc_id)
-        if not doc_entry:
-            continue
-        filename, extracted_text = doc_entry
-        chunk_number = cache_gen.chunk_numbers[idx]
-        start_offset = cache_gen.start_offsets[idx]
-        end_offset = cache_gen.end_offsets[idx]
-        excerpt = extracted_text[start_offset:end_offset]
-        log.info(
-            "  KEEP %.3f | %s | chunk %s",
-            float(scores[idx]),
-            filename,
-            chunk_number,
-        )
-        formatted_parts.append(
-            f"[Source: {filename}, section {chunk_number}]\n{excerpt}"
-        )
+    with database() as db:
+        for idx in selected_indices:
+            doc_id = cache_gen.document_ids[idx]
+            chunk_number = cache_gen.chunk_numbers[idx]
+            start_offset = cache_gen.start_offsets[idx]
+            end_offset = cache_gen.end_offsets[idx]
+
+            # Fetch only this passage. Loading extracted_text would copy the
+            # entire source document into memory for every concurrent query.
+            row = db.execute(
+                """
+                SELECT filename,
+                       substr(extracted_text, ?, ?) AS excerpt
+                FROM documents
+                WHERE id = ?
+                """,
+                (start_offset + 1, end_offset - start_offset, doc_id),
+            ).fetchone()
+            if row is None:
+                continue
+
+            filename = row["filename"]
+            excerpt = row["excerpt"]
+            log.info(
+                "  KEEP %.3f | %s | chunk %s",
+                float(scores[idx]),
+                filename,
+                chunk_number,
+            )
+            formatted_parts.append(
+                f"[Source: {filename}, section {chunk_number}]\n{excerpt}"
+            )
 
     return "\n\n---\n\n".join(formatted_parts), cache_gen.generation
 
