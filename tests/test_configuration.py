@@ -58,6 +58,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "ingestion.max_file_bytes"):
                     kb._validated_document_size(value)
 
+    def test_chat_concurrency_accepts_only_the_supported_integer_range(self):
+        for value in (1, 2, 16):
+            with self.subTest(value=value):
+                self.assertEqual(kb._validated_chat_concurrency(value), value)
+
+        for value in (True, 0, 1.5, 17):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "server.max_concurrent_chats"):
+                    kb._validated_chat_concurrency(value)
+
     def test_chat_request_limit_accepts_only_the_supported_integer_range(self):
         for value in (1024 * 1024, 32 * 1024 * 1024, 256 * 1024 * 1024):
             with self.subTest(value=value):
@@ -169,6 +179,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             )
             self.assertEqual(created["server"]["port"], 8080)
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
+            self.assertEqual(created["server"]["max_concurrent_chats"], 2)
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["retrieval"]["max_cache_mb"], 512)
 
