@@ -30,6 +30,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "server.port"):
                 kb._setting("server", "port", "TEST_PORT", 8080, int)
 
+    def test_document_file_limit_accepts_only_the_supported_integer_range(self):
+        for value in (1024 * 1024, 64 * 1024 * 1024, 256 * 1024 * 1024):
+            with self.subTest(value=value):
+                self.assertEqual(kb._validated_document_size(value), value)
+
+        for value in (True, 1.5, 1024 * 1024 - 1, 256 * 1024 * 1024 + 1):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "ingestion.max_file_bytes"):
+                    kb._validated_document_size(value)
+
     def test_chat_request_limit_accepts_only_the_supported_integer_range(self):
         for value in (1024 * 1024, 32 * 1024 * 1024, 256 * 1024 * 1024):
             with self.subTest(value=value):
@@ -141,6 +151,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             )
             self.assertEqual(created["server"]["port"], 8080)
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
+            self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
 
 
     def test_concurrent_first_run_creates_one_complete_config_without_overwrite(self):
