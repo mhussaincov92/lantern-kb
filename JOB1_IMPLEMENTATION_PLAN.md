@@ -1,10 +1,12 @@
 # LanternKB — Job 1 Source-Specific Implementation Plan
 
-> **Document status (2026-12-20):** This file began as the pre-implementation Job 1 plan and was retained as a development history. Its original status snapshots and branch references below describe the point in time when those sections were written; they are not the current project status. The later implementation-progress sections and the current branch README supersede those early snapshots.
+> **Document status (2026-12-21):** This file began as the pre-implementation Job 1 plan and is retained as a development history. Its original status snapshots and branch references below describe the point in time when those sections were written; they are not the current project status. The later implementation-progress sections and the current branch README supersede those early snapshots.
 >
-> **Current implementation branch:** `feature/transparent-proxy-api`
+> **Current working branch:** `fix/reindex-cache-readiness` (not merged into `main`; draft validation PR #1 is open and must not be merged without a separate decision).
 >
-> **Current verified offline test result:** 42 tests passed locally on the user's Windows environment (`Ran 42 tests in 2.415s — OK`). The GitHub Actions Windows Python 3.11 test job for commit `be59183c929d07bf4f43ff23e681e0c9aec1210d` also completed successfully.
+> **Latest verified Windows regression result:** 89 tests passed on Windows Python 3.11 for branch commit `bb5454d226ee2c0ca3222d6d188cbb49b8591041`. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882499307.
+>
+> **Latest verified Windows package result:** the same commit passed the one-file PyInstaller build, executable verification, packaged PDF/DOCX ingestion, SQLite backup/restart recovery, and packaged restart-persistence checks. GitHub Actions run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882703669. The uploaded `LanternKB-windows-smoke-build` artifact is a CI smoke artifact, not a public release.
 >
 > **Current runtime shape:** `lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3` are the three runtime files. The documents source directory is separately configurable. Development-only tests, packaging metadata, and historical comparison files remain in the repository.
 >
@@ -397,7 +399,7 @@ The dedicated `job2-http-lifecycle` branch remains available as a historical dev
 
 This section records the state after the original Job 1 and Job 2 work described above.
 
-- The current working branch is `feature/transparent-proxy-api`; it is separate from the Android repository and does not modify the Android client.
+- At this historical transparent-proxy/configuration milestone, the working branch was `feature/transparent-proxy-api`; it remained separate from the Android repository and did not modify the Android client.
 - The proxy advertises ordinary upstream model IDs. The temporary legacy `-kb` suffix is accepted on incoming requests for migration compatibility, but is not advertised.
 - Android's existing `cached` and `loaded` model-availability fields are retained.
 - Retrieved reference material is added as a separate proxy-generated system message. The original user message and multimodal content are preserved.
@@ -429,3 +431,101 @@ This section records the state after the original Job 1 and Job 2 work described
 - Security note: the default listener binds all interfaces, so deployments exposed beyond a trusted network should configure a proxy key and use HTTPS or a secure tunnel. Secrets remain environment-only, not JSON configuration.
 - Windows CI run 50676558448 passed all 69 regression tests and the one-file PyInstaller smoke build. The packaged executable passed PDF/DOCX ingestion and SQLite restart-persistence checks; the smoke-build artifact was uploaded.
 - A follow-up static audit found that per-client credentials on a custom model-list endpoint must not share the process-wide model catalogue cache. The implementation now bypasses shared cache reads and writes for those requests, with regression tests; this follow-up change is awaiting its own Windows CI run.
+
+
+## 14. Startup safety hardening and current verification — 2026-12-21
+
+The current working branch `fix/reindex-cache-readiness` includes two additional
+startup protections:
+
+- **Atomic first-run configuration creation:** LanternKB writes a complete
+  temporary configuration beside the target, flushes it, then uses an atomic
+  create-if-absent hard link to publish it. If another start wins the race, the
+  later process leaves the existing configuration untouched. The temporary
+  file is cleaned up.
+- **One process per SQLite database:** the FastAPI application lifespan obtains
+  an operating-system-managed exclusive lock beside the configured database.
+  Windows uses a byte-range lock; POSIX uses an advisory file lock. A second
+  LanternKB process configured for the same database fails clearly at startup.
+  The OS releases the lock on process exit or crash; the small marker file may
+  remain and is harmless. Separate databases can still be used by separate
+  instances.
+
+New regression tests cover eight concurrent first-run config attempts and a
+separate process attempting to acquire an already-held database lock, including
+successful reacquisition after the owning process exits.
+
+**Verification on commit `bb5454d226ee2c0ca3222d6d188cbb49b8591041`:**
+
+- Windows Python 3.11 regression suite: **89 tests passed**.
+  Run: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882499307
+- Windows PyInstaller one-file executable build and executable check: passed.
+- Packaged PDF/DOCX ingestion and SQLite restart recovery: passed.
+- Packaged ingestion/restart persistence check: passed.
+- Windows executable smoke artifact uploaded as
+  `LanternKB-windows-smoke-build` (34,368,271 bytes; SHA-256
+  `477800569b74e808f615c353cabd9284e4d2b900783208ba2c5076c14adef31f`;
+  expires 2027-03-21).
+  Full workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50882703669
+- Draft pull request #1 exists only to run the package workflow. It remains
+  unmerged. No live Acer database was accessed.
+
+**Still not accepted / not verified:** a controlled runtime acceptance test on
+the user's Acer, real Ollama workload/performance, Windows battery behaviour,
+public release readiness, and the separate historical repository privacy
+review. CI success does not authorize deployment to the live
+`C:\\LanternKB` database. Preserve a verified stopped-service backup and
+agree a controlled test plan before any live acceptance work.
+
+## 15. Historical privacy review, packaging warning, and CI maintenance — 2026-12-21
+
+### Repository privacy findings
+
+The repository remains **private**. No public release, history rewrite, branch deletion, or force-push was performed.
+
+A targeted scan of the current `fix/reindex-cache-readiness` tree covered all 18 tracked files. It found no current occurrences of the user's personal Windows path, personal email as file content, common GitHub token formats, AWS access-key patterns, hard-coded credential assignments, or literal long Bearer credentials. The current `main` README is also free of the personal Windows path.
+
+The historical review found two issues that must be resolved before making the repository public:
+
+- An earlier commit (`5b3b4c9e4a6e23e155e4cde1208f4e142e129984`) added a README example containing the user's personal Windows user-folder path. A later commit (`91ff8c28e59330559f29a7b4379a48b0155a4314`) replaced it with a generic placeholder in the active README, but the earlier content remains recoverable from Git history.
+- The tip of the historical `feature/transparent-proxy-api` branch still contains that personal-path example in its README.
+- Git author metadata across the inspected branch histories uses the user's personal email address. This is separate from file contents and remains visible in commit metadata.
+
+The current `fix/reindex-cache-readiness`, `main`, `initial-baseline`, `job1-cache-refactor`, `job2-http-lifecycle`, and `feature/transparent-proxy-api` branches remain intact. A public release must wait until the user approves a coordinated history-cleanup plan covering all affected branches, including changing future commit identity to the GitHub-provided noreply address. Do not force-push or delete branches without explicit approval.
+
+This was a targeted static review, not a guarantee that every historical blob is free of every possible sensitive value. Keep the repository private until the full cleanup decision is completed.
+
+### PyInstaller tzdata warning
+
+The Windows package build continues to emit:
+
+`WARNING: Hidden import "tzdata" not found!`
+
+The current application source uses UTC timestamps through Python's `datetime.timezone.utc` and does not use `zoneinfo`, `ZoneInfo`, or a named IANA timezone database. The warning is non-fatal: the executable builds, and the packaged PDF/DOCX, SQLite recovery, and restart-persistence checks pass. Do not add `tzdata` solely to silence this warning. Revisit it if the application introduces a feature that actually requires named time zones or if a runtime test demonstrates a missing timezone dependency.
+
+### Version metadata decision
+
+`pyproject.toml` still declares `2.0.0`, while FastAPI's OpenAPI application metadata declares `2.0.5`. The project currently has `package = false`, so this mismatch does not change the runtime API behaviour or the generated executable's filename. No version was changed during this review. Choose one authoritative release-version policy before creating a tagged/public release.
+
+### GitHub Actions maintenance and verification
+
+The workflow now uses Node 24-compatible action releases:
+
+- `actions/checkout@v7`
+- `actions/setup-python@v7`
+- `astral-sh/setup-uv@v10.4.2` (pinned to the published tag; the repository does not publish a floating `v10` tag)
+- `actions/upload-artifact@v7`
+
+The updated `setup-uv` action's default cache dependency patterns include `pyproject.toml`, so a tracked `uv.lock` is not required to key the dependency cache. The earlier Node 20 deprecation and missing-cache-file warnings no longer appear in the successful run. The only remaining build warning is the non-fatal `tzdata` warning described above.
+
+**Verification on current workflow commit `2aa0ad8633d7533d2675cf3fbc3db5921f1d9147`:**
+
+- Windows Python 3.11 regression suite: **89 tests passed**.
+- Windows PyInstaller one-file executable build and executable check: passed.
+- Packaged PDF/DOCX ingestion and SQLite restart recovery: passed.
+- Packaged ingestion/restart persistence check: passed.
+- Artifact: `LanternKB-windows-smoke-build` (34,368,739 bytes; SHA-256 `ef8db7f2b239545ed4c07edd50aba0d42ad71acdf2807d2cd211e102aacbd665`; expires 2027-03-21).
+- Full PR workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50894524710
+- Push regression workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50894516692
+
+Draft PR #1 remains open and unmerged. No live Acer database was accessed. The outstanding release gates remain historical privacy cleanup by explicit approval, a versioning decision, and controlled Acer acceptance with a verified backup; Windows battery behaviour and real Ollama workload performance remain unverified.

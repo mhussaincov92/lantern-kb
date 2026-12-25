@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import errno
 import hashlib
 import hmac
 import html
@@ -26,6 +27,7 @@ import math
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
 import zipfile
 import posixpath
@@ -185,28 +187,40 @@ def _configured_path(
 
 
 def ensure_config_file() -> None:
-    """Create the starter config on first run without overwriting user settings."""
+    """Create the starter config atomically without replacing user settings."""
     if CONFIG_FILE.exists():
         return
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = CONFIG_FILE.with_name(
-        f"{CONFIG_FILE.name}.{os.getpid()}.tmp"
-    )
+    temporary: Path | None = None
     try:
-        temporary.write_text(
-            json.dumps(DEFAULT_CONFIG, indent=2) + "\n",
+        # Prepare the complete file beside its destination. A same-directory
+        # hard link is an atomic create-if-absent operation on supported local
+        # filesystems: competing starts cannot replace a winner's config or
+        # expose a partially-written file.
+        with tempfile.NamedTemporaryFile(
+            mode="w",
             encoding="utf-8",
-        )
+            prefix=f"{CONFIG_FILE.name}.",
+            suffix=".tmp",
+            dir=CONFIG_FILE.parent,
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(json.dumps(DEFAULT_CONFIG, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
         try:
-            temporary.replace(CONFIG_FILE)
+            os.link(temporary, CONFIG_FILE)
         except FileExistsError:
-            # Another instance created the file at the same time.
+            # Another instance completed first. Never replace its settings.
             pass
     finally:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            log.warning("Could not remove temporary config file %s", temporary)
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove temporary config file %s", temporary)
 
 
 BASE_DIR = Path(
@@ -334,6 +348,90 @@ logging.basicConfig(
 )
 log = logging.getLogger("lantern-kb")
 
+
+class DatabaseProcessLock:
+    """Hold an OS-managed exclusive lock for one SQLite database.
+
+    The lock file is a persistent marker beside the database. The operating
+    system releases the byte-range/file lock automatically when the process
+    exits, including after a crash; the marker file itself is harmless.
+    """
+
+    def __init__(self, database_path: Path):
+        resolved_database = Path(database_path).expanduser().resolve()
+        self.lock_path = resolved_database.with_name(
+            resolved_database.name + ".lantern-kb.lock"
+        )
+        self._handle = None
+
+    def acquire(self):
+        """Acquire the database lock or fail clearly if another instance owns it."""
+        if self._handle is not None:
+            return self
+
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.lock_path.open("a+b")
+        try:
+            # Windows byte-range locks require the requested byte to exist.
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            handle.close()
+            contention_errnos = {
+                errno.EACCES,
+                errno.EAGAIN,
+                getattr(errno, "EDEADLK", errno.EAGAIN),
+            }
+            is_contention = (
+                isinstance(exc, BlockingIOError)
+                or exc.errno in contention_errnos
+                or getattr(exc, "winerror", None) in {33, 36}
+            )
+            if is_contention:
+                raise RuntimeError(
+                    "This LanternKB database is already in use by another "
+                    "LanternKB process. Stop the other instance before starting "
+                    "another one with this database."
+                ) from exc
+            raise
+
+        self._handle = handle
+        return self
+
+    def release(self) -> None:
+        """Release the OS lock. Closing the handle also releases it on failure."""
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            log.exception("Could not explicitly release database lock %s", self.lock_path)
+        finally:
+            handle.close()
+
+
 # Lock acquisition order (strictly enforced to prevent deadlocks):
 #   1. _ingest_lock      (non-blocking guard for POST /reindex)
 #   2. _cache_build_lock (serialises snapshot reads and cache construction)
@@ -371,7 +469,7 @@ def get_http_session() -> requests.Session:
 
 @asynccontextmanager
 async def app_lifespan(application: FastAPI):
-    """Own async upstream I/O and close all HTTP resources at shutdown."""
+    """Own the database process lock and all HTTP resources for app lifetime."""
     timeout = httpx.Timeout(
         connect=OLLAMA_CONNECT_TIMEOUT,
         read=OLLAMA_READ_TIMEOUT,
@@ -379,43 +477,48 @@ async def app_lifespan(application: FastAPI):
         pool=10.0,
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
-        with _publication_lock:
-            _shutdown_event.clear()
-        application.state.ollama_client = client
-        application.state.models_cache = None
-        application.state.models_cache_lock = asyncio.Lock()
         ensure_config_file()
-        initialise_database()
+        database_lock = DatabaseProcessLock(DATABASE_FILE)
+        database_lock.acquire()
         try:
-            rebuild_and_publish_cache(EMBED_MODEL)
-        except Exception as exc:
-            err = f"Initial cache load failed: {exc}"
-            record_cache_error(err)
-            log.exception(
-                "Initial cache load failed; retrieval unavailable until valid cache is built."
-            )
-        try:
-            yield
-        finally:
-            # Signal synchronous reindex workers before closing their sessions.
-            # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
-            # workers stop before starting another chunk or retry once they return.
-            # Share the publication lock with cache swaps. This makes the
-            # shutdown signal atomic relative to a final cache publication.
             with _publication_lock:
-                _shutdown_event.set()
-            # Do not close a Requests session while its worker is using it.
-            # Active workers close their own session as soon as the bounded
-            # request returns and observes the shutdown signal.
-            with _http_sessions_lock:
-                sessions = tuple(_http_sessions - _active_http_sessions)
-                _http_sessions.difference_update(sessions)
-            for session in sessions:
-                try:
-                    session._lantern_kb_closed = True
-                    session.close()
-                except Exception:
-                    log.exception("Failed to close an Ollama HTTP session")
+                _shutdown_event.clear()
+            application.state.ollama_client = client
+            application.state.models_cache = None
+            application.state.models_cache_lock = asyncio.Lock()
+            initialise_database()
+            try:
+                rebuild_and_publish_cache(EMBED_MODEL)
+            except Exception as exc:
+                err = f"Initial cache load failed: {exc}"
+                record_cache_error(err)
+                log.exception(
+                    "Initial cache load failed; retrieval unavailable until valid cache is built."
+                )
+            try:
+                yield
+            finally:
+                # Signal synchronous reindex workers before closing their sessions.
+                # In-flight Requests calls are bounded by DOCUMENT_EMBED_READ_TIMEOUT;
+                # workers stop before starting another chunk or retry once they return.
+                # Share the publication lock with cache swaps. This makes the
+                # shutdown signal atomic relative to a final cache publication.
+                with _publication_lock:
+                    _shutdown_event.set()
+                # Do not close a Requests session while its worker is using it.
+                # Active workers close their own session as soon as the bounded
+                # request returns and observes the shutdown signal.
+                with _http_sessions_lock:
+                    sessions = tuple(_http_sessions - _active_http_sessions)
+                    _http_sessions.difference_update(sessions)
+                for session in sessions:
+                    try:
+                        session._lantern_kb_closed = True
+                        session.close()
+                    except Exception:
+                        log.exception("Failed to close an Ollama HTTP session")
+        finally:
+            database_lock.release()
 
 
 app = FastAPI(
@@ -517,6 +620,7 @@ class CacheRuntimeState:
     next_generation: int = 1
     dirty: bool = False
     last_error: str | None = None
+    mutation_epoch: int = 0
 
 
 _cache_state = CacheRuntimeState()
@@ -532,7 +636,27 @@ def get_active_cache() -> tuple[CacheGeneration | None, bool, str | None]:
 
 
 def mark_cache_dirty(reason: str | None = None) -> None:
+    """Invalidate readiness and advance the epoch observed by cache builders."""
     with _publication_lock:
+        _cache_state.mutation_epoch += 1
+        _cache_state.dirty = True
+        if reason:
+            _cache_state.last_error = reason
+
+
+def commit_database_change(
+    db: sqlite3.Connection, reason: str | None = None
+) -> None:
+    """Commit a knowledge mutation atomically with cache invalidation.
+
+    Cache publication uses the same lock when comparing its snapshot epoch.
+    Holding it across COMMIT closes the otherwise tiny window in which a
+    builder could publish an older snapshot after the database changed but
+    before the writer marked the cache dirty.
+    """
+    with _publication_lock:
+        db.commit()
+        _cache_state.mutation_epoch += 1
         _cache_state.dirty = True
         if reason:
             _cache_state.last_error = reason
@@ -1066,6 +1190,8 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
     """
     with _cache_build_lock:
         raise_if_shutting_down()
+        with _publication_lock:
+            build_epoch = _cache_state.mutation_epoch
         db = connect_db(read_only=True)
         try:
             db.execute("BEGIN DEFERRED")
@@ -1195,8 +1321,15 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                         built_at=datetime.now(timezone.utc).isoformat(),
                     )
                     _cache_state.active = generation
-                    _cache_state.dirty = False
-                    _cache_state.last_error = None
+                    if _cache_state.mutation_epoch == build_epoch:
+                        _cache_state.dirty = False
+                        _cache_state.last_error = None
+                    else:
+                        _cache_state.dirty = True
+                        _cache_state.last_error = (
+                            "Knowledge database changed while the cache was being built; "
+                            "run POST /reindex again."
+                        )
                 log.info(
                     "Published empty cache generation=%d for model=%s (0 stored chunks)",
                     generation.generation,
@@ -1347,8 +1480,15 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
                 built_at=datetime.now(timezone.utc).isoformat(),
             )
             _cache_state.active = generation
-            _cache_state.dirty = False
-            _cache_state.last_error = None
+            if _cache_state.mutation_epoch == build_epoch:
+                _cache_state.dirty = False
+                _cache_state.last_error = None
+            else:
+                _cache_state.dirty = True
+                _cache_state.last_error = (
+                    "Knowledge database changed while the cache was being built; "
+                    "run POST /reindex again."
+                )
 
         log.info(
             "Published cache generation=%d model=%s rows=%d dim=%d skipped_corrupt=%d (%.2f MiB)",
@@ -1388,8 +1528,7 @@ def _flush_chunk_batch(
             """,
             batch,
         )
-        db.commit()
-        mark_cache_dirty()
+        commit_database_change(db)
     except Exception:
         db.rollback()
         raise
@@ -1440,8 +1579,7 @@ def _prune_obsolete_chunks_if_complete(
     db.execute("BEGIN IMMEDIATE")
     try:
         db.executemany("DELETE FROM chunks WHERE id = ?", [(row_id,) for row_id in obsolete_ids])
-        db.commit()
-        mark_cache_dirty()
+        commit_database_change(db)
     except Exception:
         db.rollback()
         raise
@@ -1614,6 +1752,8 @@ def import_documents(force: bool = False) -> dict:
     duplicates = 0
     skipped = 0
     failures = 0
+    source_failures = 0
+    indexing_failures = 0
     backfilled_docs = 0
     backfilled_chunks = 0
 
@@ -1703,9 +1843,10 @@ def import_documents(force: bool = False) -> dict:
                         """,
                         (source_path, document_id, stat.st_mtime_ns, stat.st_size),
                     )
-                    db.commit()
                     if document_created:
-                        mark_cache_dirty()
+                        commit_database_change(db)
+                    else:
+                        db.commit()
                 except Exception:
                     db.rollback()
                     raise
@@ -1716,6 +1857,7 @@ def import_documents(force: bool = False) -> dict:
                 raise
             except Exception:
                 failures += 1
+                source_failures += 1
                 log.exception("Could not import %s", path)
 
         docs_to_check = db.execute(
@@ -1740,7 +1882,11 @@ def import_documents(force: bool = False) -> dict:
                 )
                 if chunk_failures:
                     failures += chunk_failures
+                    indexing_failures += chunk_failures
                 if did_work:
+                    # Existing documents may gain embeddings or have obsolete
+                    # chunks pruned; either changes the indexed database view.
+                    mark_cache_dirty()
                     backfilled_docs += 1
                     backfilled_chunks += written
                     log.info(
@@ -1754,6 +1900,7 @@ def import_documents(force: bool = False) -> dict:
                 raise
             except Exception:
                 failures += 1
+                indexing_failures += 1
                 log.exception(
                     "Failed backfilling embeddings for doc=%d (%s)",
                     doc_id,
@@ -1787,6 +1934,8 @@ def import_documents(force: bool = False) -> dict:
         "unchanged_sources": unchanged,
         "skipped_sources": skipped,
         "failed_sources": failures,
+        "source_failures": source_failures,
+        "indexing_failures": indexing_failures,
         "documents_in_database": document_count,
         "searchable_chunks": chunk_count,
         "database": str(DATABASE_FILE),
@@ -2035,14 +2184,25 @@ def reindex(force: bool = False):
         raise_if_shutting_down()
         published = False
 
-        if ingest_result["status"] in {"imported", "unchanged"}:
+        indexing_incomplete = ingest_result.get("indexing_failures", 0) > 0
+        if indexing_incomplete:
+            # SQLite contains durable but incompletely indexed knowledge. Keep
+            # the old generation available, but report degraded readiness until
+            # a later reindex repairs the missing embeddings.
+            mark_cache_dirty(
+                "Ingestion left one or more documents incompletely indexed."
+            )
+        else:
+            # Source extraction failures do not invalidate a cache when they
+            # made no corresponding change to SQLite. If other documents were
+            # successfully registered/backfilled, their dirty state still
+            # triggers a rebuild even when an unrelated source failed.
             cache_gen, dirty, _err = get_active_cache()
             needs_rebuild = (
                 force
                 or dirty
                 or cache_gen is None
                 or cache_gen.embedding_model != EMBED_MODEL
-                or ingest_result["status"] == "imported"
             )
             if needs_rebuild:
                 try:
@@ -2053,12 +2213,6 @@ def reindex(force: bool = False):
                     record_cache_error(err)
                     log.exception("Cache rebuild failed after ingestion; retaining previous cache.")
                     ingest_result["cache_error"] = err
-        else:
-            cache_gen, _dirty, _err = get_active_cache()
-            if cache_gen is not None:
-                mark_cache_dirty(
-                    f"Ingestion completed with status={ingest_result['status']}; active cache retained."
-                )
 
         cache_gen, dirty, last_error = get_active_cache()
         model_matches = (

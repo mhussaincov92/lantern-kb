@@ -11,32 +11,31 @@ are resolved from the application directory.
 
 ## Before a backup
 
-1. Stop LanternKB cleanly. If it is running in a console, use Ctrl+C or
-   Ctrl+Break and wait for the process to exit. If it is managed by a service or
-   scheduled task, stop it through that manager.
-2. Do not use Task Manager's **End task** or `Stop-Process -Force` for a normal
-   backup. Forced termination can interrupt an active SQLite transaction.
-3. Confirm that the listener has stopped. For the default port:
+A routine backup does **not** require stopping LanternKB when you use SQLite's
+online-backup API below. SQLite takes a consistent snapshot of the live database,
+including committed transactions that are still in the WAL. The backup is a
+standalone database; do not copy the main database file and its sidecars by hand.
 
-   ```powershell
-   Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue
-   ```
+If you prefer to make an offline backup instead, stop LanternKB cleanly first.
+If it is running in a console, use Ctrl+C or Ctrl+Break and wait for the process
+to exit. If it is managed by a service or scheduled task, stop it through that
+manager. Do not use Task Manager's **End task** or `Stop-Process -Force` for a
+normal shutdown.
 
-   No output means nothing is listening on that port. If you configured another
-   port, use that port instead.
-4. Confirm the database path in `lantern_kb.json`. The examples below use
-   `C:\LanternKB\lantern_knowledge.sqlite3`.
+Confirm the database path in `lantern_kb.json`. The examples below use
+`C:\LanternKB\lantern_knowledge.sqlite3`.
 
 ## Create a consistent backup
 
 Use Python's SQLite online-backup API rather than copying a database that may
-have active WAL state. Run this from the project directory where `uv` and the
-project dependencies are installed.
+have active WAL state. This script can run while LanternKB is serving requests.
+Run it from the project directory where `uv` and the project dependencies are
+installed.
 
 ```powershell
 $Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
 $BackupDirectory = 'C:\LanternKB\backups'
-$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $Backup = Join-Path $BackupDirectory "lantern_knowledge-$Stamp.sqlite3"
 
 New-Item -ItemType Directory -Force -Path $BackupDirectory | Out-Null
@@ -46,29 +45,55 @@ $env:LANTERN_KB_BACKUP_DEST = $Backup
 @'
 import os
 import sqlite3
+import tempfile
 from contextlib import closing
 
 source_path = os.environ["LANTERN_KB_BACKUP_SOURCE"]
 backup_path = os.environ["LANTERN_KB_BACKUP_DEST"]
+backup_directory = os.path.dirname(os.path.abspath(backup_path))
+fd, temporary_path = tempfile.mkstemp(
+    prefix=".lanternkb-backup-", suffix=".partial", dir=backup_directory
+)
+os.close(fd)
 
-with closing(sqlite3.connect(source_path)) as source, closing(
-    sqlite3.connect(backup_path)
-) as backup:
-    source.backup(backup)
+try:
+    with closing(sqlite3.connect(source_path, timeout=30)) as source, closing(
+        sqlite3.connect(temporary_path, timeout=30)
+    ) as backup:
+        source.backup(backup, pages=256, sleep=0.1)
 
-with closing(sqlite3.connect(backup_path)) as check:
-    integrity = check.execute("PRAGMA integrity_check").fetchone()[0]
-    documents = check.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-    chunks = check.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    with closing(sqlite3.connect(temporary_path, timeout=30)) as check:
+        integrity = check.execute("PRAGMA integrity_check").fetchone()[0]
+        documents = check.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        chunks = check.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        foreign_key_errors = check.execute("PRAGMA foreign_key_check").fetchall()
 
-if integrity != "ok":
-    raise SystemExit(f"Backup integrity check failed: {integrity}")
+    if integrity != "ok":
+        raise RuntimeError(f"Backup integrity check failed: {integrity}")
+    if foreign_key_errors:
+        raise RuntimeError(f"Backup foreign-key check failed: {foreign_key_errors[:5]}")
+
+    # Publish only a fully copied and verified backup. The temporary file is
+    # created in the destination directory so os.replace stays on one volume.
+    os.replace(temporary_path, backup_path)
+except BaseException:
+    try:
+        os.remove(temporary_path)
+    except FileNotFoundError:
+        pass
+    raise
 
 print(f"Backup: {backup_path}")
 print(f"Integrity: {integrity}")
+print("Foreign keys: ok")
 print(f"Documents: {documents}")
 print(f"Chunks: {chunks}")
 '@ | uv run python -
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item Env:\LANTERN_KB_BACKUP_SOURCE -ErrorAction SilentlyContinue
+    Remove-Item Env:\LANTERN_KB_BACKUP_DEST -ErrorAction SilentlyContinue
+    throw "Backup failed; no verified backup was published."
+}
 
 Get-Item -LiteralPath $Backup | Select-Object FullName, Length
 Get-FileHash -LiteralPath $Backup -Algorithm SHA256
@@ -100,8 +125,9 @@ running.
 
    ```powershell
    $Database = 'C:\LanternKB\lantern_knowledge.sqlite3'
-   $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-   $SidecarArchive = "C:\LanternKB\recovery-sidecars-$Stamp"
+   $DatabaseDirectory = Split-Path -Parent $Database
+   $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+   $SidecarArchive = Join-Path $DatabaseDirectory "recovery-sidecars-$Stamp"
    New-Item -ItemType Directory -Force -Path $SidecarArchive | Out-Null
 
    foreach ($Suffix in @('-wal', '-shm', '-journal')) {
@@ -112,16 +138,18 @@ running.
    }
    ```
 
-5. Copy the verified backup to the configured database path:
+5. Copy the verified backup to a staging file beside the configured database.
+   Keeping it on the same volume allows the final rename to be atomic:
 
    ```powershell
-   Copy-Item -LiteralPath 'C:\LanternKB\backups\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Destination $Database -Force
+   $RestoreStaging = "$Database.restore-$Stamp"
+   Copy-Item -LiteralPath 'C:\LanternKB\backups\lantern_knowledge-YYYYMMDD-HHMMSS.sqlite3' -Destination $RestoreStaging
    ```
 
-6. Verify the restored database before starting LanternKB:
+6. Verify the staging database before replacing the current database:
 
    ```powershell
-   $env:LANTERN_KB_VERIFY_DATABASE = $Database
+   $env:LANTERN_KB_VERIFY_DATABASE = $RestoreStaging
    @'
    import os
    import sqlite3
@@ -132,16 +160,38 @@ running.
        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
        documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
        chunks = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-   print(f"Integrity: {integrity}; documents: {documents}; chunks: {chunks}")
-   if integrity != "ok":
-       raise SystemExit("Restored database failed its integrity check.")
+       foreign_key_errors = db.execute("PRAGMA foreign_key_check").fetchall()
+   print(
+       f"Integrity: {integrity}; documents: {documents}; chunks: {chunks}; "
+       f"foreign-key errors: {len(foreign_key_errors)}"
+   )
+   if integrity != "ok" or foreign_key_errors:
+       raise SystemExit("Restored database failed its integrity checks.")
    '@ | uv run python -
-   Remove-Item Env:\\LANTERN_KB_VERIFY_DATABASE
+   if ($LASTEXITCODE -ne 0) {
+       Remove-Item Env:\LANTERN_KB_VERIFY_DATABASE -ErrorAction SilentlyContinue
+       throw "Staging database verification failed; the current database was not replaced."
+   }
+   Remove-Item Env:\LANTERN_KB_VERIFY_DATABASE
    ```
 
-   The integrity result must be `ok`, and the document/chunk counts should
-   match the backup you verified.
-7. Start LanternKB. Check `/health` for the expected document and chunk counts,
+   The integrity result must be `ok`, foreign-key errors must be zero, and the
+   document/chunk counts should match the backup you verified.
+
+7. Only after staging verification succeeds, move the old database into the
+   recovery archive and publish the verified staging file:
+
+   ```powershell
+   if (Test-Path -LiteralPath $Database) {
+       Move-Item -LiteralPath $Database -Destination (Join-Path $SidecarArchive 'previous-database.sqlite3')
+   }
+   Move-Item -LiteralPath $RestoreStaging -Destination $Database
+   ```
+
+   The previous main database and its sidecars remain together in the archive.
+   If the final move fails, the previous database is still recoverable there.
+
+8. Start LanternKB. Check `/health` for the expected document and chunk counts,
    a ready cache, and the configured database path. Then test a known question
    whose answer comes from an imported document.
 

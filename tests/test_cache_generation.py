@@ -5,8 +5,12 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -261,6 +265,8 @@ class CacheGenerationTests(unittest.TestCase):
             "unchanged_sources": 0,
             "skipped_sources": 0,
             "failed_sources": 1,
+            "source_failures": 0,
+            "indexing_failures": 1,
             "documents_in_database": 1,
             "searchable_chunks": 1,
             "database": str(kb.DATABASE_FILE),
@@ -277,6 +283,100 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertFalse(payload["cache_ready"])
         self.assertEqual(payload["cache_readiness"], "degraded")
 
+    def test_source_extraction_failure_does_not_dirty_valid_cache(self):
+        self.add_document("Existing indexed knowledge remains valid.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "unreadable.txt").write_text(
+            "This source will fail extraction.", encoding="utf-8"
+        )
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "extract_file_text", side_effect=OSError("simulated read failure")
+        ):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["source_failures"], 1)
+        self.assertEqual(payload["indexing_failures"], 0)
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertFalse(payload["cache_dirty"])
+        self.assertTrue(payload["cache_ready"])
+        self.assertEqual(payload["cache_readiness"], "ready")
+
+    def test_valid_import_is_published_despite_unrelated_source_failure(self):
+        self.add_document("Existing searchable knowledge.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "good.txt").write_text(
+            "A valid new document should become searchable.", encoding="utf-8"
+        )
+        (docs_dir / "bad.txt").write_text(
+            "This source will fail extraction.", encoding="utf-8"
+        )
+
+        from unittest.mock import patch
+
+        original_extract = kb.extract_file_text
+
+        def extract_with_one_failure(path):
+            if path.name == "bad.txt":
+                raise OSError("simulated read failure")
+            return original_extract(path)
+
+        vector = np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "extract_file_text", side_effect=extract_with_one_failure
+        ), patch.object(kb, "embed_text", return_value=vector):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["source_failures"], 1)
+        self.assertEqual(payload["indexing_failures"], 0)
+        self.assertTrue(payload["cache_published"])
+        self.assertTrue(payload["cache_ready"])
+        self.assertFalse(payload["cache_dirty"])
+        self.assertEqual(payload["cache_readiness"], "ready")
+        self.assertIsNot(kb.get_active_cache()[0], active)
+        self.assertEqual(kb.get_active_cache()[0].row_count, 2)
+
+    def test_partial_embedding_failure_keeps_cache_degraded_until_repaired(self):
+        self.add_document("Previously searchable knowledge remains available.", [1.0, 0.0, 0.0])
+        active = kb.rebuild_and_publish_cache("test-embed")
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "new-note.txt").write_text(
+            "A newly registered document whose embedding will fail.", encoding="utf-8"
+        )
+
+        from unittest.mock import patch
+
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(
+            kb, "embed_text", side_effect=RuntimeError("simulated embedding failure")
+        ):
+            response = kb.reindex()
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["source_failures"], 0)
+        self.assertGreater(payload["indexing_failures"], 0)
+        self.assertIs(kb.get_active_cache()[0], active)
+        self.assertTrue(payload["cache_dirty"])
+        self.assertFalse(payload["cache_ready"])
+        self.assertEqual(payload["cache_readiness"], "degraded")
+
     def test_concurrent_reindex_is_rejected_without_waiting(self):
         self.assertTrue(kb._ingest_lock.acquire(blocking=False))
         try:
@@ -288,6 +388,131 @@ class CacheGenerationTests(unittest.TestCase):
         payload = json.loads(response.body)
         self.assertEqual(payload["status"], "busy")
         self.assertIsNone(payload["cache_generation"])
+
+    def test_cache_build_stays_degraded_if_database_changes_during_snapshot(self):
+        self.add_document("The first searchable passage.", [1.0, 0.0, 0.0])
+
+        snapshot_started = threading.Event()
+        allow_build_to_continue = threading.Event()
+        original_decode = kb.decode_and_normalize_blob
+        decode_calls = 0
+        decode_lock = threading.Lock()
+        build_errors = []
+
+        def pause_after_snapshot_is_established(*args, **kwargs):
+            nonlocal decode_calls
+            with decode_lock:
+                decode_calls += 1
+                should_pause = decode_calls == 1
+            if should_pause:
+                snapshot_started.set()
+                if not allow_build_to_continue.wait(timeout=5.0):
+                    raise TimeoutError("test did not release cache builder")
+            return original_decode(*args, **kwargs)
+
+        def build_cache():
+            try:
+                kb.rebuild_and_publish_cache("test-embed")
+            except Exception as exc:
+                build_errors.append(exc)
+
+        with patch.object(
+            kb, "decode_and_normalize_blob", side_effect=pause_after_snapshot_is_established
+        ):
+            worker = threading.Thread(target=build_cache, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(snapshot_started.wait(timeout=2.0))
+                # This committed write happens after the builder established its
+                # WAL read snapshot. It must not be hidden by the old publication.
+                concurrent_text = "A second passage committed during cache construction."
+                concurrent_digest = hashlib.sha256(
+                    concurrent_text.encode("utf-8")
+                ).hexdigest()
+                db = kb.connect_db()
+                try:
+                    cursor = db.execute(
+                        "INSERT INTO documents (content_hash, filename, extracted_text) "
+                        "VALUES (?, ?, ?)",
+                        (concurrent_digest, "concurrent.txt", concurrent_text),
+                    )
+                    concurrent_document_id = int(cursor.lastrowid)
+                    start, end, _piece = kb.split_into_chunks(concurrent_text)[0]
+                    db.execute(
+                        """
+                        INSERT INTO chunks
+                            (document_id, chunk_number, start_offset, end_offset,
+                             embedding, embedding_model)
+                        VALUES (?, 1, ?, ?, ?, ?)
+                        """,
+                        (
+                            concurrent_document_id,
+                            start,
+                            end,
+                            np.asarray([0.0, 1.0, 0.0], dtype="<f4").tobytes(),
+                            "test-embed",
+                        ),
+                    )
+                    kb.commit_database_change(db, "Concurrent test write committed.")
+                finally:
+                    db.close()
+            finally:
+                allow_build_to_continue.set()
+                worker.join(timeout=5.0)
+
+        self.assertFalse(worker.is_alive(), "cache builder did not finish")
+        self.assertEqual(build_errors, [])
+        active, dirty, error = kb.get_active_cache()
+        self.assertIsNotNone(active)
+        self.assertEqual(active.row_count, 1)
+        self.assertTrue(dirty)
+        self.assertIn("changed while the cache was being built", error)
+
+        rebuilt = kb.rebuild_and_publish_cache("test-embed")
+        self.assertEqual(rebuilt.row_count, 2)
+        self.assertFalse(kb.get_active_cache()[1])
+
+    def test_shutdown_during_cache_build_prevents_generation_publication(self):
+        self.add_document("A stable passage during shutdown.", [1.0, 0.0, 0.0])
+        original_generation = kb.rebuild_and_publish_cache("test-embed")
+
+        snapshot_started = threading.Event()
+        allow_build_to_continue = threading.Event()
+        original_decode = kb.decode_and_normalize_blob
+        errors = []
+
+        def pause_builder(*args, **kwargs):
+            snapshot_started.set()
+            if not allow_build_to_continue.wait(timeout=5.0):
+                raise TimeoutError("test did not release cache builder")
+            return original_decode(*args, **kwargs)
+
+        def build_cache():
+            try:
+                kb.rebuild_and_publish_cache("test-embed")
+            except Exception as exc:
+                errors.append(exc)
+
+        kb._shutdown_event.clear()
+        try:
+            with patch.object(kb, "decode_and_normalize_blob", side_effect=pause_builder):
+                worker = threading.Thread(target=build_cache, daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(snapshot_started.wait(timeout=2.0))
+                    kb._shutdown_event.set()
+                finally:
+                    allow_build_to_continue.set()
+                    worker.join(timeout=5.0)
+
+            self.assertFalse(worker.is_alive(), "cache builder did not stop")
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], kb.ServiceShuttingDown)
+            active, dirty, _error = kb.get_active_cache()
+            self.assertIs(active, original_generation)
+            self.assertFalse(dirty)
+        finally:
+            kb._shutdown_event.clear()
 
     def test_health_reports_degraded_when_cache_is_dirty(self):
         self.add_document("A searchable health-check passage.", [1.0, 0.0, 0.0])
@@ -449,6 +674,196 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(generation.dimension, 0)
         self.assertEqual(generation.matrix.shape, (0, 0))
         self.assertFalse(generation.matrix.flags.writeable)
+
+
+    def test_restart_recovers_from_interrupted_embedding_batches(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "interrupted.txt"
+        source.write_text("0123456789abcdefghijKLMNO", encoding="utf-8")
+        vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+        # One chunk per commit lets this test model a process interruption
+        # after durable progress but before the document is fully indexed.
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "CHUNK_SIZE", 10), patch.object(
+            kb, "CHUNK_STEP", 10
+        ), patch.object(kb, "EMBED_COMMIT_BATCH_SIZE", 1), patch.object(
+            kb, "embed_text",
+            side_effect=[vector, RuntimeError("simulated interruption"), RuntimeError("simulated interruption")],
+        ):
+            interrupted = kb.reindex()
+
+        interrupted_payload = json.loads(interrupted.body)
+        self.assertEqual(interrupted_payload["status"], "partial")
+        self.assertGreater(interrupted_payload["indexing_failures"], 0)
+        self.assertTrue(interrupted_payload["cache_dirty"])
+        with kb.database() as db:
+            persisted = db.execute(
+                "SELECT chunk_number FROM chunks WHERE embedding_model = ? "
+                "ORDER BY chunk_number",
+                ("test-embed",),
+            ).fetchall()
+        self.assertEqual([int(row["chunk_number"]) for row in persisted], [1])
+
+        # The original source is no longer available; SQLite must still be
+        # sufficient to repair the incomplete index after restart.
+        source.unlink()
+
+        # A new process has no in-memory cache generation. Startup must reject
+        # the incomplete SQLite index rather than publish a partial cache.
+        kb._cache_state = kb.CacheRuntimeState()
+        with patch.object(kb, "CHUNK_SIZE", 10), patch.object(
+            kb, "CHUNK_STEP", 10
+        ):
+            with self.assertRaisesRegex(ValueError, "stored chunk"):
+                kb.rebuild_and_publish_cache("test-embed")
+        self.assertIsNone(kb.get_active_cache()[0])
+
+        # A later reindex must reuse the committed first chunk, embed only the
+        # missing chunks, and publish a complete generation.
+        with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "CHUNK_SIZE", 10), patch.object(
+            kb, "CHUNK_STEP", 10
+        ), patch.object(kb, "EMBED_COMMIT_BATCH_SIZE", 1), patch.object(
+            kb, "embed_text", return_value=vector
+        ) as embed:
+            repaired = kb.reindex()
+
+        repaired_payload = json.loads(repaired.body)
+        self.assertEqual(repaired_payload["indexing_failures"], 0)
+        self.assertTrue(repaired_payload["cache_published"])
+        self.assertTrue(repaired_payload["cache_ready"])
+        self.assertFalse(repaired_payload["cache_dirty"])
+        self.assertEqual(embed.call_count, 2)
+        generation = kb.get_active_cache()[0]
+        self.assertIsNotNone(generation)
+        self.assertEqual(generation.row_count, 3)
+
+
+    def test_database_context_rolls_back_all_uncommitted_changes(self):
+        with self.assertRaisesRegex(RuntimeError, "simulated failure"):
+            with kb.database() as db:
+                db.execute(
+                    "INSERT INTO documents (content_hash, filename, extracted_text) "
+                    "VALUES (?, ?, ?)",
+                    ("rollback-test", "rollback.txt", "must not persist"),
+                )
+                raise RuntimeError("simulated failure")
+
+        with kb.database() as db:
+            count = db.execute(
+                "SELECT COUNT(*) FROM documents WHERE content_hash = ?",
+                ("rollback-test",),
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_wal_recovers_committed_data_and_discards_uncommitted_data_after_process_exit(self):
+        database_path = Path(self.temp_dir.name) / "abrupt-exit.sqlite3"
+        child_script = """
+import os
+import sqlite3
+import sys
+
+connection = sqlite3.connect(sys.argv[1])
+connection.execute("PRAGMA journal_mode = WAL")
+connection.execute("CREATE TABLE recovery_probe (value TEXT NOT NULL)")
+connection.commit()
+connection.execute("INSERT INTO recovery_probe VALUES ('committed-before-exit')")
+connection.commit()
+connection.execute("INSERT INTO recovery_probe VALUES ('never-committed')")
+os._exit(0)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", child_script, str(database_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(database_path.is_file())
+
+        with closing(sqlite3.connect(database_path, timeout=10)) as recovered:
+            integrity = recovered.execute("PRAGMA integrity_check").fetchone()[0]
+            values = [
+                row[0]
+                for row in recovered.execute(
+                    "SELECT value FROM recovery_probe ORDER BY value"
+                )
+            ]
+
+        self.assertEqual(integrity, "ok")
+        self.assertEqual(values, ["committed-before-exit"])
+
+    def test_online_backup_includes_committed_wal_data_without_copying_sidecars(self):
+        source_path = kb.DATABASE_FILE
+        backup_path = Path(self.temp_dir.name) / "online-backup.sqlite3"
+        source = sqlite3.connect(source_path, timeout=10)
+        backup = sqlite3.connect(backup_path, timeout=10)
+        try:
+            with kb.database() as db:
+                db.execute(
+                    "INSERT INTO documents (content_hash, filename, extracted_text) "
+                    "VALUES (?, ?, ?)",
+                    ("wal-backup-test", "wal-backup.txt", "committed WAL content"),
+                )
+
+            # Keep a source connection open so the committed WAL remains part
+            # of the live database while the online backup takes its snapshot.
+            source.backup(backup)
+        finally:
+            backup.close()
+            source.close()
+
+        with closing(sqlite3.connect(backup_path)) as restored:
+            integrity = restored.execute("PRAGMA integrity_check").fetchone()[0]
+            row = restored.execute(
+                "SELECT extracted_text FROM documents WHERE content_hash = ?",
+                ("wal-backup-test",),
+            ).fetchone()
+            journal_mode = restored.execute("PRAGMA journal_mode").fetchone()[0]
+
+        self.assertEqual(integrity, "ok")
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "committed WAL content")
+        self.assertEqual(journal_mode.lower(), "wal")
+        self.assertFalse(Path(str(backup_path) + "-wal").exists())
+        self.assertFalse(Path(str(backup_path) + "-shm").exists())
+
+
+    def test_database_initialisation_is_idempotent_and_preserves_knowledge(self):
+        self.add_document("Existing knowledge must survive application restart.")
+
+        kb.initialise_database()
+
+        with kb.database() as db:
+            row = db.execute(
+                "SELECT extracted_text FROM documents WHERE content_hash = ?",
+                (
+                    hashlib.sha256(
+                        b"Existing knowledge must survive application restart."
+                    ).hexdigest(),
+                ),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(
+            row["extracted_text"],
+            "Existing knowledge must survive application restart.",
+        )
+
+    def test_initialisation_refuses_to_overwrite_a_corrupt_database(self):
+        corrupt_path = Path(self.temp_dir.name) / "corrupt.sqlite3"
+        original_bytes = b"this is deliberately not a SQLite database"
+        corrupt_path.write_bytes(original_bytes)
+
+        with patch.object(kb, "DATABASE_FILE", corrupt_path):
+            with self.assertRaises(sqlite3.DatabaseError):
+                kb.initialise_database()
+
+        self.assertEqual(corrupt_path.read_bytes(), original_bytes)
 
 
 if __name__ == "__main__":

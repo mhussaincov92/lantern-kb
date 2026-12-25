@@ -54,13 +54,12 @@ SQLite database is created at its independently configured path. The source
 documents remain wherever `paths.documents_directory` points.
 
 PyInstaller builds are platform-specific: create the Windows executable on
-Windows. This is packaging preparation, not a release-certified binary yet.
-Windows CI now exercises first-run configuration/database creation, independent
-source and database paths, PDF/DOCX/HTML/EPUB ingestion, restoration from a
-separate SQLite backup after source-file deletion, an in-flight reindex during
-shutdown, and shutdown during an active chat stream. These are automated smoke
-tests, not release certification or a substitute for final host-specific
-acceptance. Keep the JSON
+Windows. The current `fix/reindex-cache-readiness` branch has passed the
+Windows Python 3.11 regression suite (89 tests) and the Windows packaged
+executable smoke checks, including PDF/DOCX ingestion, SQLite backup recovery,
+and restart persistence. See the current verification record in
+`JOB1_IMPLEMENTATION_PLAN.md`. These are automated CI checks, not release
+certification or a substitute for final host-specific acceptance. Keep the JSON
 and SQLite files outside the executable so settings and imported data survive
 executable upgrades.
 
@@ -208,7 +207,32 @@ The proxy listens on all interfaces by default. Anyone who can reach it can use 
 
 Changing the document source directory never deletes previously imported SQLite records. SQLite remains authoritative even when the configured source directory is empty, moved, or erased. If the database itself is lost but the original documents still exist, point `documents_directory` at them and run `/reindex` to rebuild the database. Changing `database_file` points the service at a different database; it does not move or copy the old database. Treat that as selecting a different knowledge store, not as a routine path change.
 
-The first run creates `lantern_kb.json` if it is missing. An existing configuration is never overwritten. A malformed configuration produces a clear startup error instead of silently resetting settings. Upstream URLs must be absolute HTTP(S) URLs with a hostname; embedded URL credentials and fragments are rejected. Empty optional chat/model-list URLs select the Ollama defaults. Invalid setting types, non-finite timeout values, empty model names, and out-of-range retrieval settings fail at startup rather than surfacing later as confusing request failures.
+The first run creates `lantern_kb.json` if it is missing. The complete starter
+file is prepared before being published, and the final create-if-absent step is
+atomic: simultaneous first launches cannot overwrite one another's completed
+configuration. An existing configuration is never overwritten. A malformed
+configuration produces a clear startup error instead of silently resetting
+settings. Upstream URLs must be absolute HTTP(S) URLs with a hostname; embedded
+URL credentials and fragments are rejected. Empty optional chat/model-list URLs
+select the Ollama defaults. Invalid setting types, non-finite timeout values,
+empty model names, and out-of-range retrieval settings fail at startup rather
+than surfacing later as confusing request failures.
+
+### One running LanternKB instance per database
+
+Only one LanternKB service process may use a given configured SQLite database
+at a time. At startup the service obtains an operating-system-managed lock next
+to the database. If another LanternKB instance already owns that database, the
+new instance stops with a clear error instead of starting with a separate,
+potentially stale in-memory cache.
+
+The small `.lantern-kb.lock` marker file beside the database may remain after
+LanternKB shuts down. That is normal: the operating system releases the actual
+lock automatically when the owning process exits, including after a crash.
+The marker file is not the database, is not a backup, and should not be
+manually deleted while LanternKB is running. To run a second instance, give it
+a different `paths.database_file` value and therefore a separate knowledge
+store.
 
 Important configuration fields:
 

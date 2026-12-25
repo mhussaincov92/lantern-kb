@@ -1,13 +1,25 @@
 """Tests for LanternKB's editable runtime configuration."""
 
 import json
+import multiprocessing
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import lantern_kb as kb
+
+
+def _hold_database_lock_in_child(database_path, acquired, release):
+    lock = kb.DatabaseProcessLock(Path(database_path))
+    try:
+        lock.acquire()
+        acquired.set()
+        release.wait(timeout=15)
+    finally:
+        lock.release()
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
@@ -118,6 +130,79 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 "docs",
             )
             self.assertEqual(created["server"]["port"], 8080)
+
+
+    def test_concurrent_first_run_creates_one_complete_config_without_overwrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            barrier = threading.Barrier(8)
+            errors = []
+
+            def create_config():
+                try:
+                    barrier.wait(timeout=5)
+                    kb.ensure_config_file()
+                except Exception as exc:
+                    errors.append(exc)
+
+            with patch.object(kb, "CONFIG_FILE", config_path):
+                workers = [
+                    threading.Thread(target=create_config, daemon=True)
+                    for _ in range(8)
+                ]
+                for worker in workers:
+                    worker.start()
+                for worker in workers:
+                    worker.join(timeout=10)
+
+            self.assertFalse(
+                any(worker.is_alive() for worker in workers),
+                "concurrent config creators did not finish",
+            )
+            self.assertEqual(errors, [])
+            created = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(created["server"]["port"], 8080)
+            self.assertEqual(
+                list(Path(temporary).glob("lantern_kb.json.*.tmp")),
+                [],
+                "temporary config files should be cleaned up",
+            )
+
+    def test_database_process_lock_rejects_second_process_and_releases_after_exit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database_path = Path(temporary) / "knowledge.sqlite3"
+            context = multiprocessing.get_context("spawn")
+            acquired = context.Event()
+            release = context.Event()
+            process = context.Process(
+                target=_hold_database_lock_in_child,
+                args=(str(database_path), acquired, release),
+            )
+            process.start()
+            try:
+                self.assertTrue(
+                    acquired.wait(timeout=10),
+                    f"child process did not acquire lock (exit code {process.exitcode})",
+                )
+                second_lock = kb.DatabaseProcessLock(database_path)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "already in use"):
+                        second_lock.acquire()
+                finally:
+                    second_lock.release()
+            finally:
+                release.set()
+                process.join(timeout=10)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+
+            self.assertEqual(process.exitcode, 0)
+            # The marker file remains, but the operating system releases the
+            # actual lock when its owning process exits.
+            after_exit = kb.DatabaseProcessLock(database_path)
+            after_exit.acquire()
+            after_exit.release()
 
     def test_existing_config_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as temporary:
