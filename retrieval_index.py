@@ -1,0 +1,455 @@
+"""Derived, rebuildable SQLite FTS5 index for LanternKB retrieval.
+
+SQLite documents/chunks remain authoritative. This module owns only the
+lexical side index and its restartable build state; it never reads source files
+or contacts an embedding provider.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import sqlite3
+from typing import Callable, Iterator
+
+INDEX_VERSION = 1
+FTS_TABLE = "chunks_fts"
+STATE_TABLE = "retrieval_index_state"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def initialise_schema(db: sqlite3.Connection) -> None:
+    """Create only the small state table; FTS5 is feature-probed separately."""
+    db.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {STATE_TABLE} (
+            singleton_id       INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+            index_version      INTEGER NOT NULL,
+            embedding_model    TEXT NOT NULL,
+            status             TEXT NOT NULL CHECK (
+                status IN ('building', 'ready', 'dirty', 'unsupported', 'degraded')
+            ),
+            last_chunk_id      INTEGER NOT NULL DEFAULT 0,
+            indexed_rows       INTEGER NOT NULL DEFAULT 0,
+            expected_rows      INTEGER NOT NULL DEFAULT 0,
+            started_at         TEXT,
+            ready_at           TEXT,
+            updated_at         TEXT NOT NULL,
+            error_category     TEXT
+        )
+        """
+    )
+
+
+def _table_exists(db: sqlite3.Connection, table_name: str) -> bool:
+    row = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _fts5_available(db: sqlite3.Connection) -> bool:
+    """Probe the actual SQLite runtime without leaving a permanent object."""
+    probe_name = "lantern_fts5_capability_probe"
+    try:
+        db.execute(
+            f"CREATE VIRTUAL TABLE temp.{probe_name} USING fts5(probe_text)"
+        )
+        db.execute(f"DROP TABLE temp.{probe_name}")
+        return True
+    except sqlite3.Error:
+        try:
+            db.execute(f"DROP TABLE IF EXISTS temp.{probe_name}")
+        except sqlite3.Error:
+            pass
+        return False
+
+
+def _fts_row_count(db: sqlite3.Connection) -> int:
+    return int(db.execute(f"SELECT COUNT(*) FROM {FTS_TABLE}").fetchone()[0])
+
+
+def _chunk_row_count(db: sqlite3.Connection, embedding_model: str) -> int:
+    return int(
+        db.execute(
+            "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?",
+            (embedding_model,),
+        ).fetchone()[0]
+    )
+
+
+def _state_row(db: sqlite3.Connection):
+    return db.execute(
+        f"SELECT * FROM {STATE_TABLE} WHERE singleton_id = 1"
+    ).fetchone()
+
+
+def _write_state(
+    db: sqlite3.Connection,
+    *,
+    embedding_model: str,
+    status: str,
+    last_chunk_id: int = 0,
+    indexed_rows: int = 0,
+    expected_rows: int = 0,
+    started_at: str | None = None,
+    ready_at: str | None = None,
+    error_category: str | None = None,
+) -> None:
+    now = _utc_now()
+    db.execute(
+        f"""
+        INSERT INTO {STATE_TABLE} (
+            singleton_id, index_version, embedding_model, status,
+            last_chunk_id, indexed_rows, expected_rows, started_at,
+            ready_at, updated_at, error_category
+        )
+        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(singleton_id) DO UPDATE SET
+            index_version = excluded.index_version,
+            embedding_model = excluded.embedding_model,
+            status = excluded.status,
+            last_chunk_id = excluded.last_chunk_id,
+            indexed_rows = excluded.indexed_rows,
+            expected_rows = excluded.expected_rows,
+            started_at = excluded.started_at,
+            ready_at = excluded.ready_at,
+            updated_at = excluded.updated_at,
+            error_category = excluded.error_category
+        """,
+        (
+            INDEX_VERSION,
+            embedding_model,
+            status,
+            int(last_chunk_id),
+            int(indexed_rows),
+            int(expected_rows),
+            started_at,
+            ready_at,
+            now,
+            error_category,
+        ),
+    )
+
+
+def mark_dirty(db: sqlite3.Connection, embedding_model: str) -> bool:
+    """Invalidate a ready/building index inside the caller's chunk transaction."""
+    state = _state_row(db)
+    if state is None or state["embedding_model"] != embedding_model:
+        return False
+    if state["index_version"] != INDEX_VERSION:
+        return False
+    if state["status"] not in {"ready", "building"}:
+        return False
+    db.execute(
+        f"""
+        UPDATE {STATE_TABLE}
+        SET status = 'dirty', updated_at = ?, error_category = 'chunk_set_changed'
+        WHERE singleton_id = 1
+        """,
+        (_utc_now(),),
+    )
+    return True
+
+
+def get_status(connection_factory: Callable[[], object]) -> dict[str, object] | None:
+    """Return value-free index state for diagnostics; absent means not built."""
+    try:
+        with connection_factory() as db:
+            initialise_schema(db)
+            row = _state_row(db)
+            if row is None:
+                return None
+            return {
+                "index_version": int(row["index_version"]),
+                "embedding_model": str(row["embedding_model"]),
+                "status": str(row["status"]),
+                "last_chunk_id": int(row["last_chunk_id"]),
+                "indexed_rows": int(row["indexed_rows"]),
+                "expected_rows": int(row["expected_rows"]),
+                "started_at": row["started_at"],
+                "ready_at": row["ready_at"],
+                "updated_at": str(row["updated_at"]),
+                "error_category": row["error_category"],
+            }
+    except sqlite3.Error:
+        return {"status": "degraded", "error_category": "state_read_failed"}
+
+
+def _create_fts_table(db: sqlite3.Connection) -> None:
+    db.execute(f"DROP TABLE IF EXISTS {FTS_TABLE}")
+    db.execute(
+        f"""
+        CREATE VIRTUAL TABLE {FTS_TABLE} USING fts5(
+            chunk_text,
+            document_id UNINDEXED,
+            chunk_number UNINDEXED,
+            start_offset UNINDEXED,
+            end_offset UNINDEXED,
+            tokenize = 'unicode61 remove_diacritics 2'
+        )
+        """
+    )
+
+
+def _record_failure(
+    connection_factory: Callable[[], object],
+    embedding_model: str,
+    error_category: str,
+) -> None:
+    try:
+        with connection_factory() as db:
+            initialise_schema(db)
+            existing = _state_row(db)
+            _write_state(
+                db,
+                embedding_model=embedding_model,
+                status="degraded",
+                last_chunk_id=int(existing["last_chunk_id"]) if existing else 0,
+                indexed_rows=int(existing["indexed_rows"]) if existing else 0,
+                expected_rows=int(existing["expected_rows"]) if existing else 0,
+                started_at=existing["started_at"] if existing else _utc_now(),
+                ready_at=None,
+                error_category=error_category[:80],
+            )
+    except sqlite3.Error:
+        # The caller still gets a generic degraded result. Never replace or
+        # delete authoritative documents/chunks while reporting index failure.
+        pass
+
+
+def ensure_index(
+    connection_factory: Callable[[], object],
+    embedding_model: str,
+    *,
+    batch_size: int = 256,
+    max_batches: int | None = None,
+) -> dict[str, object]:
+    """Build/resume the FTS5 index from SQLite chunks in bounded transactions.
+
+    The caller must hold LanternKB's existing ingestion exclusion lock when
+    this function is used in the running service. max_batches is primarily
+    useful for cooperative maintenance and deterministic restart tests.
+    """
+    if not isinstance(embedding_model, str) or not embedding_model.strip():
+        raise ValueError("embedding_model must be a non-empty string")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if max_batches is not None and (
+        isinstance(max_batches, bool) or not isinstance(max_batches, int) or max_batches < 1
+    ):
+        raise ValueError("max_batches must be a positive integer when supplied")
+
+    model_name = embedding_model.strip()
+    batches_committed = 0
+    resumed = False
+
+    try:
+        with connection_factory() as db:
+            initialise_schema(db)
+            if not _fts5_available(db):
+                expected = _chunk_row_count(db, model_name)
+                _write_state(
+                    db,
+                    embedding_model=model_name,
+                    status="unsupported",
+                    expected_rows=expected,
+                    started_at=_utc_now(),
+                    error_category="fts5_unavailable",
+                )
+                return {
+                    "status": "unsupported",
+                    "embedding_model": model_name,
+                    "indexed_rows": 0,
+                    "expected_rows": expected,
+                    "error_category": "fts5_unavailable",
+                }
+
+            expected_rows = _chunk_row_count(db, model_name)
+            state = _state_row(db)
+            has_fts = _table_exists(db, FTS_TABLE)
+            fts_count = _fts_row_count(db) if has_fts else -1
+
+            if (
+                state is not None
+                and has_fts
+                and int(state["index_version"]) == INDEX_VERSION
+                and state["embedding_model"] == model_name
+                and state["status"] == "ready"
+                and int(state["expected_rows"]) == expected_rows
+                and int(state["indexed_rows"]) == expected_rows
+                and fts_count == expected_rows
+            ):
+                return {
+                    "status": "ready",
+                    "embedding_model": model_name,
+                    "indexed_rows": expected_rows,
+                    "expected_rows": expected_rows,
+                    "already_ready": True,
+                    "resumed": False,
+                    "error_category": None,
+                }
+
+            if (
+                state is not None
+                and has_fts
+                and int(state["index_version"]) == INDEX_VERSION
+                and state["embedding_model"] == model_name
+                and state["status"] == "building"
+                and int(state["expected_rows"]) == expected_rows
+                and int(state["indexed_rows"]) == fts_count
+                and 0 <= int(state["indexed_rows"]) <= expected_rows
+            ):
+                cursor_id = int(state["last_chunk_id"])
+                indexed_rows = int(state["indexed_rows"])
+                started_at = state["started_at"] or _utc_now()
+                resumed = True
+            else:
+                db.execute("BEGIN IMMEDIATE")
+                _create_fts_table(db)
+                cursor_id = 0
+                indexed_rows = 0
+                started_at = _utc_now()
+                _write_state(
+                    db,
+                    embedding_model=model_name,
+                    status="building",
+                    last_chunk_id=0,
+                    indexed_rows=0,
+                    expected_rows=expected_rows,
+                    started_at=started_at,
+                    error_category=None,
+                )
+                db.commit()
+
+        while True:
+            with connection_factory() as db:
+                db.execute("BEGIN IMMEDIATE")
+                rows = db.execute(
+                    """
+                    SELECT
+                        c.id,
+                        c.document_id,
+                        c.chunk_number,
+                        c.start_offset,
+                        c.end_offset,
+                        substr(
+                            d.extracted_text,
+                            c.start_offset + 1,
+                            c.end_offset - c.start_offset
+                        ) AS chunk_text
+                    FROM chunks AS c
+                    JOIN documents AS d ON d.id = c.document_id
+                    WHERE c.embedding_model = ? AND c.id > ?
+                    ORDER BY c.id
+                    LIMIT ?
+                    """,
+                    (model_name, cursor_id, batch_size),
+                ).fetchall()
+
+                if not rows:
+                    actual_expected = _chunk_row_count(db, model_name)
+                    actual_indexed = _fts_row_count(db)
+                    if (
+                        actual_expected != expected_rows
+                        or actual_indexed != expected_rows
+                        or indexed_rows != expected_rows
+                    ):
+                        raise RuntimeError("index_row_count_mismatch")
+                    db.execute(f"INSERT INTO {FTS_TABLE}({FTS_TABLE}) VALUES('integrity-check')")
+                    _write_state(
+                        db,
+                        embedding_model=model_name,
+                        status="ready",
+                        last_chunk_id=cursor_id,
+                        indexed_rows=indexed_rows,
+                        expected_rows=expected_rows,
+                        started_at=started_at,
+                        ready_at=_utc_now(),
+                        error_category=None,
+                    )
+                    db.commit()
+                    return {
+                        "status": "ready",
+                        "embedding_model": model_name,
+                        "indexed_rows": indexed_rows,
+                        "expected_rows": expected_rows,
+                        "already_ready": False,
+                        "resumed": resumed,
+                        "error_category": None,
+                    }
+
+                for row in rows:
+                    start_offset = int(row["start_offset"])
+                    end_offset = int(row["end_offset"])
+                    chunk_text = row["chunk_text"]
+                    if (
+                        start_offset < 0
+                        or end_offset <= start_offset
+                        or not isinstance(chunk_text, str)
+                        or len(chunk_text) != end_offset - start_offset
+                    ):
+                        raise RuntimeError("invalid_chunk_offsets")
+
+                    row_id = int(row["id"])
+                    db.execute(
+                        f"DELETE FROM {FTS_TABLE} WHERE rowid = ?",
+                        (row_id,),
+                    )
+                    db.execute(
+                        f"""
+                        INSERT INTO {FTS_TABLE} (
+                            rowid, chunk_text, document_id, chunk_number,
+                            start_offset, end_offset
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            row_id,
+                            chunk_text,
+                            int(row["document_id"]),
+                            int(row["chunk_number"]),
+                            start_offset,
+                            end_offset,
+                        ),
+                    )
+
+                cursor_id = int(rows[-1]["id"])
+                indexed_rows += len(rows)
+                state_update = db.execute(
+                    f"""
+                    UPDATE {STATE_TABLE}
+                    SET last_chunk_id = ?, indexed_rows = ?, updated_at = ?,
+                        error_category = NULL
+                    WHERE singleton_id = 1 AND status = 'building'
+                    """,
+                    (cursor_id, indexed_rows, _utc_now()),
+                )
+                if state_update.rowcount != 1:
+                    raise RuntimeError("index_build_state_lost")
+                db.commit()
+
+            batches_committed += 1
+            if max_batches is not None and batches_committed >= max_batches:
+                return {
+                    "status": "building",
+                    "embedding_model": model_name,
+                    "indexed_rows": indexed_rows,
+                    "expected_rows": expected_rows,
+                    "already_ready": False,
+                    "resumed": resumed,
+                    "error_category": None,
+                }
+
+    except Exception as exc:
+        category = type(exc).__name__
+        _record_failure(connection_factory, model_name, category)
+        return {
+            "status": "degraded",
+            "embedding_model": model_name,
+            "error_category": category,
+        }
