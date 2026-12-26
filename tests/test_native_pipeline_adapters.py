@@ -384,6 +384,17 @@ class EmbeddingAdapterTests(unittest.TestCase):
 
     def test_async_embedding_pipeline_uses_openai_adapter_and_v1_base_url(self):
         async def run():
+            response_body = json.dumps({
+                "data": [{"index": 0, "embedding": [0.0, 3.0, 4.0]}]
+            }).encode("utf-8")
+
+            class AsyncResponseBody(httpx.AsyncByteStream):
+                async def __aiter__(self):
+                    yield response_body
+
+                async def aclose(self):
+                    return None
+
             async def handler(request):
                 self.assertEqual(request.url.path, "/v1/embeddings")
                 self.assertEqual(
@@ -392,7 +403,11 @@ class EmbeddingAdapterTests(unittest.TestCase):
                 )
                 return httpx.Response(
                     200,
-                    json={"data": [{"index": 0, "embedding": [0.0, 3.0, 4.0]}]},
+                    headers={
+                        "Content-Length": str(len(response_body)),
+                        "Content-Encoding": "identity",
+                    },
+                    stream=AsyncResponseBody(),
                 )
 
             with (
