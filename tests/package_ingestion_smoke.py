@@ -78,7 +78,7 @@ def create_searchable_pdf(path: Path, text: str) -> None:
         escaped = value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         commands.append(f"BT /F1 {size} Tf {x} {y} Td ({escaped}) Tj ET")
     stream = DecodedStreamObject()
-    stream.set_data("\\n".join(commands).encode("ascii"))
+    stream.set_data("\n".join(commands).encode("ascii"))
     page[NameObject("/Contents")] = writer._add_object(stream)
     with path.open("wb") as handle:
         writer.write(handle)
@@ -173,10 +173,10 @@ def main() -> int:
         encoding="utf-8",
     )
     (docs / "packaged-reference.csv").write_text(
-        "Product,Quantity\\nApples,12\\n", encoding="utf-8", newline=""
+        "Product,Quantity\nApples,12\n", encoding="utf-8", newline=""
     )
     (docs / "packaged-reference.md").write_text(
-        "# Inventory\\n\\n| Product | Quantity |\\n| --- | ---: |\\n| Apples | 12 |\\n",
+        "# Inventory\n\n| Product | Quantity |\n| --- | ---: |\n| Apples | 12 |\n",
         encoding="utf-8",
     )
     with zipfile.ZipFile(docs / "packaged-reference.epub", "w", zipfile.ZIP_DEFLATED) as book:
