@@ -2533,7 +2533,12 @@ def extract_file_text(path: Path) -> str:
         return _extract_epub_text(path)
 
     if extension == ".pdf":
-        result = structured_extraction.extract_pdf(path, max_pages=PDF_MAX_PAGES)
+        result = structured_extraction.extract_pdf(
+            path,
+            max_pages=PDF_MAX_PAGES,
+            max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+            reader_factory=PdfReader,
+        )
         return structured_extraction.serialize_extraction(
             result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
         )
