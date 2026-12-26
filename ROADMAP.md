@@ -1,12 +1,12 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priority 1 (fix packaged hybrid retrieval test) is complete on `feature/native-pipeline-adapters`; Priority 2 (finish structured extraction) remains incomplete and is the next priority.
+> **Status:** Active roadmap. Priorities 1 (fix packaged hybrid retrieval test) and 2 (finish structured extraction) are complete on `feature/native-pipeline-adapters`; Priority 3 (SQLite structural metadata) remains incomplete and has not been started.
 >
 > **Status date:** 2026-12-26.
 >
-> **Current implementation baseline:** `feature/native-pipeline-adapters`, commit `2ae145699e6aa8dbf68d3390f11d82aa641e7637` (subsequent commits on this branch are documentation-only).
+> **Current implementation baseline:** `feature/native-pipeline-adapters`, Priority 2 implementation commit `b5ff42e843bb39585244597e4651602c8cd7518b` (followed by this documentation handover).
 >
-> **Latest verified CI:** GitHub Actions run [#384](https://github.com/mhussaincov92/lantern-kb/actions/runs/52003788260) — 385 Windows tests, 9/9 provider-combination jobs, and the Windows packaged integration job all passed.
+> **Latest verified CI:** GitHub Actions run [#389](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868) — 401 Windows tests, 9/9 provider-combination jobs, and the Windows packaged executable, ingestion/restart, persistence, and safe-update checks all passed.
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
@@ -45,7 +45,7 @@ Do table-aware extraction before OCR. OCR is a separate, later workstream. Do no
 The agreed eight-priority delivery order is authoritative. The original nine-step executive decision plan in Section 2 and the ten-phase technical plan later in this document are retained as supporting engineering guidance; they must not rename, reorder, regroup, or redefine these eight priorities.
 
 1. **Fix packaged hybrid retrieval test — COMPLETE on `feature/native-pipeline-adapters`.** The packaged Hybrid RRF regression was fixed during adapter-development Stage 6 (`cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`) and is covered by successful Windows CI run #384. Adapter modularity itself is a separate supporting milestone, not a numbered priority.
-2. **Finish structured extraction — INCOMPLETE; next priority.** The structured result, serializer, importer integration, and format-specific parsing foundations exist. The result/block contract and remaining source-format acceptance work are not complete. See Section 3.3.
+2. **Finish structured extraction — COMPLETE on `feature/native-pipeline-adapters`.** The common in-memory result/block contract, source identity/hash and contract versions, available page/section provenance, consistent warnings, and format-specific structural acceptance work are complete and verified by Windows run #389. See Section 3.3.
 3. **SQLite structural metadata — INCOMPLETE.** Generic ordered block persistence, source-specific extraction provenance, a complete extraction-profile fingerprint, and safe profile-aware reprocessing remain outstanding. Image-specific asset/occurrence records already exist.
 4. **Row-aware chunking — NOT STARTED.** The current chunker still uses character windows; it does not use persisted table-row boundaries or preserve row context across chunks.
 5. **Native PDF tables — PARTIAL FOUNDATION.** The current implementation conservatively recognises repeated aligned native-text rows. A dedicated, evaluated PDF-table implementation and multi-page continuity remain outstanding.
@@ -53,7 +53,7 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 7. **Local OCR — NOT STARTED.** No OCR engine is invoked or bundled. Any implementation must remain local/offline, bounded, provenance-aware, and native-text-first; mixed-page refinement follows the basic local OCR path.
 8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed in run #384. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
-Priority status is evidence-based and branch-specific. Priority 1 is complete; Priority 2 is the next priority but is not authorised to start until the user gives the next instruction. The detailed plans remain implementation guidance subordinate to this exact list.
+Priority status is evidence-based and branch-specific. Priorities 1 and 2 are complete on this development branch. Priority 3 is the next listed item but remains incomplete and was not started as part of Priority 2. Completion of Priority 2 does not authorise work on Priority 3. The detailed plans remain implementation guidance subordinate to this exact list.
 
 ## 3. Verified current baseline
 
@@ -88,29 +88,49 @@ The following observations were checked against the planning baseline above. The
 
 ### 3.3 Current implementation snapshot on `feature/native-pipeline-adapters` (26 December 2026)
 
-This snapshot was checked against commit `2ae145699e6aa8dbf68d3390f11d82aa641e7637`. It supersedes the pre-implementation observations in Section 3.1 where they conflict.
+This snapshot was checked against Priority 2 implementation commit `b5ff42e843bb39585244597e4651602c8cd7518b`. It supersedes the pre-implementation observations in Section 3.1 where they conflict.
 
 #### Structured extraction foundation already present
 
-- `structured_extraction.py` is imported by the main application and is used by `extract_file_result()`; the document importer consumes the structured result and serializes it before storing canonical text.
-- The current internal model contains `ExtractionResult`, `TextBlock`, `TableBlock`, `ImageBlock`, `ImageAsset`, and serialized image-occurrence offsets. The serializer emits deterministic, bounded canonical text. Existing document/chunk offsets continue to refer to that canonical text.
-- The current block union is limited to text, table, and image blocks. `ExtractionResult` carries ordered blocks, string warnings, and unique image assets, but it does not yet carry a complete source identity/hash, extractor profile, serializer/schema version, or aggregate provenance contract.
-- DOCX extraction walks body content in reading order and emits paragraphs, tables, and embedded pictures. Tests prove paragraph/table interleaving, preservation of empty cell positions, and that only explicitly marked header rows are treated as headers.
-- HTML extraction retains reading order and structured tables, including captions, header relationships, empty/ragged positions, and rowspan/colspan expansion. Script/style/navigation content remains excluded; source-local image information can be associated without downloading remote resources.
-- CSV extraction preserves logical records, quoted commas/newlines, ragged rows, and empty positions. The default is headerless; treating the first record as a header is an explicit configuration choice.
-- Markdown extraction recognises GFM-style pipe tables with a delimiter row, preserves alignment, handles escaped pipes and inline code, and avoids interpreting fenced code or ordinary prose pipes as tables.
-- EPUB chapters use the HTML structured extractor and preserve chapter order and embedded-image context.
-- PDF extraction preserves native text and includes a conservative heuristic that recognises repeated, consistently aligned multi-cell native-text rows as headerless tables. This is not yet a dedicated, evaluated PDF table-layout engine and does not provide cross-page table continuity.
-- Standalone image formats are routed through an image-asset extraction path. Original image bytes and source-linked occurrences are stored; image OCR and visual interpretation are not implemented.
-- SQLite currently stores canonical document text, source-file metadata, chunks/embeddings, and dedicated `image_assets`/`image_occurrences` records. Image occurrences retain text offsets and source/location/context metadata.
+- `structured_extraction.py` is imported by the main application and used by `extract_file_result()`; the importer serializes the result before storing canonical text. The deterministic canonical serializer and its output have been kept stable through Priority 2.
+- The shared immutable in-memory model consists of `ExtractionResult`, `TextBlock`, `TableBlock`, `ImageBlock`, `ImageAsset`, `ExtractionWarning`, `PageSpan`, and serialized image-occurrence offsets. Text, table, and image blocks expose consistent optional one-based `page_number`, hierarchical `section_path`, and source `location` fields. Result block order is the authoritative source reading order. Results validate blocks/provenance, normalise legacy string warnings, and deduplicate content-addressed image assets.
+- Each result returned by the main extraction entry point carries in-memory source identity, a SHA-256 digest of the source bytes, block-schema version, and canonical-serializer version. The digest is streamed in bounded chunks. These fields are not stored in SQLite and are not used as a reprocessing fingerprint.
+- `ExtractionWarning` provides a stable code, readable message, `warning`/`error` severity, and source location. DOCX image relationship/part/format failures, HTML unresolved images and unclosed tables, CSV ragged records, PDF image enumeration/extraction failures, image size/occurrence limits, and unavailable source hashes have typed diagnostics. Older warning strings are normalised to `extraction.general_warning`.
+- `PageSpan` maps one-based source pages to character offsets in canonical text. It is in-memory provenance only. Text-only PDFs still serialize as the same combined text with the same single newline between non-empty pages; page spans describe those unchanged offsets. Native-PDF text/table/image blocks carry page numbers where the extractor returns individual blocks.
+- DOCX extraction preserves body paragraph/table order and heading hierarchy. Empty cells remain in their original grid positions. Horizontal/vertical merged cells retain their value once, leave covered positions empty, and expose merge geometry. Only rows explicitly marked by Word are treated as headers. Nested tables are retained as separate blocks with their parent table/row/column location and source-confirmed headers. A warning explicitly records that exact interleaving with paragraphs inside the same parent cell is approximate. Embedded images retain alt text, captions, section and context; unusable image parts produce typed warnings.
+- HTML keeps its original text-block grouping, so heading metadata does not introduce new canonical-text separators. It attaches hierarchical heading paths and source locations to text, tables and images; tables retain captions, header relationships, empty/ragged positions and rowspan/colspan geometry. Local image resolution failures and unclosed tables produce typed warnings. Script/style/navigation content remains excluded and remote images are not fetched.
+- CSV preserves logical records, quoted commas/newlines, ragged rows and empty positions. Short records are padded without shifting columns and emit `csv.ragged_rows`. Header inference remains disabled unless explicitly configured.
+- Markdown retains GFM pipe-table recognition, alignment, escaped pipes, inline-code handling and fenced-code exclusions. Text/table blocks now include source line ranges and section paths without changing the existing canonical table serialization.
+- EPUB chapters continue through the shared HTML extractor, preserving chapter order and chapter/image context.
+- PDF extraction retains native text and the existing conservative aligned-row table heuristic. It is not a dedicated PDF table-layout engine and has no cross-page table continuity.
+- Standalone image formats continue to retain original image bytes and source-linked occurrences. Image OCR and visual interpretation are not implemented.
+- SQLite still stores canonical document text, source-file metadata, chunks/embeddings, and its existing `image_assets`/`image_occurrences` records. This priority added no generic persisted block table, database migration, persistent extraction-profile fingerprint, or durable page/section metadata. Those remain Priority 3. Row-aware chunking remains Priority 4.
 
 #### Priority 2 — Finish structured extraction
 
-**Status: INCOMPLETE; next priority.** The existence of the module and its 22 focused tests is evidence of a working foundation, not completion of the structured-extraction priority. Remaining Priority 2 work includes:
+**Status: COMPLETE on `feature/native-pipeline-adapters` (26 December 2026).** The common in-memory extraction contract, source identity/hash and contract versions, available page/section provenance, parser warning model, and format-specific acceptance work have been implemented and verified by Windows run [#389](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868).
 
-1. Finish and document the common block/result contract: stable warning codes/severity, consistent reading-order and page/section provenance, and clearly defined heading/list/page-boundary semantics where the source exposes them. Complete the result-level source identity/hash and serializer/schema-version contract without inventing source structure.
-2. Add the missing structural acceptance cases across formats, including DOCX nested/merged-table behaviour and other source-specific edge cases, HTML multi-level headers/malformed input/alt-text cases, and format-to-format consistency for empty cells, spans, and header certainty.
-3. Tighten cross-format structural consistency and document the guarantees and uncertainty exposed by the extractor, with focused regression coverage.
+Completed work:
+
+1. `ExtractionResult` and text/table/image blocks now have a consistent immutable contract, with source locations, one-based page numbers where available, and hierarchical section paths. The result carries in-memory source identity, source SHA-256, block-schema version, and canonical-serializer version. Source hashing is streamed to avoid loading the complete input into memory.
+2. Warnings now have stable codes, messages, severity and locations. Older plain-string warnings are normalised, preserving compatibility with callers that still construct a result with strings.
+3. DOCX preserves body reading order, heading hierarchy, empty cells, explicitly marked header rows, horizontal/vertical merge geometry, nested tables, image alt text, captions and context. Nested-table order inside the parent cell is explicitly identified as approximate by a warning rather than represented as exact.
+4. HTML keeps its pre-existing text-block grouping and canonical output while adding heading paths, table/image locations, captions, source-confirmed headers, spans, and warnings for unavailable images or unclosed tables.
+5. CSV preserves quoted logical records and column positions. Ragged rows are padded without shifting cells and produce a stable warning; first-row header handling remains explicit.
+6. Markdown blocks record source line ranges and heading paths while existing GFM table recognition and serialization behaviour remain stable. EPUB continues to use the shared HTML path and retains chapter context.
+7. Native PDF blocks expose page numbers where available. Text-only PDF output keeps the legacy combined text and page separator; in-memory `PageSpan` offsets map source pages back into that same canonical text. The existing aligned-row table heuristic remains limited in scope.
+8. Focused tests cover shared block/result validation, source hash/version metadata, DOCX heading paths and merged/nested tables, HTML heading/table/image/malformed-input cases, CSV ragged rows, Markdown line/section provenance, PDF page spans, Unicode image offsets, and provenance propagation through the importer image-limit pass.
+
+Known limitations (not represented as completed features):
+
+- Nested DOCX tables are emitted as located blocks after the enclosing table block. Their exact interleaving with paragraphs inside that parent cell is approximate and is flagged by a warning.
+- HTML table images retain alt text and row/column location, but their separate image occurrence objects are grouped with the table rather than interleaved as top-level blocks between individual cell contents.
+- Text-only PDF page spans are in-memory only. The native PDF table recogniser remains a conservative heuristic and does not provide cross-page continuity or a dedicated PDF table engine.
+- List structure is not yet a separate block type; where formats expose headings, section paths preserve hierarchy while canonical text grouping is retained for compatibility.
+- Source identity, source hash, block-schema version and serializer version are not persisted or used to trigger reprocessing. A durable extraction-profile fingerprint and persistent source provenance belong to Priority 3.
+- No generic SQLite structural metadata, schema migration, row-aware chunking, OCR engine, or visual image interpretation was added.
+
+Priority 2 completion does not authorise Priority 3. The SQLite schema, authoritative stored documents/embeddings, public API, and retrieval/chunking algorithms were not changed by this work.
 
 #### Priority 3 — SQLite structural metadata
 
@@ -125,9 +145,24 @@ The current chunker remains character-window based. Row-aware boundaries, durabl
 
 #### Focused test evidence
 
-- `tests/test_structured_extraction.py` currently contains 22 focused tests covering DOCX, HTML, CSV, Markdown, native PDF text/table heuristics, safe table serialization, and output-size limits.
-- These tests run as part of the full Windows suite. The latest verified full suite is 385 tests on Windows Python 3.11 in GitHub Actions run [#384](https://github.com/mhussaincov92/lantern-kb/actions/runs/52003788260).
-- This evidence does not claim that every remaining acceptance case in Priority 2 or the later phases has been implemented.
+- `tests/test_structured_extraction.py` contains **36 focused tests**. The six extraction-related Windows test groups passed: structured extraction (36), HTML/EPUB ingestion (10), DOCX archive safety (8), PDF safety (3), image ingestion (13), and document ingestion (9), for **79 focused tests** in total.
+- The exact focused and full regression commands are run by the Windows workflow in this order:
+
+```text
+uv run python -m unittest discover -s tests -p "test_structured_extraction.py" -v
+uv run python -m unittest discover -s tests -p "test_html_epub_ingestion.py" -v
+uv run python -m unittest discover -s tests -p "test_docx_archive_safety.py" -v
+uv run python -m unittest discover -s tests -p "test_pdf_safety.py" -v
+uv run python -m unittest discover -s tests -p "test_image_ingestion.py" -v
+uv run python -m unittest discover -s tests -p "test_document_ingestion.py" -v
+uv run python -m unittest discover -s tests -v
+```
+
+- GitHub Actions run [#389](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868), for final implementation commit `b5ff42e843bb39585244597e4651602c8cd7518b`, passed all **401/401 Windows Python 3.11 regression tests**, all **9/9** provider-combination jobs, and all six focused test groups.
+- The same run passed the Windows one-file PyInstaller build and executable verification, packaged PDF/DOCX ingestion, SQLite restart recovery and persistence checks, safe-update data-preservation check, and smoke-build artifact upload. The uploaded [LanternKB-windows-smoke-build artifact](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868/artifacts/17940855993) is 40,799,154 bytes. This is CI smoke evidence, not a product release or ARM64 certification.
+- Failed test runs are retained here. Run [#385](https://github.com/mhussaincov92/lantern-kb/actions/runs/52018506365) found a DOCX merged-cell identity bug caused by temporary Python wrapper IDs; commit `5ebf67f735690a208fae457785eac4667d37ad40` changed the lookup to use the underlying XML cell object. Run [#388](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020265388) found that a test expected Windows' short temporary path spelling rather than `Path.resolve()`'s canonical path; commit `b5ff42e843bb39585244597e4651602c8cd7518b` corrected the expectation. Run #389 passed the corrected code and tests.
+- Intermediate successful evidence is also retained: run [#386](https://github.com/mhussaincov92/lantern-kb/actions/runs/52018719438) passed 396 tests after the DOCX fix; run [#387](https://github.com/mhussaincov92/lantern-kb/actions/runs/52019275553) passed 397 tests after nested DOCX tables were added.
+- All automated tests and package checks used disposable temporary documents, folders, and databases. The user's live Acer database was not accessed. Native Windows ARM64, host-specific Acer acceptance, dedicated PDF table extraction, OCR, and a release remain unverified or out of scope.
 
 ## 4. Non-negotiable engineering rules
 
@@ -1045,7 +1080,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Portable packaging and architecture gates documented | Complete as requirements; all target architectures are not yet certified |
 | Priority 1 — Fix packaged hybrid retrieval test | **COMPLETE on this branch**; the Stage 6 packaged Hybrid RRF regression fix is commit `cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`; run #384 passed the 385-test Windows suite and packaged integration |
 | Phase 0 — baseline fixtures/evidence | Foundation present and exercised in CI; retain/add fixtures as remaining gaps are found |
-| Priority 2 — Finish structured extraction | **INCOMPLETE; next priority.** The structured result/serializer and current format parsers exist; common result/block contract and remaining source-format acceptance work are outstanding |
+| Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
 | Priority 3 — SQLite structural metadata | **INCOMPLETE.** Image-specific asset/occurrence persistence exists; generic ordered block metadata, per-source provenance, full extraction-profile fingerprint, and safe profile-aware reprocessing remain outstanding |
 | Priority 4 — Row-aware chunking | Not started; generic character-window chunking remains |
 | Priority 5 — Native PDF tables | Partial heuristic for repeated aligned native-text rows; a dedicated evaluated table implementation and multi-page continuity remain |
@@ -1054,6 +1089,27 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Priority 8 — Release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
 | Supporting milestone — adapter modularity and independent pipeline contracts | **Complete on this branch only**; seven stages, 385 Windows tests, 9/9 matrix jobs and packaged integration all passed in run #384. Not a numbered delivery priority |
 | Release/main integration | Not merged into `main`; no release has been made |
+
+### Priority 2 implementation and verification record — 26 December 2026
+
+**Branch:** `feature/native-pipeline-adapters`. **Final implementation commit:** `b5ff42e843bb39585244597e4651602c8cd7518b`.
+
+**Implementation commits (in order):**
+- `a54b7f030af801f3f6b6d5ea25df201528844784` — common extraction result/block metadata and typed warnings, format handling, focused tests, and focused extraction tests in the Windows workflow.
+- `5ebf67f735690a208fae457785eac4667d37ad40` — DOCX merged-cell identity fix, using the underlying XML cell object rather than a temporary wrapper ID.
+- `7b3f38b768c127660632c45086f786295ac44cc6` — nested DOCX table extraction, parent-cell location and ordering warning, and regression coverage.
+- `526f04649ce3e6deb5dbe3a6dc3287241ddcb533` — in-memory source identity/SHA-256 and block-schema/serializer-version metadata; importer propagation and tests.
+- `b5ff42e843bb39585244597e4651602c8cd7518b` — corrected the Windows path-normalisation test expectation.
+
+**Files changed:** `structured_extraction.py`, `lantern_kb.py`, `tests/test_structured_extraction.py`, `tests/test_image_ingestion.py`, and `.github/workflows/tests.yml`.
+
+**Exact verification:** the six focused commands are listed in Section 3.3; they passed 36 + 10 + 8 + 3 + 13 + 9 = **79 focused tests**. The full command `uv run python -m unittest discover -s tests -v` passed **401/401 tests** on Windows Python 3.11. GitHub Actions run [#389](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868) also passed all **9/9 provider pairwise jobs**.
+
+**Package verification in run #389:** Windows one-file PyInstaller build, executable production check, packaged PDF/DOCX ingestion and SQLite restart recovery, packaged persistence exercise, updater user-data preservation, and artifact upload all passed. Artifact: [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868/artifacts/17940855993), 40,799,154 bytes.
+
+**Failures and corrections:** run #385 exposed a DOCX merged-cell key bug; fixed in `5ebf67f735690a208fae457785eac4667d37ad40`. Run #388 exposed a Windows path spelling expectation in `test_unavailable_source_hash_is_reported_without_losing_result`; fixed in `b5ff42e843bb39585244597e4651602c8cd7518b`. Neither failure was hidden or resolved by weakening tests. Run #389 verified the corrected code and tests.
+
+**Scope and safety:** all tests and package jobs used disposable temporary files/databases; the live Acer database was not accessed. No generic persistent block table, SQLite migration, persistent extraction-profile fingerprint, row-aware chunker, dedicated PDF table engine, OCR, API route change, `main` merge, or release was included. Priority 3 remains unstarted.
 
 ---
 
