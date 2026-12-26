@@ -216,7 +216,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
 
             self.assertEqual(
                 result,
-                (base / "local-documents", external),
+                ((base / "local-documents").resolve(), external.resolve()),
             )
 
     def test_legacy_documents_directory_remains_supported(self):
@@ -228,7 +228,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 clear=True,
             ), patch.dict(os.environ, {}, clear=True):
                 result = kb._configured_document_directories(base)
-            self.assertEqual(result, (base / "legacy-documents",))
+            self.assertEqual(result, ((base / "legacy-documents").resolve(),))
 
     def test_empty_or_invalid_document_directory_lists_are_rejected(self):
         invalid_values = ([], ["docs", ""], ["docs", None], 123)
