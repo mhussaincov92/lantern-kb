@@ -4,6 +4,13 @@
 
 This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for imported document text, chunk metadata, and embeddings. **SQLite is the authoritative knowledge store.** Once documents have been imported, their extracted content, chunks, and embeddings remain in SQLite independently of the original files. The source documents are an additional import/rebuild source while they remain available.
 
+## Developer roadmap and coding-agent guardrails
+
+Before changing extraction, tables, PDF handling, OCR, chunking, or packaging, read [ROADMAP.md](ROADMAP.md) and [AGENTS.md](AGENTS.md). The roadmap records the agreed implementation order, data-preservation rules, migration requirements, offline test strategy, and portability gates so that future iterations do not have to reconstruct design decisions from old chat sessions.
+
+**Windows delivery is a product requirement:** releasable Windows functionality must work in the packaged one-file `LanternKB.exe`. New dependencies and OCR assets must be considered for offline bundling, licensing, supported CPU architectures, memory, and safe upgrades. A passing Python-only test run is not proof that the executable works.
+
+
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
