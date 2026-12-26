@@ -37,7 +37,7 @@ from pypdf.generic import (
 
 PDF_TEXT = "Packaged PDF ingestion preserves this searchable sentence."
 DOCX_TEXT = "Packaged DOCX ingestion preserves this searchable sentence."
-TABLE_TEXT = "Frozen executable table content | extracted successfully"
+TABLE_TEXT = '"Column 1"="Frozen executable table content" | "Column 2"="extracted successfully"'
 SHUTDOWN_TEXT = "Graceful shutdown preserves an in-flight embedding and SQLite commit."
 EMBEDDING = [1.0, 0.0, 0.0]
 
