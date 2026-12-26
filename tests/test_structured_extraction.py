@@ -130,7 +130,7 @@ class StructuredExtractionTests(unittest.TestCase):
         self.assertIn("Merged cells:", text)
         self.assertIn("spans 1 row(s) x 2 column(s)", text)
         self.assertIn("spans 2 row(s) x 1 column(s)", text)
-        self.assertIn('"Column 1"="" | "Region"="Costs" | "Quarter"="4"', text)
+        self.assertIn('"Region"="" | "Column 2"="Costs" | "Quarter"="4"', text)
         self.assertIn('"Quarter"=""', text)
 
     def test_html_ignores_script_content_and_keeps_empty_cells(self):
