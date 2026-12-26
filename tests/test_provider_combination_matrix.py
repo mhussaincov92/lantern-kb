@@ -43,7 +43,7 @@ _DIMENSIONS = (
 def _candidate(document_id: int) -> dict:
     return {
         "document_id": document_id,
-        "chunk_number": 0,
+        "chunk_number": 1,
         "start_offset": 0,
         "end_offset": 16,
         "cosine_score": 0.8,
