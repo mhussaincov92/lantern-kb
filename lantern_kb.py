@@ -5461,7 +5461,16 @@ def health() -> dict:
         # reported separately so an alive API with a broken cache is visible.
         "status": "ok",
         "readiness": (
-            "ready" if cache_ready or not RETRIEVAL_ENABLED else "degraded"
+            "ready"
+            if (
+                not RETRIEVAL_ENABLED
+                or (
+                    not EMBEDDING_QUERY_ENABLED
+                    and not HYBRID_RETRIEVAL_ENABLED
+                )
+                or cache_ready
+            )
+            else "degraded"
         ),
         "retrieval_enabled": RETRIEVAL_ENABLED,
         "embeddings_enabled": EMBEDDINGS_ENABLED,
