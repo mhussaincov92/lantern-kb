@@ -55,11 +55,13 @@ A client can use those routes without knowing that Lantern-KB performs retrieval
 
 ### Optional content-addressed image API
 
-The generic asset endpoint is:
+The generic asset extension provides three generic routes:
 
-`GET /v1/assets/{sha256}`
+- `GET /v1/assets?limit=100&offset=0` — a bounded, paginated catalogue of asset IDs, media types, byte sizes, occurrence counts, and relative URLs. It does not load or return image BLOBs.
+- `GET /v1/assets/{sha256}/metadata` — occurrence metadata such as document filename, chapter/member, section, alt text, caption, and nearby context. Local absolute source paths are not returned.
+- `GET /v1/assets/{sha256}` — the original image bytes for a stored SHA-256 asset address, with its verified media type, an ETag, and immutable cache semantics.
 
-It returns the original image bytes for a stored SHA-256 asset address, with its verified media type, an ETag, and immutable cache semantics. Repeated occurrences of one image still share one underlying asset. This endpoint is **disabled by default** because it exposes original imported image files to clients that can reach the service.
+Repeated occurrences of one image still share one underlying asset while keeping their separate provenance records. The entire asset extension is **disabled by default** because it exposes imported asset inventory and original image files to clients that can reach the service.
 
 Enable it in `lantern_kb.json`:
 
