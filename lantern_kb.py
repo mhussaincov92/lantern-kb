@@ -6853,7 +6853,10 @@ async def _chat_completions_response(request: Request):
     payload["messages"] = outgoing_messages
     payload.setdefault("stream", True)
     if PROVIDER_CHAT_REQUESTS_ENABLED:
-        payload = ACTIVE_CHAT_ADAPTER.prepare_chat_payload(payload)
+        try:
+            payload = ACTIVE_CHAT_ADAPTER.prepare_chat_payload(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     upstream_url = (
         CHAT_COMPLETIONS_URL
