@@ -186,6 +186,24 @@ class DurableImageIngestionTests(unittest.TestCase):
         self.assertIn("heart and its chambers", images[0].context_text)
         self.assertEqual(result.assets[0].data, PNG_BYTES)
 
+    def test_over_limit_standalone_image_keeps_metadata_and_warns_without_failing(self):
+        path = self.docs / "oversized.png"
+        path.write_bytes(PNG_BYTES)
+
+        result = structured_extraction.extract_standalone_image(path, max_bytes=8)
+        self.assertEqual(result.assets, ())
+        self.assertEqual(len(result.blocks), 1)
+        self.assertIsInstance(result.blocks[0], structured_extraction.ImageBlock)
+        self.assertEqual(result.blocks[0].alt_text, "oversized")
+        self.assertEqual(result.blocks[0].source_member, path.name)
+        self.assertTrue(any("asset limit" in warning for warning in result.warnings))
+
+        with patch.object(kb, "MAX_IMAGE_ASSET_BYTES", 8):
+            imported = kb.extract_file_result(path)
+        self.assertEqual(imported.assets, ())
+        self.assertEqual(len(imported.blocks), 1)
+        self.assertTrue(imported.warnings)
+
     def test_standalone_image_survives_source_deletion_and_database_reopen(self):
         path = self.docs / "heart_diagram.png"
         path.write_bytes(PNG_BYTES)
