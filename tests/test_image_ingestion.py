@@ -1,6 +1,7 @@
 """Durable image extraction, provenance, and SQLite retention tests."""
 
 import base64
+import hashlib
 import io
 import sqlite3
 from contextlib import closing
@@ -209,6 +210,29 @@ class DurableImageIngestionTests(unittest.TestCase):
         self.assertTrue(imported.warnings)
 
 
+
+    def test_import_entry_point_attaches_source_identity_hash_and_versions_in_memory(self):
+        path = self.docs / "source-provenance.txt"
+        raw = "Imported source – café".encode("utf-8")
+        path.write_bytes(raw)
+
+        result = kb.extract_file_result(path)
+
+        self.assertEqual(result.source_identity, path.resolve().as_posix())
+        self.assertEqual(result.source_sha256, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(
+            result.block_schema_version,
+            structured_extraction.EXTRACTION_BLOCK_SCHEMA_VERSION,
+        )
+        self.assertEqual(
+            result.serializer_version,
+            structured_extraction.CANONICAL_TEXT_SERIALIZER_VERSION,
+        )
+        self.assertEqual(
+            structured_extraction.serialize_extraction(result),
+            "Imported source – café",
+        )
+
     def test_page_spans_survive_the_importer_image_limit_pass(self):
         result = structured_extraction.ExtractionResult(
             blocks=(structured_extraction.TextBlock("Page content"),),
@@ -220,10 +244,18 @@ class DurableImageIngestionTests(unittest.TestCase):
                     location="PDF page 1",
                 ),
             ),
+            source_identity="C:/temporary/source.pdf",
+            source_sha256="a" * 64,
+            block_schema_version=structured_extraction.EXTRACTION_BLOCK_SCHEMA_VERSION,
+            serializer_version=structured_extraction.CANONICAL_TEXT_SERIALIZER_VERSION,
         )
 
         limited = kb._limit_image_extraction(result)
         self.assertEqual(limited.page_spans, result.page_spans)
+        self.assertEqual(limited.source_identity, result.source_identity)
+        self.assertEqual(limited.source_sha256, result.source_sha256)
+        self.assertEqual(limited.block_schema_version, result.block_schema_version)
+        self.assertEqual(limited.serializer_version, result.serializer_version)
 
 
     def test_standalone_image_survives_source_deletion_and_database_reopen(self):

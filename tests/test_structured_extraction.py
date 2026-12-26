@@ -1,5 +1,6 @@
 """Focused regression matrix for structured table extraction across formats."""
 
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -556,6 +557,67 @@ class StructuredExtractionTests(unittest.TestCase):
         serialized = extraction.serialize_extraction(result)
         self.assertIn("Nested table within table 1, row 1, column 1", serialized)
         self.assertIn('"Nested key"="Colour"', serialized)
+
+
+    def test_source_provenance_hash_and_contract_versions_do_not_change_canonical_text(self):
+        path = self.root / "source.txt"
+        raw = "Résumé – source\nSecond line".encode("utf-8")
+        path.write_bytes(raw)
+        result = extraction.ExtractionResult(
+            blocks=(extraction.TextBlock(raw.decode("utf-8")),)
+        )
+        original_text = extraction.serialize_extraction(result)
+
+        enriched = extraction.attach_source_provenance(path, result)
+
+        self.assertEqual(enriched.source_identity, path.resolve().as_posix())
+        self.assertEqual(enriched.source_sha256, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(
+            enriched.block_schema_version,
+            extraction.EXTRACTION_BLOCK_SCHEMA_VERSION,
+        )
+        self.assertEqual(
+            enriched.serializer_version,
+            extraction.CANONICAL_TEXT_SERIALIZER_VERSION,
+        )
+        self.assertEqual(extraction.serialize_extraction(enriched), original_text)
+
+    def test_unavailable_source_hash_is_reported_without_losing_result(self):
+        path = self.root / "missing-source.txt"
+        result = extraction.ExtractionResult(
+            blocks=(extraction.TextBlock("Already extracted text"),)
+        )
+
+        enriched = extraction.attach_source_provenance(path, result)
+
+        self.assertEqual(enriched.source_identity, path.as_posix())
+        self.assertEqual(enriched.source_sha256, "")
+        self.assertEqual(
+            [warning.code for warning in enriched.warnings],
+            ["source.sha256_unavailable"],
+        )
+        self.assertEqual(enriched.warnings[0].severity, "warning")
+        self.assertEqual(
+            extraction.serialize_extraction(enriched),
+            "Already extracted text",
+        )
+
+    def test_result_contract_versions_and_source_hash_are_validated(self):
+        with self.assertRaisesRegex(ValueError, "64-character SHA-256"):
+            extraction.ExtractionResult(
+                blocks=(),
+                source_sha256="not-a-digest",
+            )
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            extraction.ExtractionResult(
+                blocks=(),
+                block_schema_version=0,
+            )
+        with self.assertRaisesRegex(ValueError, "positive integer"):
+            extraction.ExtractionResult(
+                blocks=(),
+                serializer_version=True,
+            )
 
 
 if __name__ == "__main__":

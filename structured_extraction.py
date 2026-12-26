@@ -20,6 +20,10 @@ from statistics import median
 from typing import Callable, TypeAlias
 
 
+EXTRACTION_BLOCK_SCHEMA_VERSION = 1
+CANONICAL_TEXT_SERIALIZER_VERSION = 1
+
+
 def _normalise_section_path(value: tuple[str, ...] | list[str] | str) -> tuple[str, ...]:
     """Return a clean, immutable section path without splitting a single title."""
     if isinstance(value, str):
@@ -170,6 +174,10 @@ class ExtractionResult:
     warnings: tuple[ExtractionWarning, ...] = ()
     assets: tuple[ImageAsset, ...] = ()
     page_spans: tuple[PageSpan, ...] = ()
+    source_identity: str = ""
+    source_sha256: str = ""
+    block_schema_version: int = EXTRACTION_BLOCK_SCHEMA_VERSION
+    serializer_version: int = CANONICAL_TEXT_SERIALIZER_VERSION
 
     def __post_init__(self) -> None:
         blocks = tuple(self.blocks)
@@ -190,10 +198,67 @@ class ExtractionResult:
             raise TypeError("ExtractionResult page_spans must contain PageSpan values.")
         if tuple(sorted(page_spans, key=lambda span: span.page_number)) != page_spans:
             raise ValueError("ExtractionResult page spans must be in source page order.")
+        source_identity = str(self.source_identity or "").strip()
+        source_sha256 = str(self.source_sha256 or "").strip().lower()
+        if source_sha256 and re.fullmatch(r"[0-9a-f]{64}", source_sha256) is None:
+            raise ValueError("ExtractionResult source_sha256 must be a 64-character SHA-256 hex digest.")
+        for label, version in (
+            ("block_schema_version", self.block_schema_version),
+            ("serializer_version", self.serializer_version),
+        ):
+            if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+                raise ValueError(f"ExtractionResult {label} must be a positive integer.")
         object.__setattr__(self, "blocks", blocks)
         object.__setattr__(self, "warnings", normalized_warnings)
         object.__setattr__(self, "assets", tuple(unique_assets.values()))
         object.__setattr__(self, "page_spans", page_spans)
+        object.__setattr__(self, "source_identity", source_identity)
+        object.__setattr__(self, "source_sha256", source_sha256)
+
+
+def attach_source_provenance(
+    path: Path,
+    result: ExtractionResult,
+) -> ExtractionResult:
+    """Attach in-memory source identity/hash and contract versions.
+
+    The digest is computed incrementally to avoid loading a large source file
+    into memory. This metadata is not persisted or used as a reprocessing
+    fingerprint; durable extraction profiles are a separate roadmap priority.
+    """
+    source_path = Path(path)
+    try:
+        source_identity = source_path.resolve(strict=False).as_posix()
+    except OSError:
+        source_identity = source_path.as_posix()
+
+    digest = hashlib.sha256()
+    try:
+        with source_path.open("rb") as source_file:
+            for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        warning = ExtractionWarning(
+            "source.sha256_unavailable",
+            f"Could not calculate the source SHA-256 digest ({type(exc).__name__}).",
+            location=source_path.name or source_identity,
+        )
+        return replace(
+            result,
+            source_identity=source_identity,
+            source_sha256="",
+            block_schema_version=EXTRACTION_BLOCK_SCHEMA_VERSION,
+            serializer_version=CANONICAL_TEXT_SERIALIZER_VERSION,
+            warnings=(*result.warnings, warning),
+        )
+
+    return replace(
+        result,
+        source_identity=source_identity,
+        source_sha256=digest.hexdigest(),
+        block_schema_version=EXTRACTION_BLOCK_SCHEMA_VERSION,
+        serializer_version=CANONICAL_TEXT_SERIALIZER_VERSION,
+    )
 
 
 @dataclass(frozen=True)
@@ -1900,8 +1965,11 @@ def extract_pdf(
 
 
 __all__ = [
+    "CANONICAL_TEXT_SERIALIZER_VERSION",
+    "EXTRACTION_BLOCK_SCHEMA_VERSION",
     "ExtractionResult",
     "ExtractionWarning",
+    "attach_source_provenance",
     "ImageAsset",
     "ImageBlock",
     "PageSpan",

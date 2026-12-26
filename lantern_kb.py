@@ -3097,6 +3097,10 @@ def _limit_image_extraction(
         tuple(warnings),
         retained_assets,
         result.page_spans,
+        result.source_identity,
+        result.source_sha256,
+        result.block_schema_version,
+        result.serializer_version,
     )
 
 
@@ -3142,7 +3146,8 @@ def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
     else:
         result = structured_extraction.ExtractionResult(())
 
-    return _limit_image_extraction(result)
+    limited_result = _limit_image_extraction(result)
+    return structured_extraction.attach_source_provenance(path, limited_result)
 
 
 def extract_file_text(path: Path) -> str:
