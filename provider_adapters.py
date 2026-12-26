@@ -82,12 +82,16 @@ class ProviderAdapter:
         return models
 
     def prepare_chat_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """Return an upstream request payload.
-
-        Current built-ins preserve the OpenAI-compatible body. The separate
-        hook keeps provider-only request changes out of the API handler.
-        """
+        """Translate the public chat request into this provider's request body."""
         return dict(payload)
+
+    def normalise_chat_response(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Translate a provider's non-stream response to OpenAI Chat Completions."""
+        return dict(payload)
+
+    def translate_stream_event(self, event_lines: list[str]) -> list[str]:
+        """Translate one complete SSE event into downstream OpenAI-compatible lines."""
+        return list(event_lines)
 
     def make_image_part(self, media_type: str, data: bytes) -> dict[str, Any]:
         """Encode a binary image as a provider-specific chat content part."""
