@@ -65,6 +65,8 @@ HEALTH_ALLOWED_FIELDS: tuple[str, ...] = (
     "last_scan_skipped_sources",
     "last_scan_unstable_sources",
     "last_scan_failed_sources",
+    "last_scan_filename_warning_files",
+    "last_scan_filename_warnings_truncated",
     "scan_in_progress",
     "total_scans",
     "consecutive_scan_failures",

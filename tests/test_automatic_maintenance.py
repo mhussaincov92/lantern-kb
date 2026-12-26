@@ -379,6 +379,8 @@ class AutomaticMaintenanceTests(unittest.TestCase):
         self.assertIn("scan_in_progress", payload)
         self.assertIn("unavailable_source_directories", payload)
         self.assertIn("last_scan_status", payload)
+        self.assertIn("last_scan_filename_warning_files", payload)
+        self.assertIn("last_scan_filename_warnings_truncated", payload)
         self.assertIn("database_wal_size_bytes", payload)
         self.assertEqual(payload["configured_source_directories"], 1)
         self.assertNotIn(str(kb.DOCS_DIR), repr(payload))

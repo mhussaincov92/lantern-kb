@@ -256,7 +256,7 @@ they do not contact Ollama or the live knowledge database.
 
 ## Configuration
 
-Edit `lantern_kb.json`; restart LanternKB after changing it. Document and database paths are independent. Multiple source folders can be configured:
+Edit `lantern_kb.json`; changes to document source folders and `ingestion.auto_scan` are reloaded by the running service within a few seconds. Other application settings retain their restart-required behaviour. Document and database paths are independent. Multiple source folders can be configured:
 
 ```json
 {
@@ -269,8 +269,11 @@ Edit `lantern_kb.json`; restart LanternKB after changing it. Document and databa
     "database_file": "C:\\LanternKB\\lantern_knowledge.sqlite3"
   },
   "ingestion": {
-    "auto_scan_enabled": true,
-    "scan_interval_seconds": 300,
+    "auto_scan": {
+      "enabled": true,
+      "interval_seconds": 300,
+      "scan_on_startup": true
+    },
     "file_stability_check_seconds": 0.5
   },
   "maintenance": {
@@ -283,7 +286,7 @@ Edit `lantern_kb.json`; restart LanternKB after changing it. Document and databa
 }
 ```
 
-`paths.document_directories` accepts one or more filesystem paths. The legacy `paths.documents_directory` string remains supported when the new array is absent. `DOCS_DIR` remains a single-folder environment override. Absolute Windows paths are supported; relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. A folder that is unavailable (for example, an unplugged drive or disconnected share) is skipped and reported while the other configured folders continue to be scanned. LanternKB creates its conventional default `docs` folder when needed, but it does not create missing additional folders: a typo or disconnected drive is reported instead of silently becoming an empty directory. A missing or deleted source folder never deletes already imported SQLite knowledge.
+`paths.document_directories` accepts one or more filesystem paths. The legacy `paths.documents_directory` string remains supported when the new array is absent. `DOCS_DIR` remains a single-folder environment override. Absolute Windows paths are supported; relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. A folder that is unavailable (for example, an unplugged drive or disconnected share) is skipped and reported while the other configured folders continue to be scanned. LanternKB creates its conventional default `docs` folder when needed, but it does not create missing additional folders: a typo or disconnected drive is reported instead of silently becoming an empty directory. Suspicious source names (missing or unsupported extensions, Windows-reserved names, invalid/control characters, trailing dots/spaces, and case-only sibling collisions) produce non-destructive warnings; LanternKB never renames or deletes source files. A missing or deleted source folder never deletes already imported SQLite knowledge.
 
 The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a server-side Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file. Set `LANTERN_KB_API_KEY` to require a Bearer token from every client calling the proxy's HTTP API. These are separate credentials: the proxy access key is never sent to an upstream provider, and `UPSTREAM_API_KEY` takes precedence for upstream requests.
 
@@ -299,8 +302,10 @@ Changing the document source directories never deletes previously imported SQLit
 
 ### Automatic corpus scanning and maintenance
 
-- `ingestion.auto_scan_enabled` enables the background scanner (default `true`). Set it to `false` to return to manual-only ingestion.
-- `ingestion.scan_interval_seconds` is the delay after a completed scan before the next scheduled scan (default `300`; minimum `1`; maximum `2147483647`). A one-second setting is accepted but does not interrupt an active scan; the next scan starts only after the previous one completes.
+- `ingestion.auto_scan.enabled` enables the background scanner (default `true`). Set it to `false` to return to manual-only ingestion.
+- `ingestion.auto_scan.interval_seconds` is the delay after a completed scan before the next scheduled scan (default `300`; minimum `1`; maximum `2147483647`). A one-second setting is accepted but does not interrupt an active scan; the next scan starts only after the previous one completes.
+- `ingestion.auto_scan.scan_on_startup` controls whether the first scan runs immediately after startup (default `true`). When disabled, the first automatic scan is delayed until the configured interval.
+- Historical `ingestion.auto_scan_enabled` and `ingestion.scan_interval_seconds` keys remain supported and are migrated into the nested schema.
 - `ingestion.file_stability_check_seconds` is the one-time sampling window used to detect files that are still being copied (default `0.5`; range `0` to `30`). The scanner samples all discovered source files, waits once, then compares their size and modification time. It also checks each file again after extraction. Unstable files are deferred.
 - Automatic scans use metadata to skip unchanged files quickly. Manual `/reindex` continues to extract and hash content even when size and modification time are unchanged, so it can detect a rewrite that preserved filesystem metadata.
 - The console prints a startup summary and meaningful scan/cache/maintenance changes. Unchanged scheduled scans are logged at DEBUG level rather than filling the command window. Warnings and failures remain visible.
@@ -315,9 +320,12 @@ file is prepared before being published, and the final create-if-absent step is
 atomic: simultaneous first launches cannot overwrite one another's completed
 configuration. When a later version introduces new settings, the service merges
 only missing defaults into the existing JSON, preserving custom values and
-unknown extension keys. Before that migration write, it saves the exact previous
-file as `lantern_kb.json.pre-migration-<timestamp>.bak`; it never resets a
-malformed file or guesses at an ambiguous repair. The historical
+unknown extension keys. Before any migration or safe-repair write, it saves the
+exact previous bytes as `lantern_kb.json.pre-migration-<timestamp>.bak`.
+Repairs are limited to comments and trailing commas outside quoted strings and
+case-only variants of known configuration keys. Duplicate or conflicting keys,
+invalid values, and syntax that would require guessing are left untouched and
+reported rather than replaced with defaults. The historical
 `paths.documents_directory` value is migrated into a one-item
 `paths.document_directories` list while preserving the original property.
 Upstream URLs must be absolute HTTP(S) URLs with a hostname; embedded
@@ -351,7 +359,7 @@ Important configuration fields:
 - `server.max_concurrent_chats` — maximum concurrent chat requests (default `2`; range 1–16).
 - `ingestion.max_file_bytes` — maximum size of an individual source document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
 - `ingestion.max_extracted_text_bytes` — maximum UTF-8 text retained from one document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
-- `ingestion.auto_scan_enabled`, `ingestion.scan_interval_seconds`, and `ingestion.file_stability_check_seconds` — automatic scan toggle, interval in seconds, and copy-stability sampling window.
+- `ingestion.auto_scan.enabled`, `ingestion.auto_scan.interval_seconds`, `ingestion.auto_scan.scan_on_startup`, and `ingestion.file_stability_check_seconds` — automatic scan toggle, interval in seconds, startup behaviour, and copy-stability sampling window.
 - `maintenance.enabled`, `maintenance.interval_seconds`, `maintenance.integrity_check_interval_seconds`, `maintenance.compact_min_free_mb`, and `maintenance.compact_min_free_ratio` — guarded WAL/integrity/compaction policy.
 - `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.

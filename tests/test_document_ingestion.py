@@ -57,6 +57,42 @@ class DocumentIngestionTests(unittest.TestCase):
         with path.open("wb") as handle:
             writer.write(handle)
 
+
+    def test_filename_diagnostics_warn_without_mutating_source_names(self):
+        self.assertEqual(kb._source_filename_warnings("Manual.PDF"), ())
+        self.assertIn("has no file extension", kb._source_filename_warnings("README"))
+        self.assertIn("uses a reserved Windows device name", kb._source_filename_warnings("CON.txt"))
+        self.assertIn("contains control characters", kb._source_filename_warnings("note" + chr(1) + ".txt"))
+        self.assertIn(
+            "contains characters that are invalid in Windows filenames",
+            kb._source_filename_warnings("notes?.txt"),
+        )
+        self.assertIn(
+            "has leading or trailing whitespace",
+            kb._source_filename_warnings(" notes.txt "),
+        )
+        self.assertIn(
+            "uses unsupported file extension '.bin'",
+            kb._source_filename_warnings("archive.bin"),
+        )
+        self.assertIn(
+            "ends with a dot or space, which is not portable to Windows",
+            kb._source_filename_warnings("trailing."),
+        )
+
+    def test_case_only_filename_collisions_are_reported_for_both_names(self):
+        warnings = kb._directory_filename_warnings(["Manual.txt", "manual.TXT"])
+        self.assertIn("Manual.txt", warnings)
+        self.assertIn("manual.TXT", warnings)
+        self.assertTrue(any("differs only by case" in item for item in warnings["Manual.txt"]))
+        self.assertTrue(any("differs only by case" in item for item in warnings["manual.TXT"]))
+
+    def test_filename_warning_display_escapes_control_characters(self):
+        self.assertEqual(
+            kb._safe_source_display_name("note" + chr(1) + ".txt"),
+            "note\\\\x01.txt",
+        )
+
     def test_pdf_and_docx_are_extracted_and_imported(self):
         pdf_path = self.docs_dir / "reference.pdf"
         docx_path = self.docs_dir / "reference.docx"

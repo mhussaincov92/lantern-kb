@@ -2062,13 +2062,88 @@ def _is_link_or_reparse_point(metadata) -> bool:
     return stat_module.S_ISLNK(metadata.st_mode) or bool(attributes & reparse_flag)
 
 
+_WINDOWS_RESERVED_SOURCE_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{number}" for number in range(1, 10)),
+    *(f"LPT{number}" for number in range(1, 10)),
+}
+_WINDOWS_INVALID_SOURCE_NAME_CHARS = frozenset('<>:"|?*/\\\\')
+MAX_FILENAME_WARNING_SAMPLES = 50
+
+
+def _safe_source_display_name(value: str, maximum_length: int = 180) -> str:
+    """Escape control characters before a source name enters diagnostics."""
+    escaped: list[str] = []
+    for character in str(value):
+        codepoint = ord(character)
+        if codepoint < 32 or 0x7F <= codepoint <= 0x9F:
+            escaped.append(f"\\\\x{codepoint:02x}")
+        else:
+            escaped.append(character)
+    result = "".join(escaped)
+    if len(result) > maximum_length:
+        return result[: maximum_length - 3] + "..."
+    return result
+
+
+def _source_filename_warnings(filename: str) -> tuple[str, ...]:
+    """Return non-destructive portability warnings for a source basename."""
+    warnings: list[str] = []
+    if filename != filename.strip():
+        warnings.append("has leading or trailing whitespace")
+    if filename.endswith((".", " ")):
+        warnings.append("ends with a dot or space, which is not portable to Windows")
+    if any(ord(character) < 32 or 0x7F <= ord(character) <= 0x9F for character in filename):
+        warnings.append("contains control characters")
+    if any(character in _WINDOWS_INVALID_SOURCE_NAME_CHARS for character in filename):
+        warnings.append("contains characters that are invalid in Windows filenames")
+
+    device_stem = filename.split(".", 1)[0].strip().rstrip(" .").upper()
+    if device_stem in _WINDOWS_RESERVED_SOURCE_NAMES:
+        warnings.append("uses a reserved Windows device name")
+
+    extension = Path(filename).suffix.lower()
+    if not extension:
+        warnings.append("has no file extension")
+    elif extension not in SUPPORTED_EXTS:
+        warnings.append(f"uses unsupported file extension {extension!r}")
+    return tuple(warnings)
+
+
+def _directory_filename_warnings(filenames: list[str]) -> dict[str, tuple[str, ...]]:
+    """Return warnings per filename, including sibling collisions by case alone."""
+    warnings_by_name: dict[str, list[str]] = {}
+    first_by_casefold: dict[str, str] = {}
+    for filename in sorted(set(filenames)):
+        warnings = list(_source_filename_warnings(filename))
+        folded = filename.casefold()
+        previous = first_by_casefold.get(folded)
+        if previous is None:
+            first_by_casefold[folded] = filename
+        elif previous != filename:
+            warnings_by_name.setdefault(previous, []).append(
+                f"differs only by case from {_safe_source_display_name(filename)!r}"
+            )
+            warnings.append(
+                f"differs only by case from {_safe_source_display_name(previous)!r}"
+            )
+        if warnings:
+            warnings_by_name.setdefault(filename, []).extend(warnings)
+
+    return {
+        name: tuple(dict.fromkeys(messages))
+        for name, messages in warnings_by_name.items()
+    }
+
+
 def _discover_import_sources(
     documents_root: Path, max_file_bytes: int
-) -> tuple[list[Path], int, int]:
+) -> tuple[list[Path], int, int, list[tuple[str, tuple[str, ...]]], int]:
     """Find regular supported files without following links or leaving the root.
 
-    Returns (safe_paths, skipped_entries, scan_failures). Paths are resolved so
-    the database records a stable canonical source path.
+    Returns safe paths, skipped entries, scan failures, a capped sample of
+    filename warnings (relative to the root), and the total warning-file count.
+    Warnings never rename, delete, or otherwise modify source files.
     """
     root = Path(documents_root).resolve(strict=True)
     if not root.is_dir():
@@ -2077,6 +2152,8 @@ def _discover_import_sources(
     paths: list[Path] = []
     skipped = 0
     scan_failures = 0
+    filename_warning_samples: list[tuple[str, tuple[str, ...]]] = []
+    filename_warning_files = 0
 
     def on_walk_error(error: OSError) -> None:
         nonlocal scan_failures
@@ -2111,6 +2188,14 @@ def _discover_import_sources(
         # Prune symlink directories before os.walk can visit them.
         directory_names[:] = safe_directories
 
+        for filename, messages in _directory_filename_warnings(filenames).items():
+            filename_warning_files += 1
+            if len(filename_warning_samples) < MAX_FILENAME_WARNING_SAMPLES:
+                relative_name = (current_path / filename).relative_to(root).as_posix()
+                filename_warning_samples.append(
+                    (_safe_source_display_name(relative_name), messages)
+                )
+
         for filename in sorted(filenames):
             candidate = current_path / filename
             if candidate.suffix.lower() not in SUPPORTED_EXTS:
@@ -2136,7 +2221,13 @@ def _discover_import_sources(
                 skipped += 1
                 log.warning("Skipping unsafe or unavailable source file: %s", candidate)
 
-    return sorted(set(paths)), skipped, scan_failures
+    return (
+        sorted(set(paths)),
+        skipped,
+        scan_failures,
+        filename_warning_samples,
+        filename_warning_files,
+    )
 
 
 def _prepare_chunk_layout(text: str) -> tuple[str, int, int]:
@@ -3142,6 +3233,8 @@ def import_documents(
     backfilled_docs = 0
     backfilled_chunks = 0
     unstable_sources = 0
+    filename_warning_files = 0
+    filename_warning_samples: list[tuple[int, str, tuple[str, ...]]] = []
 
     # Keep each discovered path paired with the exact root that authorised it.
     # This preserves the per-root containment check below and prevents a path
@@ -3150,7 +3243,7 @@ def import_documents(
     seen_source_paths: set[str] = set()
     configured_roots = _document_source_roots()
     available_roots = 0
-    for source_root in configured_roots:
+    for source_directory_index, source_root in enumerate(configured_roots, start=1):
         try:
             # Create only LanternKB's conventional default source folder.
             # Additional configured roots are user-owned inputs: silently
@@ -3166,9 +3259,20 @@ def import_documents(
                     f"Configured document source directory is unavailable: {source_root}"
                 )
             resolved_root = source_root.resolve(strict=True)
-            paths, root_skipped, scan_failures = _discover_import_sources(
-                resolved_root, MAX_DOCUMENT_BYTES
-            )
+            (
+                paths,
+                root_skipped,
+                scan_failures,
+                root_filename_warnings,
+                root_filename_warning_files,
+            ) = _discover_import_sources(resolved_root, MAX_DOCUMENT_BYTES)
+            filename_warning_files += root_filename_warning_files
+            for relative_name, warning_messages in root_filename_warnings:
+                if len(filename_warning_samples) >= MAX_FILENAME_WARNING_SAMPLES:
+                    break
+                filename_warning_samples.append(
+                    (source_directory_index, relative_name, warning_messages)
+                )
             available_roots += 1
         except (OSError, RuntimeError) as exc:
             # A missing removable/network location must not block the other roots.
@@ -3185,6 +3289,19 @@ def import_documents(
                 continue
             seen_source_paths.add(source_key)
             discovered_sources.append((path, resolved_root))
+
+    for source_index, relative_name, warning_messages in filename_warning_samples:
+        log.warning(
+            "Source filename warning (folder %d, %s): %s",
+            source_index,
+            relative_name,
+            "; ".join(warning_messages),
+        )
+    if filename_warning_files > len(filename_warning_samples):
+        log.warning(
+            "Additional source filename warnings were omitted from this scan summary: %d",
+            filename_warning_files - len(filename_warning_samples),
+        )
 
     unstable_source_paths: set[str] = set()
     if automatic and FILE_STABILITY_CHECK_SECONDS > 0 and discovered_sources:
@@ -3430,6 +3547,10 @@ def import_documents(
         "unstable_sources": unstable_sources,
         "configured_source_directories": len(configured_roots),
         "available_source_directories": available_roots,
+        "filename_warning_files": filename_warning_files,
+        "filename_warnings_truncated": max(
+            0, filename_warning_files - len(filename_warning_samples)
+        ),
         "failed_sources": failures,
         "source_failures": source_failures,
         "indexing_failures": indexing_failures,
@@ -3955,6 +4076,8 @@ def health() -> dict:
         "last_scan_skipped_sources": int(last_result.get("skipped_sources", 0)),
         "last_scan_unstable_sources": int(last_result.get("unstable_sources", 0)),
         "last_scan_failed_sources": int(last_result.get("failed_sources", 0)),
+        "last_scan_filename_warning_files": int(last_result.get("filename_warning_files", 0)),
+        "last_scan_filename_warnings_truncated": int(last_result.get("filename_warnings_truncated", 0)),
     })
     with _maintenance_state_lock:
         payload.update({
