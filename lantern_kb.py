@@ -2747,10 +2747,19 @@ def _limit_image_extraction(
                 block = replace(block, asset_id="", media_type="")
         blocks.append(block)
 
+    referenced_asset_ids = {
+        block.asset_id
+        for block in blocks
+        if isinstance(block, structured_extraction.ImageBlock) and block.asset_id
+    }
+    retained_assets = tuple(
+        asset for asset_id, asset in allowed.items()
+        if asset_id in referenced_asset_ids
+    )
     return structured_extraction.ExtractionResult(
         tuple(blocks),
         tuple(warnings),
-        tuple(allowed.values()),
+        retained_assets,
     )
 
 
@@ -3986,7 +3995,7 @@ def _store_image_extraction(
             raise ValueError("Image asset content hash does not match its bytes.")
         if not asset.media_type.startswith("image/"):
             raise ValueError("Image asset has an invalid media type.")
-        db.execute(
+        insert_cursor = db.execute(
             """
             INSERT OR IGNORE INTO image_assets
                 (content_hash, media_type, byte_size, data)
@@ -3996,7 +4005,7 @@ def _store_image_extraction(
         )
         row = db.execute(
             """
-            SELECT id, media_type, byte_size
+            SELECT id, media_type, byte_size, data
             FROM image_assets
             WHERE content_hash = ?
             """,
@@ -4008,8 +4017,10 @@ def _store_image_extraction(
             raise sqlite3.DatabaseError("Existing image asset hash has an inconsistent byte length.")
         if row["media_type"] != asset.media_type:
             raise sqlite3.DatabaseError("Existing image asset hash has an inconsistent media type.")
+        if bytes(row["data"]) != asset.data:
+            raise sqlite3.DatabaseError("Existing image asset hash resolves to different binary content.")
         asset_ids[digest] = int(row["id"])
-        new_assets += max(0, int(db.execute("SELECT changes()").fetchone()[0]))
+        new_assets += max(0, int(insert_cursor.rowcount))
 
     for occurrence in occurrences:
         block = occurrence.block
@@ -4326,12 +4337,12 @@ def import_documents(
                         assets=extraction.assets,
                         occurrences=image_spans,
                     )
-                    new_image_assets += stored_assets
-                    new_image_occurrences += stored_occurrences
                     if document_created:
                         commit_database_change(db)
                     else:
                         db.commit()
+                    new_image_assets += stored_assets
+                    new_image_occurrences += stored_occurrences
                 except Exception:
                     db.rollback()
                     raise
