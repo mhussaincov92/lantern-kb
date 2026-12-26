@@ -390,6 +390,15 @@ def main() -> int:
         healthy = request_json(f"http://127.0.0.1:{app_port}/health")
         if not healthy.get("cache_ready") or healthy.get("cached_rows") != 2:
             raise AssertionError(f"Cache not ready after ingestion: {healthy}")
+        if (
+            healthy.get("hybrid_retrieval_enabled") is not True
+            or healthy.get("hybrid_retrieval_index_status") != "ready"
+            or healthy.get("hybrid_retrieval_indexed_rows") != 2
+            or healthy.get("hybrid_retrieval_expected_rows") != 2
+        ):
+            raise AssertionError(
+                f"Packaged hybrid index was not ready for chat retrieval: {healthy}"
+            )
 
         # Hold one real document-embedding request open, signal the packaged
         # server to stop, then release Ollama. Uvicorn must let the active
@@ -543,6 +552,15 @@ def main() -> int:
             raise AssertionError(
                 f"SQLite-backup restart did not restore the cache: {restarted_health}"
             )
+        if (
+            restarted_health.get("hybrid_retrieval_enabled") is not True
+            or restarted_health.get("hybrid_retrieval_index_status") != "ready"
+            or restarted_health.get("hybrid_retrieval_indexed_rows") != 3
+            or restarted_health.get("hybrid_retrieval_expected_rows") != 3
+        ):
+            raise AssertionError(
+                f"SQLite-backup restart did not restore ready hybrid retrieval: {restarted_health}"
+            )
         with closing(sqlite3.connect(backup_path)) as db:
             restarted_index_state = db.execute(
                 """
@@ -654,6 +672,10 @@ def main() -> int:
             EmbeddingHandler.release_chat_stream.set()
             raise AssertionError("The upstream HTTPX stream was not closed during server shutdown.")
         restarted_shutdown_log = restarted_log.read_text(encoding="utf-8", errors="replace")
+        if "Hybrid RRF retrieval keep rank=" not in restarted_shutdown_log:
+            raise AssertionError(
+                "Packaged chat did not execute the hybrid RRF context-retrieval path."
+            )
         if (
             process.returncode not in {0, 3}
             or "Application shutdown complete." not in restarted_shutdown_log
