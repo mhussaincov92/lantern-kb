@@ -250,8 +250,26 @@ def main() -> int:
             expected_default_db = default_app_dir / "lantern_knowledge.sqlite3"
             if default_health.get("database") != expected_default_db.name:
                 raise AssertionError(f"Default database path was not beside the EXE: {default_health}")
-            if not (default_app_dir / "lantern_kb.json").is_file() or not expected_default_db.is_file():
+            default_config_path = default_app_dir / "lantern_kb.json"
+            if not default_config_path.is_file() or not expected_default_db.is_file():
                 raise AssertionError("First launch did not create its default config and SQLite files.")
+            default_config = json.loads(default_config_path.read_text(encoding="utf-8"))
+            default_hybrid = default_config.get("retrieval", {}).get("hybrid", {})
+            expected_hybrid_defaults = {
+                "enabled": False,
+                "semantic_candidate_k": 30,
+                "lexical_candidate_k": 30,
+                "fused_candidate_k": 20,
+                "rrf_constant": 60,
+                "lexical_max_query_chars": 512,
+                "lexical_max_tokens": 32,
+            }
+            for key, value in expected_hybrid_defaults.items():
+                if default_hybrid.get(key) != value:
+                    raise AssertionError(
+                        f"First-launch config did not persist retrieval.hybrid.{key}: "
+                        f"expected {value!r}, got {default_hybrid.get(key)!r}"
+                    )
         finally:
             if default_process is not None:
                 stop_process(default_process)
@@ -312,6 +330,8 @@ def main() -> int:
             "embedding_retries": 1,
             "retry_backoff_seconds": 0,
             "embedding_commit_batch_size": 1,
+            # Exercise FTS5 inside the frozen executable, not just Python CI.
+            "hybrid": {"enabled": True},
         },
         "timeouts": {
             "connect_seconds": 3,
@@ -353,6 +373,15 @@ def main() -> int:
                     f"/reindex {key}: expected {value!r}, got {result.get(key)!r}; "
                     f"full response: {result}"
                 )
+        index_result = result.get("retrieval_index", {})
+        if (
+            index_result.get("status") != "ready"
+            or index_result.get("indexed_rows") != 2
+            or index_result.get("expected_rows") != 2
+        ):
+            raise AssertionError(
+                f"Packaged FTS5 index did not become ready after ingestion: {index_result}"
+            )
         if EmbeddingHandler.requests_seen < 2:
             raise AssertionError(
                 "The executable did not call the controlled embedding endpoint."
@@ -427,6 +456,27 @@ def main() -> int:
                 f"SQLite was not coherent after active-request shutdown: "
                 f"integrity={integrity!r}, documents={stored_count}"
             )
+        with closing(sqlite3.connect(database_path)) as db:
+            index_state = db.execute(
+                """
+                SELECT status, embedding_model, indexed_rows, expected_rows
+                FROM retrieval_index_state WHERE singleton_id = 1
+                """
+            ).fetchone()
+            fts_rows = db.execute("SELECT COUNT(*) FROM chunks_fts").fetchone()[0]
+            fts_match = db.execute(
+                "SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ("Frozen",),
+            ).fetchone()[0]
+        if (
+            index_state != ("ready", "lanternkb-package-smoke", 3, 3)
+            or fts_rows != 3
+            or fts_match < 1
+        ):
+            raise AssertionError(
+                f"Packaged FTS5 index was not durable after shutdown: "
+                f"state={index_state!r}, rows={fts_rows}, match={fts_match}"
+            )
 
         # Create a real SQLite backup copy while the service is stopped, then
         # restart against that copy. This verifies recovery from a separate DB
@@ -441,6 +491,24 @@ def main() -> int:
             raise AssertionError(
                 f"SQLite backup copy was invalid: integrity={backup_integrity!r}, "
                 f"documents={backup_count}"
+            )
+        with closing(sqlite3.connect(backup_path)) as backup_db:
+            backup_index_state = backup_db.execute(
+                """
+                SELECT status, embedding_model, indexed_rows, expected_rows
+                FROM retrieval_index_state WHERE singleton_id = 1
+                """
+            ).fetchone()
+            backup_fts_rows = backup_db.execute(
+                "SELECT COUNT(*) FROM chunks_fts"
+            ).fetchone()[0]
+        if (
+            backup_index_state != ("ready", "lanternkb-package-smoke", 3, 3)
+            or backup_fts_rows != 3
+        ):
+            raise AssertionError(
+                f"SQLite backup did not preserve the FTS5 index: "
+                f"state={backup_index_state!r}, rows={backup_fts_rows}"
             )
 
         # Delete the originals and restart the frozen service from the separate
@@ -474,6 +542,30 @@ def main() -> int:
         ):
             raise AssertionError(
                 f"SQLite-backup restart did not restore the cache: {restarted_health}"
+            )
+        with closing(sqlite3.connect(backup_path)) as db:
+            restarted_index_state = db.execute(
+                """
+                SELECT status, embedding_model, indexed_rows, expected_rows
+                FROM retrieval_index_state WHERE singleton_id = 1
+                """
+            ).fetchone()
+            restarted_fts_rows = db.execute(
+                "SELECT COUNT(*) FROM chunks_fts"
+            ).fetchone()[0]
+            restarted_fts_match = db.execute(
+                "SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ("Frozen",),
+            ).fetchone()[0]
+        if (
+            restarted_index_state != ("ready", "lanternkb-package-smoke", 3, 3)
+            or restarted_fts_rows != 3
+            or restarted_fts_match < 1
+        ):
+            raise AssertionError(
+                f"Restart from the SQLite backup lost its FTS5 index: "
+                f"state={restarted_index_state!r}, rows={restarted_fts_rows}, "
+                f"match={restarted_fts_match}"
             )
 
         with closing(sqlite3.connect(backup_path)) as db:
