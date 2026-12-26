@@ -919,8 +919,35 @@ def _configuration_key_warnings(configuration: dict) -> list[str]:
         expected_keys = set(DEFAULT_CONFIG[expected_section])
         if expected_section == "paths":
             expected_keys.update(legacy_path_keys)
+        elif expected_section == "ingestion":
+            # Retain typo/capitalisation guidance for the supported legacy
+            # flat aliases while new configuration uses ingestion.auto_scan.
+            expected_keys.update({"auto_scan_enabled", "scan_interval_seconds"})
 
         for supplied_key in section_values:
+            if supplied_key == "auto_scan" and expected_section == "ingestion" and isinstance(section_values[supplied_key], dict):
+                nested_expected = set(DEFAULT_CONFIG["ingestion"]["auto_scan"])
+                for nested_key in section_values[supplied_key]:
+                    if nested_key in nested_expected:
+                        continue
+                    nested_text = str(nested_key)
+                    nested_case = next(
+                        (name for name in nested_expected if name.casefold() == nested_text.casefold()),
+                        None,
+                    )
+                    if nested_case is not None:
+                        warnings.append(
+                            f"Configuration key 'ingestion.auto_scan.{nested_text}' has incorrect capitalisation; use '{nested_case}'."
+                        )
+                        continue
+                    nested_suggestions = difflib.get_close_matches(
+                        nested_text, sorted(nested_expected), n=1, cutoff=0.82
+                    )
+                    if nested_suggestions:
+                        warnings.append(
+                            f"Configuration key 'ingestion.auto_scan.{nested_text}' may be misspelled; did you mean '{nested_suggestions[0]}'?"
+                        )
+                continue
             if supplied_key in expected_keys:
                 continue
             key_text = str(supplied_key)

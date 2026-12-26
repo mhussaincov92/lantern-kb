@@ -113,6 +113,10 @@ class RuntimeConfigurationTests(unittest.TestCase):
         warnings = kb._configuration_key_warnings(supplied)
         self.assertTrue(any("scann_interval_seconds" in item and "scan_interval_seconds" in item for item in warnings))
         self.assertTrue(any("Auto_Scan_Enabled" in item and "auto_scan_enabled" in item for item in warnings))
+        nested_warnings = kb._configuration_key_warnings({
+            "ingestion": {"auto_scan": {"intervel_seconds": 60}}
+        })
+        self.assertTrue(any("intervel_seconds" in item and "interval_seconds" in item for item in nested_warnings))
         self.assertEqual(supplied, original)
 
     def test_numeric_settings_reject_boolean_json_values(self):
@@ -329,8 +333,10 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["ingestion"]["max_extracted_text_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["retrieval"]["max_cache_mb"], 512)
-            self.assertTrue(created["ingestion"]["auto_scan_enabled"])
-            self.assertEqual(created["ingestion"]["scan_interval_seconds"], 300)
+            self.assertEqual(
+                created["ingestion"]["auto_scan"],
+                {"enabled": True, "interval_seconds": 300, "scan_on_startup": True},
+            )
             self.assertEqual(created["ingestion"]["file_stability_check_seconds"], 0.5)
             self.assertTrue(created["maintenance"]["enabled"])
             self.assertEqual(created["maintenance"]["interval_seconds"], 86400)
@@ -424,8 +430,10 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(migrated["paths"]["document_directories"], ["C:/Docs"])
             self.assertEqual(migrated["paths"]["database_file"], "custom.sqlite3")
             self.assertEqual(migrated["server"]["port"], 9090)
-            self.assertTrue(migrated["ingestion"]["auto_scan_enabled"])
-            self.assertEqual(migrated["ingestion"]["scan_interval_seconds"], 300)
+            self.assertEqual(
+                migrated["ingestion"]["auto_scan"],
+                {"enabled": True, "interval_seconds": 300, "scan_on_startup": True},
+            )
             self.assertTrue(migrated["maintenance"]["enabled"])
             self.assertEqual(len(backups), 1)
             self.assertEqual(backups[0].read_text(encoding="utf-8"), original)
