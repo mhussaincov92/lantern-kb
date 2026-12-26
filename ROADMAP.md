@@ -1,0 +1,995 @@
+# Lantern-KB roadmap: trustworthy document ingestion and portable delivery
+
+> **Status:** Approved direction; implementation not started by this document-only change.
+>
+> **Roadmap date:** 2026-12-26.
+>
+> **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf`.
+>
+> **Purpose:** make sure future coding iterations improve what LanternKB can understand without weakening data preservation, retrieval correctness, local operation, or the Windows executable requirement.
+
+This is the forward-looking engineering plan for structured document extraction, tables, native PDF tables, OCR, and portability. It supplements the existing implementation and historical job plans. It is not evidence that any of the proposed work has already been implemented.
+
+## 1. The product goal
+
+LanternKB should be able to turn ordinary reference material into reliable searchable knowledge, including material whose meaning depends on table structure or whose pages are scans rather than selectable text.
+
+A user should be able to import a report, handbook, form, statement, timetable, manual, spreadsheet-like CSV, or scanned PDF and later ask a question that depends on the relationship between a value and its heading, row, column, page, date, period, or section.
+
+The goal is not merely to extract more characters. The goal is to preserve enough structure and context that retrieval can return the correct fact with the information needed to interpret it.
+
+This capability must remain local-first and portable. The Windows one-file **LanternKB.exe is a required product deliverable**. It is not an optional developer convenience. A new extraction library, renderer, OCR engine, or language pack must not quietly turn the end-user installation into a manual Python/dependency setup exercise.
+
+## 2. Executive decisions
+
+The recommended order is:
+
+1. Establish deterministic fixtures and tests that expose today's extraction gaps.
+2. Introduce a structured extraction result and deterministic text serializer while retaining the current canonical text interface.
+3. Preserve table semantics for DOCX, HTML, CSV, and Markdown.
+4. Persist enough extraction and block metadata in the existing SQLite database to make the result reproducible and chunkable.
+5. Add row-aware chunking without abandoning offsets into the canonical extracted text.
+6. Add native PDF table extraction after evaluating accuracy, performance, licensing, and Windows packaging.
+7. Add selective, local/offline OCR for scanned PDFs and standalone images.
+8. Extend OCR to mixed pages and image regions only after the simpler OCR path is stable.
+9. Certify the packaged executable and upgrade path with the same fixtures used by the Python tests.
+
+Do table-aware extraction before OCR. OCR is a separate, later workstream. Do not combine the entire programme into one large rewrite.
+
+## 3. Verified current baseline
+
+The following observations were checked against the planning baseline above. They are a starting snapshot, not permanent truths; every implementation iteration must re-check the current code before relying on them.
+
+### 3.1 Current extraction behaviour
+
+- The supported extension set includes TXT, Markdown, log, PDF, DOCX, CSV, JSON, HTML/HTM, and EPUB. Standalone image extensions are not currently in the supported set.
+- The extraction entry point returns one plain string. It does not return a typed sequence of paragraphs, headings, tables, rows, images, pages, warnings, or provenance.
+- TXT, Markdown, and log files are read as text. Markdown is not currently converted into a structured block model.
+- The HTML parser inserts text separators around block-like tags, including table tags, but does not retain table boundaries, header-to-cell relationships, column positions, captions, or image alt text as structured data.
+- PDF extraction uses pypdf page text extraction. It does not currently provide OCR or a dedicated table-detection stage.
+- DOCX extraction reads document paragraphs and then tables. This does not preserve the original interleaved order of paragraphs and tables. Empty cells are filtered from each row, which can remove column positions. Header/value relationships are not retained.
+- CSV is parsed with the standard CSV reader, but emitted as comma-joined text rows. It does not explicitly label values with column headings.
+- Generic chunking uses character offsets and fixed character windows. It does not know that a group of characters represents one indivisible table row.
+- The source importer stores canonical extracted text in SQLite. Chunk records point to character offsets in that text rather than storing duplicate chunk text.
+- Automatic corpus scanning uses file metadata to skip unchanged files. The current README documents a size-and-modification-time fast path.
+- The current project has Windows PyInstaller build and package-smoke infrastructure. Its existing package checks cover document ingestion, SQLite persistence/recovery, and updater data preservation. The workflow currently builds a one-file Windows executable on a Windows runner.
+
+### 3.2 Existing architectural strengths to preserve
+
+- SQLite is the authoritative, permanent knowledge store.
+- Imported extracted text, source-file records, chunk metadata, and embeddings must survive independently of the original source files.
+- A missing, moved, disconnected, or deleted source file must never be interpreted as permission to delete imported knowledge.
+- The in-memory semantic cache is derived from SQLite and is disposable.
+- Cache replacement is validated and published as a complete generation. A failed rebuild must not replace the last known-good active generation.
+- Chunk records store offsets into one canonical copy of extracted text. Do not reintroduce duplicated chunk-text storage without a separately reviewed reason.
+- The hybrid lexical index is derived from the stored corpus/chunks; it must remain consistent with the same canonical text and passage boundaries.
+- Existing Lantern-compatible HTTP endpoints and client behaviour must remain stable.
+- Ollama remains the separate local model service. Do not redesign the proxy, Ollama integration, or Android client as part of this ingestion programme.
+- Tests and package smoke runs use disposable temporary databases and fixtures, never the user's live Acer database.
+
+## 4. Non-negotiable engineering rules
+
+These rules apply to every phase and every coding iteration.
+
+### 4.1 Knowledge preservation
+
+1. Never delete SQLite documents, source-file mappings, chunks, embeddings, or historical imported content merely because an original file or folder is missing.
+2. Never recreate, truncate, replace, or migrate the live Acer database as part of development or CI.
+3. Never treat the source folder as the permanent knowledge store. SQLite remains authoritative after import.
+4. Keep source files untouched. Extraction is read-only. Do not rename, rewrite, optimise, or move originals.
+5. Do not add a second knowledge database. New metadata belongs in the existing SQLite database, using additive, reviewed migrations.
+6. Keep a recoverable previous cache generation available until a complete replacement has passed validation and is published.
+
+### 4.2 Compatibility
+
+1. Preserve the existing API contract, including model discovery, chat completions, reindexing, health/readiness, streaming, cancellation, and multimodal request pass-through.
+2. Keep direct Ollama access on its existing port and keep the Python proxy on its configured port.
+3. Do not make the Lantern client responsible for table parsing, OCR, or retrieval-specific request rewriting.
+4. Keep retrieval behaviour behind existing configuration/feature gates where appropriate. Do not enable a new retrieval mode by default merely because its implementation exists.
+5. Do not change the meaning of existing chunk offsets: they continue to refer to the canonical text stored for that document.
+
+### 4.3 Portability and the executable
+
+1. A releasable Windows build must include a working one-file LanternKB.exe. A source checkout that only works through uv or a developer's Python environment is not a complete Windows delivery.
+2. New runtime capabilities must work from the packaged executable, not only from the Python source tree.
+3. End users must not be required to install Python, uv, Tesseract, Ghostscript, a PDF renderer, or another development tool separately for a feature advertised as included in the standard executable.
+4. Bundle every required native binary, runtime library, trained OCR language file, and data file through the packaging configuration when that capability is included in the standard executable.
+5. Do not store persistent configuration, source documents, logs, backups, or the SQLite database inside PyInstaller's temporary extraction directory. Temporary bundled resources may be resolved from the executable's runtime bundle location; user data must remain external and durable.
+6. Keep configuration and database paths independently configurable. Preserve relative-path rules and multi-directory source configuration.
+7. Build and test for the actual supported Windows architectures. Do not assume that an x64 executable is a native ARM64 executable, or that one binary runs on every operating system. Where more than one architecture is supported, publish separately built and tested artifacts.
+8. The user's Snapdragon-based Windows laptop makes Windows ARM64 behaviour an important acceptance target. Verify native ARM64 support or clearly identify and test any emulation fallback. Do not silently claim ARM64 support based on an x64 CI run.
+9. Keep the application code and extraction contract operating-system-neutral where practical. Package per operating system and architecture rather than hard-coding a developer machine's paths or tools.
+10. The executable updater must continue to replace only the executable and preserve the active configuration, SQLite database and sidecars, database backups, configured source folders, logs, and other user files. New OCR assets must be included in the executable or otherwise handled by a specifically tested, user-safe packaging design.
+11. Track executable size, cold-start time, extraction latency, and peak memory as new native dependencies are introduced. Portability includes a package that remains practical to download, update, and run.
+
+### 4.4 Offline operation and privacy
+
+- OCR and table extraction must run locally. Do not upload documents, page images, extracted text, or OCR output to cloud services.
+- Do not fetch remote images, stylesheets, or page resources during HTML ingestion. An HTML file is input data, not permission to browse the network.
+- Preserve useful local image alt text where it is part of the source document.
+- Do not log raw document contents, OCR text, or user search queries.
+- Keep diagnostics useful but bounded and privacy-conscious.
+
+### 4.5 Resource and file safety
+
+Apply explicit limits before and during work, not after a large allocation has already happened. Reuse the existing source-file, extracted-text, archive, PDF-page, chunk-count, cache-memory, and HTTP response limits where applicable.
+
+New image/PDF/OCR paths must also bound:
+- source file bytes;
+- archive members and decompressed bytes;
+- PDF page count;
+- image width, height, total pixels, colour depth, and decoded memory;
+- render DPI and maximum rendered pixels;
+- per-page and per-document OCR time;
+- OCR concurrency and working memory;
+- output text bytes and block counts;
+- number of OCR languages and bundled trained-data footprint.
+
+Process large PDFs and images incrementally. Prefer one page or one bounded region at a time. Do not hold every rendered page image in RAM. A timeout or failure on one page must become a clear warning or controlled document failure, not an infinite retry or unbounded memory use.
+
+## 5. Target extraction architecture
+
+### 5.1 Introduce a structured extraction result
+
+The first architectural improvement should be an internal extraction model. It should describe the order and meaning of extracted content before that content is flattened into the canonical searchable string.
+
+A conceptual shape is:
+
+- **ExtractionResult**
+  - ordered blocks;
+  - extraction profile/version;
+  - source identity and optional source-file hash;
+  - per-document warnings;
+  - a concise extraction summary;
+  - aggregate provenance.
+- **ExtractionBlock**
+  - block kind, such as heading, paragraph, list item, table, table row, figure/alt text, or page boundary;
+  - stable reading order;
+  - text and/or structured child data;
+  - section path and page number when known;
+  - format-specific metadata needed to preserve meaning.
+- **TableBlock**
+  - caption or nearby table title, if present;
+  - source order and section path;
+  - column definitions where the source actually supplies them;
+  - rows in source order;
+  - original cell positions, including empty cells;
+  - header-row identity and any source-provided row/column span information.
+- **ExtractionWarning**
+  - stable warning code;
+  - severity;
+  - affected page/block where known;
+  - safe human-readable explanation.
+
+Names may change during implementation. The contract must not.
+
+The extraction result should be deterministic: the same file, extractor profile, and dependency versions should produce the same canonical text and block boundaries, apart from explicitly documented nondeterministic metadata such as timestamps.
+
+### 5.2 Keep the canonical text contract
+
+Do not replace the existing canonical text store with an entirely new content system.
+
+The structured result must be serialised into one deterministic, searchable text representation. The existing documents table remains the source of truth for that canonical text. Existing chunk offsets continue to refer to character positions in this string.
+
+The structured model is additional meaning around the canonical text, not a second competing copy of the document.
+
+### 5.3 Persist structural boundaries in the existing SQLite database
+
+A structure-aware chunker must still work if the original file has disappeared. It cannot depend on reopening the DOCX, PDF, CSV, or HTML file to rediscover where rows began.
+
+Plan an additive schema migration for block metadata in the current SQLite database. The precise schema must be designed and reviewed before implementation. A likely design is a document-block table containing:
+
+- document ID;
+- stable block order;
+- block type;
+- start and end offsets into documents.extracted_text;
+- optional compact metadata JSON for heading path, table ID, row number, column labels, page number, and source origin;
+- schema/serializer version.
+
+Source-file-specific metadata belongs with the source-file mapping (or another explicitly source-keyed record), because two different files may deduplicate to the same extracted document text while having different extraction histories.
+
+Do not store entire original PDFs or image binaries in SQLite by default. Store the canonical extracted text, structural offsets, and provenance needed for search and diagnosis. An archive of original files is a separate, explicitly configured feature and is not a prerequisite for this roadmap.
+
+### 5.4 Deterministic text serialisation
+
+Every table row must remain interpretable when retrieved without the surrounding page.
+
+Prefer self-contained row serialisation. A conceptual example:
+
+    Section: Annual account summary
+    Table: Return dates
+    Year: 2024 | Period: Final quarter | Return date: 31 December 2024
+
+The actual column labels must come from the source. The example is illustrative only.
+
+Repeat relevant table and section context with each row when needed so a chunk containing one row still tells the model what the values mean. Do not invent a header when the source has none. If a table has no reliable header, retain positional labels such as Column 1, Column 2 only as neutral placeholders and explicitly record that the source supplied no header.
+
+Preserve:
+- every cell position, including empty cells;
+- values exactly enough to distinguish punctuation, signs, decimal separators, date formats, identifiers, and units;
+- source row order;
+- source column order;
+- headings/captions that identify the table;
+- merged-cell and row/column-span information where the source provides it;
+- page boundaries where they help a user verify the source.
+
+Do not silently turn a blank cell into the previous row's value. Do not guess that a repeated value is a merged-cell continuation unless the source format explicitly provides that relationship.
+
+## 6. Table-aware extraction by format
+
+### 6.1 DOCX
+
+This is a priority format because the current implementation already reads tables but loses important meaning.
+
+Required work:
+1. Iterate the DOCX document body in original reading order, emitting paragraphs, tables, and supported block types in the sequence in which they appear.
+2. Retain paragraph/table interleaving. Do not collect every paragraph first and append every table afterwards.
+3. Preserve each row's full cell positions. Empty cells must not be filtered out.
+4. Identify header rows using source structure/style where reliable. Preserve uncertainty instead of inventing headers.
+5. Retain table captions or immediately related headings.
+6. Handle merged cells without accidentally duplicating or shifting values.
+7. Define and test nested-table behaviour.
+8. Preserve document headings and section paths so table rows keep their topic context.
+9. Keep existing DOCX archive-expansion and decompression safety checks. New parsing must not bypass them.
+
+Acceptance fixtures must include:
+- a paragraph, table, paragraph sequence;
+- multi-row and multi-column tables;
+- blank cells in the first, middle, and last columns;
+- explicit header rows;
+- tables without headers;
+- merged cells;
+- nested tables if supported;
+- a table split across pages if the source library exposes that information;
+- a value whose meaning depends on both its column heading and a section heading.
+
+### 6.2 HTML and HTM
+
+Retain the existing safe, no-network HTML extraction behaviour.
+
+Required work:
+1. Track headings, paragraphs, lists, table captions, table sections, header cells, and data cells as structured blocks.
+2. Preserve the order of all readable elements.
+3. Distinguish TH and TD cells and retain scope/association metadata where supplied.
+4. Retain THEAD/TBODY/TFOOT boundaries when useful.
+5. Preserve row and column spans where feasible; do not flatten them by dropping positions.
+6. Preserve image alt text as text metadata. Do not download external image URLs.
+7. Keep scripts, styles, navigation, forms, and other deliberately ignored content excluded as the existing policy requires.
+8. Handle malformed but common real-world HTML deterministically and within current text limits.
+
+Acceptance fixtures must include a captioned table, multi-level headers, blank cells, row/column spans, a table between headings and paragraphs, malformed table markup, and an image with useful alt text.
+
+### 6.3 CSV
+
+CSV is already parsed with Python's CSV reader. Improve the semantics, not the underlying security boundary.
+
+Required work:
+1. Preserve logical records, not physical lines; quoted cells may contain commas and newlines.
+2. Preserve the original column positions and empty fields.
+3. Support common delimiters and quoted-field rules. Delimiter detection must be bounded and deterministic; do not let an unreliable sniffer silently reinterpret data.
+4. Treat the first row as a header only when a documented, defensible rule or explicit setting says it is a header.
+5. Do not invent column names.
+6. Repeat real header labels with each serialized data row so a retrieved chunk is self-contained.
+7. Record encoding/dialect assumptions and warnings where the input required a fallback.
+8. Preserve row order and important numeric/date characters.
+
+Acceptance fixtures must include comma, semicolon, and tab delimiters; quoted commas; quoted newlines; empty fields; header and headerless files; UTF-8 BOM; non-ASCII text; numbers with leading zeroes; and date-like strings.
+
+### 6.4 Markdown
+
+Keep the original source file unchanged.
+
+Required work:
+1. Recognise headings and preserve their hierarchy as section context.
+2. Recognise GitHub-Flavoured Markdown pipe tables, including the delimiter row and alignment markers.
+3. Convert table rows into the same structured table model used by other formats.
+4. Preserve code fences as code rather than interpreting pipe characters inside code as tables.
+5. Preserve ordinary prose, lists, links, and inline code without destructive rewriting.
+6. Support embedded raw HTML tables through the same safe HTML table path where practical.
+7. Record malformed table syntax as text or a warning instead of silently discarding it.
+
+Acceptance fixtures must contain multiple tables under different headings, escaped pipe characters, code blocks containing pipes, empty cells, and headerless/malformed table examples.
+
+### 6.5 EPUB, TXT, LOG, and JSON regression
+
+These formats are not the primary table workstream, but a shared extraction refactor must not regress them.
+
+- EPUB reading order and chapter boundaries must remain intact. HTML extraction improvements must not scramble chapters.
+- TXT and LOG remain faithful text extraction paths.
+- JSON remains valid text with its original key/value structure. A future JSON-aware serializer may be evaluated separately; do not pretty-print or normalise it in this work without a demonstrated benefit.
+- All formats continue to obey the existing input and output size limits.
+
+## 7. PDF extraction: native tables first
+
+PDF must be treated as two separate problems:
+
+1. machine-generated PDFs with selectable text and possibly native table geometry;
+2. scanned/image PDFs that need OCR.
+
+Do not use OCR as the first answer to every PDF. Native extraction is cheaper, typically more accurate for selectable text, and preserves original digits better.
+
+### 7.1 Native PDF text and table stage
+
+Retain the current pypdf text extraction as the known baseline. Evaluate dedicated table/layout libraries against a representative fixture set before selecting one.
+
+The evaluation must measure:
+- cell/row/column correctness;
+- header association;
+- reading order;
+- multi-page table continuity;
+- merged cells and repeated headers;
+- page coordinates/provenance where available;
+- numeric, date, and identifier accuracy;
+- CPU and peak memory;
+- behaviour on Windows;
+- PyInstaller one-file compatibility;
+- package size;
+- licence and redistribution obligations.
+
+Do not select a library only because it makes a visually convincing DataFrame. It must produce stable, testable content that can be serialised into the canonical text and represented by offsets.
+
+### 7.2 PDF page ordering
+
+Keep extracted content in page order. Retain page boundaries and page numbers in metadata. When a table continues across pages, preserve a stable table identity or continuation relationship if detection can establish it reliably.
+
+Repeated page headers/footers should be handled conservatively. Do not remove repeated text when it may be meaningful table content.
+
+### 7.3 Library selection and licensing gate
+
+No PDF/OCR dependency is pre-approved by this roadmap.
+
+Before adoption, review the exact version, transitive dependencies, platform wheels, native binaries, licence terms, and whether bundling it inside a distributed MIT-licensed executable creates obligations incompatible with the project's intended distribution.
+
+In particular:
+- compare lighter permissively licensed options against their extraction accuracy and Windows packaging effort;
+- review any AGPL or dual-licensed option with particular care and obtain an explicit project decision before adding it;
+- verify the licences for native engines, runtime DLLs, language data, and fonts, not only the Python wrapper;
+- pin the selected dependency set and retain a licence inventory for the shipped package.
+
+A library that performs well on Linux but cannot be bundled and tested on the required Windows target is not a suitable final choice by itself.
+
+## 8. OCR roadmap: local, selective, and bounded
+
+### 8.1 OCR scope
+
+The planned OCR scope is:
+1. scanned PDFs where a page contains no usable native text;
+2. standalone image documents such as PNG, JPEG, TIFF, BMP, or WebP, after each extension is explicitly added to the supported set and tested;
+3. later, mixed PDF pages that contain both native text and image-only regions;
+4. later, image-based content already present in a local source file, with alt text retained alongside OCR where applicable.
+
+Do not fetch remote images referenced by HTML. Local OCR must not become a network crawler.
+
+### 8.2 Native-first page pipeline
+
+For each PDF page:
+1. Attempt native text extraction.
+2. Evaluate whether the result contains usable text under documented heuristics.
+3. If native text is usable, keep it and do not OCR the entire page by default.
+4. If native text is empty or clearly unusable and OCR is enabled, render that page at a bounded DPI/pixel size and run local OCR.
+5. Retain the page number, extraction origin, OCR engine/profile, and any warning.
+6. Continue in original page order.
+7. If OCR fails on one page, record the failure and continue where safe; never silently pretend the page was successfully read.
+
+Start with whole-page OCR fallback for image-only pages. Mixed-page region OCR is a later enhancement, because detecting and merging image regions with native text has a higher complexity and ordering risk.
+
+### 8.3 Standalone images
+
+For a supported local image:
+- validate format and dimensions before decoding;
+- apply a bounded orientation correction only where reliable metadata exists;
+- cap decoded pixel count and OCR time;
+- preserve the original file;
+- record OCR provenance and warnings;
+- produce a deterministic searchable text result.
+
+Do not upscale without a measured reason. Do not assume that larger DPI or more preprocessing always improves recognition.
+
+### 8.4 OCR accuracy and uncertainty
+
+OCR output is an interpretation, not guaranteed source truth. Dates, times, decimal points, minus signs, currency symbols, reference numbers, postcodes, and leading zeroes are high-risk tokens.
+
+The system should:
+- retain the raw OCR text returned by the engine as part of the canonical extraction output;
+- record engine confidence summaries where provided, while not treating confidence as proof of correctness;
+- report page-level warnings for low-confidence or failed OCR;
+- preserve page numbers and text origin so a user can check the original;
+- avoid silently normalising uncertain dates, amounts, or identifiers;
+- avoid hallucinating or autocorrecting missing digits;
+- keep OCR-derived passages distinguishable from native-text passages in provenance/diagnostics.
+
+An OCR result should never be described as fully verified merely because the engine returned text.
+
+### 8.5 Optional configuration
+
+OCR should be explicitly configurable and disabled by default until its resource cost and package behaviour are proven.
+
+The eventual configuration design should consider:
+- enabled/disabled;
+- selected languages;
+- page-level fallback policy;
+- maximum DPI/pixels;
+- per-page timeout;
+- maximum OCR pages per document;
+- resource/concurrency limits;
+- a clear report of unavailable language data or engine failures.
+
+Configuration names and defaults must be designed with the existing migration and unknown-key-preservation behaviour. Do not overwrite user configuration when adding OCR settings.
+
+### 8.6 Packaging requirement for OCR
+
+When OCR is advertised as part of the standard Windows executable, the OCR engine and required trained language data must be available from the packaged application without the user installing Tesseract or another external tool.
+
+The implementation must prove:
+- the engine can be located in the PyInstaller one-file runtime;
+- native DLLs and helper executables are included;
+- trained-data files are included for the languages the application claims to support;
+- temporary extraction paths are used only for temporary runtime assets;
+- the executable can OCR a test fixture on a clean Windows runner without a separately installed OCR engine;
+- the same operation works on every architecture claimed as supported;
+- executable size and cold-start effects are measured and acceptable.
+
+If a library cannot be packaged safely, do not ship a half-working feature that depends on an undocumented external install. Reconsider the library or propose a separately approved, still-portable packaging design.
+
+## 9. Extraction profiles and automatic reprocessing
+
+This is a mandatory migration requirement, not an optional optimisation.
+
+The automatic scanner currently has a size/mtime fast path for unchanged files. That is useful for routine scans but creates a problem when extraction code changes: a file can be unchanged on disk while the correct extracted representation has changed.
+
+### 9.1 Profile fingerprint
+
+Introduce an explicit extraction-profile/version fingerprint. It should change when any output-affecting component changes, including as applicable:
+- canonical serializer version;
+- format parser version;
+- table-normalisation rules;
+- PDF extraction/table engine and version;
+- OCR enabled state and policy;
+- OCR engine/version;
+- OCR language and trained-data version;
+- relevant preprocessing settings.
+
+Do not include irrelevant runtime details that would trigger unnecessary reprocessing.
+
+### 9.2 Fast-path behaviour
+
+The automatic unchanged-file skip must require all relevant conditions to match:
+- source size;
+- source modification time;
+- applicable source identity/hash policy;
+- current extraction-profile fingerprint;
+- any required parser/serializer version.
+
+A mismatch in extraction profile must bypass the fast path even when size and modification time are identical.
+
+The first release containing the fingerprint should safely cause available older sources with no recorded profile to be reprocessed. Missing sources must remain untouched in SQLite and must not be treated as failed deletions.
+
+### 9.3 Source hash and provenance
+
+Record a cryptographic source-file hash when a file is actually read/re-extracted, so the import record can distinguish:
+- file identity and path;
+- filesystem metadata;
+- the exact source bytes processed;
+- extraction profile and parser versions;
+- extraction warnings and provenance.
+
+Keep source-specific provenance separate from canonical document deduplication. Two source files may yield identical canonical text but have different paths, source hashes, OCR usage, or extraction warnings.
+
+### 9.4 Content history and failure behaviour
+
+If a new extraction produces changed canonical text, follow the existing non-destructive content-history/deduplication behaviour. Do not replace or delete the old imported knowledge merely to make the new format look cleaner.
+
+If extraction fails:
+- retain the previous imported document and active cache;
+- record the failure against the source scan;
+- report that the source was not successfully refreshed;
+- permit a later retry;
+- never publish a partial document as if complete.
+
+## 10. Structure-aware chunking
+
+### 10.1 Purpose
+
+The current chunker works with generic character windows. That is suitable for ordinary prose but can separate table values from their labels.
+
+A table-aware chunker should use persisted block boundaries to create passages that preserve semantic units.
+
+### 10.2 Required behaviour
+
+- Do not split a normal table row across chunks.
+- Keep the table title and relevant section path with its rows.
+- Repeat real column headers or self-contained row labels when a table continues into another chunk.
+- Keep page and table identity in metadata.
+- Keep ordinary prose chunking behaviour stable unless a regression test demonstrates a necessary change.
+- Maintain exact start/end offsets into documents.extracted_text.
+- Keep chunk ordering deterministic.
+- Keep configured chunk count, text expansion, and cache-memory bounds.
+
+### 10.3 Oversized rows
+
+A single row can exceed the configured target chunk size. Do not silently truncate it or allow unlimited chunk growth.
+
+Design and test a deterministic policy:
+1. keep a row intact when it is within the existing hard extraction/chunk safety limits, even if it is larger than the preferred chunk target;
+2. for an exceptionally large row, split only at explicitly defined cell/content boundaries, retaining the table context and relevant column label in every fragment;
+3. record a warning and stable fragment identity;
+4. never discard cells or characters to meet a target size.
+
+The final policy must fit the existing maximum chunk-count and expansion-ratio protections.
+
+### 10.4 Chunk layout versioning
+
+A change to chunk boundaries changes embeddings and the derived lexical index. Give the chunk layout a version/profile identity.
+
+When that identity changes:
+- calculate the full expected new span layout;
+- validate it before destructive pruning;
+- re-embed all affected passages under the active embedding model;
+- keep previous rows until the new set is complete and validated;
+- rebuild the relevant lexical index from the same logical passage set;
+- publish a new cache generation only when the complete generation validates.
+
+Do not mix old chunk offsets with new block metadata. A failed re-chunk or re-embedding run must leave the previous valid cache generation available.
+
+## 11. SQLite, hybrid retrieval, and cache integration
+
+All new information remains in the existing LanternKB SQLite file.
+
+The target relationship is:
+
+- canonical extracted text remains in documents.extracted_text;
+- source-specific import/extraction fingerprint and provenance remain associated with source_files;
+- optional block metadata is stored in an additive SQLite table keyed to the document;
+- chunk rows continue to use offsets into canonical extracted text;
+- embeddings remain attached to the relevant chunk/model identity;
+- the lexical FTS/BM25 index remains a derived index over the same logical chunk spans;
+- the vector cache remains a disposable validated generation.
+
+A second database, a new vector database service, a new proxy, or an external document service is outside this roadmap.
+
+The exact additive schema must be proposed and reviewed before code changes. Migrations must:
+- be idempotent;
+- preserve every existing row;
+- tolerate the database being opened by the current version before upgrade;
+- avoid requiring source files to be present;
+- preserve WAL/backup/restore correctness;
+- be covered by disposable old-schema and new-schema fixtures.
+
+Do not re-embed the whole library when only provenance metadata changes. Re-embedding is required when the canonical text, chunk offsets, chunk layout, or embedding model requires new vectors.
+
+Hybrid retrieval must continue to map lexical results and semantic results to the same logical passage identity. Table normalisation should improve both search paths, not create a separate table-only index with inconsistent passage boundaries.
+
+## 12. Test and evaluation programme
+
+All tests must be deterministic, local, and isolated from the user's live installation.
+
+### 12.1 Unit tests per format
+
+Build small checked-in fixtures covering the cases in Sections 6–8. Assert the structured blocks, their order, exact cell positions, canonical serialized text, offsets, warnings, and provenance. Merely asserting that some text was extracted is not sufficient for a table feature.
+
+### 12.2 Chunk-boundary tests
+
+For each table fixture, assert:
+- no ordinary row is split;
+- the header/context is repeated when a table spans multiple chunks;
+- blank cells remain in their original columns;
+- offsets recover exactly the expected substring from documents.extracted_text;
+- the first, middle, and last rows can be retrieved independently with their meaning intact;
+- oversized rows follow the documented policy;
+- output remains within existing resource limits.
+
+### 12.3 Automatic-scan migration tests
+
+A required regression scenario:
+
+1. Import a source file using extraction profile A.
+2. Keep the same file bytes, size, and modification time.
+3. change the configured/current extraction profile to B;
+4. run the automatic scanner;
+5. prove that the metadata fast path does not skip the file;
+6. prove that new extraction is recorded;
+7. prove old imported knowledge remains preserved;
+8. prove cache replacement is complete and valid, or the old cache remains active if the rebuild fails.
+
+Also test a missing source file during this migration. Its imported SQLite knowledge must remain unchanged.
+
+### 12.4 Retrieval-quality tests
+
+Use a small, explicitly labelled, synthetic corpus where the correct answer depends on a table row and its context.
+
+Example test shape:
+- a table has Year, Period, Return date, and Status columns;
+- a question asks for the return date for one specific year/period;
+- another row contains a similar date from a different period;
+- the expected passage must include both the requested date and its row labels.
+
+Measure retrieval on:
+- semantic-only mode;
+- the existing hybrid mode;
+- table-aware canonical text/chunk boundaries;
+- exact identifiers, dates, amounts, and period labels.
+
+Track Recall@k and MRR, plus a direct assertion that the returned excerpt contains enough context to identify the value. Do not claim a large real-world accuracy improvement from a tiny synthetic fixture.
+
+### 12.5 OCR tests
+
+Use generated, checked-in, or deterministically produced local fixtures. Core unit tests must not require a network service or a machine-specific OCR install.
+
+Use a mocked OCR adapter for:
+- native text preferred over OCR;
+- OCR invoked for image-only pages;
+- OCR disabled;
+- language unavailable;
+- page timeout;
+- OCR engine crash/error;
+- low-confidence warnings;
+- mixed successful/failed pages;
+- provenance and page order.
+
+Keep a separate integration test that invokes the actual bundled OCR engine and language data in the packaged Windows executable. This is the proof that the real deliverable works, not a substitute for deterministic unit tests.
+
+Include numeric-heavy test images with decimal points, minus signs, leading zeroes, dates, times, currency symbols, and reference identifiers. Assert exact expected output for the fixture, and report any OCR limitations rather than normalising a wrong result.
+
+### 12.6 Safety and resource tests
+
+Test oversized and malicious inputs:
+- huge images and decompression bombs;
+- PDFs exceeding page limits;
+- corrupt/truncated PDFs;
+- pathological image dimensions;
+- malformed DOCX ZIPs;
+- extreme table spans/nesting;
+- extremely wide or tall tables;
+- huge cells and rows;
+- OCR timeouts and cancellation;
+- invalid encodings;
+- paths that are symlinks, junctions, reparse points, or escape configured source roots.
+
+A resource-limit test must demonstrate that the parser rejects or bounds the input before exhausting memory.
+
+### 12.7 Packaging and upgrade tests
+
+The same representative fixtures must be exercised through the one-file executable.
+
+The Windows package suite must prove:
+- clean first launch creates the expected external configuration/database;
+- native text extraction works;
+- table extraction works;
+- scanned PDF and standalone-image OCR work when included;
+- OCR works without a separately installed Tesseract;
+- OCR language data is found from the packaged runtime;
+- reindex, restart, and retrieval preserve SQLite knowledge;
+- the executable works from a path containing spaces and non-ASCII characters;
+- configured document directories and database paths can live outside the executable folder;
+- source deletion after successful import does not remove SQLite knowledge;
+- updating the executable preserves configuration, SQLite database and sidecars, backups, source folders, logs, and user settings;
+- a failed update restores the previous executable and leaves protected data unchanged.
+
+Do not call a Python unit-test pass a packaged-executable pass. Report them separately.
+
+### 12.8 Performance and memory
+
+Record before/after:
+- extraction time by format and page count;
+- table extraction time;
+- OCR time per page;
+- executable size;
+- cold startup time;
+- peak process working set/private commit where supported;
+- temporary disk usage for PyInstaller extraction and rendered pages;
+- memory during cache rebuild and re-embedding.
+
+Test with multi-page documents and large but permitted inputs. Process pages and OCR work incrementally. Do not solve accuracy by making memory usage unbounded.
+
+## 13. Phased implementation plan
+
+Each phase should be a small, reviewable branch/PR with tests. Do not start a later phase merely because the prior code compiles; meet its exit criteria first.
+
+### Phase 0 — Baseline fixtures and evidence
+
+**Goal:** establish what the current code does and lock down examples before changing it.
+
+Tasks:
+- add small HTML, DOCX, CSV, Markdown, and native-text PDF fixtures;
+- add scanned-PDF and image fixtures for later OCR work;
+- write tests that demonstrate current table loss/order/cell-position gaps;
+- document current extraction and retrieval outputs;
+- record current Windows package smoke behaviour and executable architecture;
+- make sure all fixtures use temporary folders/databases.
+
+Exit criteria:
+- gaps are reproducible in tests;
+- tests do not touch the live Acer database;
+- existing regression suite remains green;
+- baseline package size and supported architecture are recorded.
+
+### Phase 1 — Structured extraction contract
+
+**Goal:** add an internal ExtractionResult/ExtractionBlock model and deterministic serializer.
+
+Tasks:
+- define typed blocks, tables, rows, provenance, and warnings;
+- add a compatibility adapter that still returns canonical text to current consumers;
+- retain current format behaviour initially where practical;
+- test deterministic serialization and exact offset generation;
+- do not add OCR dependencies;
+- do not alter production SQLite schema in this phase unless a separately reviewed requirement makes it unavoidable.
+
+Exit criteria:
+- existing formats still import as before;
+- canonical text and offsets are deterministic;
+- there is no second copy of full chunk text;
+- current one-file package still builds and passes smoke tests.
+
+### Phase 2 — DOCX, HTML, CSV, and Markdown tables
+
+**Goal:** preserve table semantics in the common text/document formats.
+
+Recommended order:
+1. DOCX reading order and complete cell positions;
+2. HTML table semantics;
+3. CSV header/column association;
+4. Markdown pipe tables;
+5. shared edge cases and cross-format parity.
+
+Tasks:
+- use one shared table block model;
+- serialize every row with the context needed to interpret it;
+- preserve empty values and original order;
+- add fixtures for malformed/ambiguous inputs;
+- prove no input files are modified.
+
+Exit criteria:
+- per-format structural assertions pass;
+- old non-table ingestion tests pass;
+- canonical text is useful when a single row is retrieved by itself;
+- Windows executable still packages and imports the supported documents.
+
+### Phase 3 — Extraction profile and persisted block metadata
+
+**Goal:** make structure survive restarts and source-file disappearance, and ensure upgraded extraction runs actually execute.
+
+Tasks:
+- design additive SQLite schema changes;
+- add schema/version migration tests using copies or temporary old-schema fixtures;
+- persist block offsets/metadata;
+- persist source-specific extraction profile/fingerprint and source hash;
+- bypass automatic size/mtime fast path when profile fingerprints differ;
+- preserve previous imported content and no-delete semantics;
+- document the upgrade/backfill behaviour.
+
+Exit criteria:
+- unchanged source metadata plus new profile triggers re-extraction;
+- missing sources never delete imported knowledge;
+- restart reconstructs structure without reopening source files;
+- rollback/failed migration does not destroy the previous database;
+- existing backup/restore and updater safety tests pass.
+
+### Phase 4 — Structure-aware chunking
+
+**Goal:** align chunks with table rows and other meaningful block boundaries.
+
+Tasks:
+- add row-aware boundaries based on persisted block metadata;
+- repeat table/section context across chunk splits;
+- version chunk layout;
+- safely re-embed affected passages;
+- rebuild the derived lexical index from the same spans;
+- validate complete cache generation before publication;
+- add oversized-row policy and tests.
+
+Exit criteria:
+- no normal table row is split;
+- every chunk offset resolves to its exact canonical-text excerpt;
+- reindex, restart, model switch, and failed rebuild scenarios pass;
+- previous active cache remains usable until successful publication;
+- hybrid and semantic retrieval both return enough table context.
+
+### Phase 5 — Native PDF tables
+
+**Goal:** extract selectable PDF text and table structure without OCR.
+
+Tasks:
+- benchmark candidate PDF table/layout libraries;
+- check license and transitive dependencies;
+- measure cell, header, row, and page-continuation accuracy;
+- implement a narrow adapter behind the structured extraction contract;
+- retain a safe fallback to current native text extraction when table detection fails;
+- add PDF table fixtures and package smoke coverage.
+
+Exit criteria:
+- representative PDFs preserve table relationships;
+- no PDF page is silently lost when table detection fails;
+- resource bounds hold;
+- Windows one-file executable includes all required components;
+- all licence obligations are documented.
+
+### Phase 6 — OCR feasibility and packaging spike
+
+**Goal:** prove an OCR stack can be shipped, not merely run on a developer machine.
+
+Tasks:
+- evaluate local OCR engines and wrappers;
+- check native binary and language-data licences;
+- verify Windows x64 and ARM64 feasibility;
+- build a throwaway packaging proof with a tiny scanned PDF/image;
+- measure executable size, cold start, per-page time, and memory;
+- prove no separate engine installation is required.
+
+Exit criteria:
+- a specific stack and licence decision is documented;
+- one-file package finds its bundled engine and language data;
+- actual OCR works on a clean CI runner;
+- no unsupported architecture is advertised;
+- if these criteria cannot be met, stop and reassess rather than merging a source-only OCR implementation.
+
+### Phase 7 — Local OCR for image-only PDFs and standalone images
+
+**Goal:** add bounded, native-first OCR.
+
+Tasks:
+- add the OCR configuration with safe defaults and migration tests;
+- OCR only pages that lack usable native text;
+- add standalone image support with explicit extension allowlisting;
+- process one page/image at a time;
+- record engine, language, page, profile, confidence summary, and warnings;
+- keep OCR disabled by default until quality and package gates are met;
+- exercise actual bundled OCR in Windows package smoke tests.
+
+Exit criteria:
+- native text is preferred when usable;
+- image-only pages are OCRed when enabled;
+- disabled OCR does not invoke the engine;
+- errors are reported without losing previous SQLite knowledge;
+- package has no hidden external OCR requirement.
+
+### Phase 8 — Mixed pages and OCR quality refinement
+
+**Goal:** improve documents containing both native text and image-only regions.
+
+Tasks:
+- detect image regions without duplicating native text;
+- preserve reading order between text and OCR blocks;
+- evaluate preprocessing only against real fixtures;
+- add numeric-heavy and low-quality scan tests;
+- expose page-level uncertainty clearly;
+- tune languages and performance from measured data.
+
+Exit criteria:
+- no systematic duplicate text or reordered content;
+- improved coverage is demonstrated on labelled fixtures;
+- numeric errors remain visible as uncertainty/warnings;
+- CPU, memory, and package size remain within agreed budgets.
+
+### Phase 9 — Release certification and documentation
+
+**Goal:** deliver a portable, supportable Windows product.
+
+Tasks:
+- run the full offline regression suite;
+- build the one-file executable on the supported Windows architectures;
+- run package ingestion, OCR, restart, backup, and updater tests;
+- perform controlled host-specific acceptance only after a verified stopped-service database backup and explicit approval;
+- update README, configuration documentation, release notes, and licence inventory;
+- publish the executable artifact with architecture and SHA-256 clearly identified.
+
+Exit criteria:
+- all tests pass;
+- executable package tests pass separately from Python tests;
+- actual target hardware acceptance passes;
+- no live data was changed during CI;
+- update preserves all protected user data;
+- the release contains the required executable and clear setup instructions.
+
+## 14. Recommended branch and review strategy
+
+Do not implement table extraction directly on the hybrid-retrieval branch. Keep retrieval work and extraction work independently reviewable.
+
+Recommended sequence:
+- this documentation-only branch records the agreed roadmap and agent rules;
+- after review, create a dedicated table-ingestion feature branch from the latest tested hybrid-retrieval head;
+- complete Phases 0–4 there;
+- treat native PDF table support as Phase 5 within that workstream if it remains bounded;
+- create a separate local-OCR feature branch for Phases 6–8;
+- combine into a release branch only after both feature lines pass tests and package validation.
+
+Always inspect the actual branch head and working-tree changes before creating or switching branches. A branch name or old plan entry is not proof of its current contents.
+
+No merge, release, live executable replacement, or live Acer database test is authorised by this roadmap.
+
+## 15. First concrete implementation task
+
+The safest starting point is not to install OCR or immediately rewrite every parser.
+
+Start with **Phase 0: baseline fixtures and evidence**.
+
+The first code PR should add representative, small fixtures and regression tests that explicitly show:
+- DOCX table rows keep empty columns and remain in document order;
+- HTML headers stay associated with their data cells;
+- CSV fields remain associated with the correct header, including quoted commas/newlines;
+- Markdown tables are distinguishable from pipe characters inside code;
+- a table's context survives when a single row becomes a retrieved passage;
+- current native PDF text extraction remains unchanged.
+
+Then introduce the structured extraction result as a small adapter layer. This separates the new internal representation from the existing SQLite, chunk, embedding, retrieval, and API contracts.
+
+Do not begin OCR until the structured block model, extraction-profile migration, row-aware chunker, and Windows package path are understood and tested.
+
+## 16. Decisions that must remain open until evidence exists
+
+Do not prematurely lock in:
+- the PDF table extraction library;
+- the PDF renderer;
+- the OCR engine and Python wrapper;
+- the default OCR language set;
+- the final OCR enablement default;
+- whether OCR binaries and trained data fit acceptably inside the one-file executable;
+- exact x64/ARM64 support commitments;
+- exact block-metadata table schema;
+- the policy for pathological rows larger than the normal chunk target;
+- OCR confidence thresholds or any automatic text correction.
+
+For each decision, record candidate options, licensing, packaging evidence, memory/time measurements, failure modes, and the reason for the selected choice.
+
+## 17. Definition of done for the whole programme
+
+The programme is complete only when all of the following are true:
+
+- Tables from supported formats retain row/column meaning, source order, empty positions, and relevant headings.
+- A retrieved row remains understandable without needing adjacent rows that were not retrieved.
+- Native PDF text and native tables are extracted before OCR is considered.
+- Scanned PDFs and supported standalone images can be OCRed locally when enabled.
+- OCR origin, page, language, engine/profile, and warnings can be diagnosed.
+- Extraction-profile changes reprocess unchanged available source files.
+- Previously imported knowledge survives missing sources, failed extraction, failed reindex, restart, and executable update.
+- SQLite remains the only authoritative knowledge store.
+- Canonical text and chunk offsets remain consistent.
+- The lexical index and semantic cache describe the same current chunk spans.
+- Cache generations remain atomic and validated.
+- The full Windows one-file executable contains every dependency required for advertised functionality.
+- A clean supported Windows machine does not need a separate Python, uv, or OCR-engine installation.
+- Supported Windows architectures are explicitly tested and accurately advertised.
+- The updater preserves configuration, databases, sidecars, backups, source files, logs, and settings.
+- All offline tests pass, package tests pass, and host acceptance is completed with explicit permission and a verified backup.
+
+## 18. Useful technical references
+
+These are starting points for evaluation, not pre-approval of a dependency:
+
+- [pdfplumber documentation and source](https://github.com/jsvine/pdfplumber)
+- [PyMuPDF table and text extraction documentation](https://pymupdf.readthedocs.io/)
+- [PyMuPDF OCR documentation](https://pymupdf.readthedocs.io/en/latest/recipes-ocr.html)
+- [PyMuPDF licence information](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright)
+- [Tesseract OCR source](https://github.com/tesseract-ocr/tesseract)
+- [Tesseract documentation](https://tesseract-ocr.github.io/)
+- [pytesseract wrapper documentation](https://github.com/madmaze/pytesseract)
+- [PyInstaller documentation](https://pyinstaller.org/en/stable/)
+
+Re-check current versions and exact licence terms before selecting or bundling anything.
+
+## 19. Progress ledger
+
+Update this section when work actually lands. Do not change a status to complete because a plan was written or a branch was created.
+
+| Item | Status at roadmap creation |
+|---|---|
+| Current extraction baseline reviewed | Complete |
+| Table-aware extraction gap documented | Complete |
+| OCR scope and safe order documented | Complete |
+| Extractor-profile migration requirement documented | Complete |
+| Windows one-file executable requirement documented | Complete |
+| Portable packaging and architecture gates documented | Complete |
+| Phase 0 fixtures/tests | Not started |
+| Structured extraction result | Not started |
+| DOCX/HTML/CSV/Markdown table extraction | Not started |
+| SQLite block metadata and profile migration | Not started |
+| Row-aware chunking | Not started |
+| Native PDF tables | Not started |
+| OCR packaging feasibility spike | Not started |
+| Local OCR | Not started |
+| Mixed-page OCR | Not started |
+| Release certification | Not started |
+
+---
+
+**The guiding principle:** improve extraction without sacrificing the thing that makes LanternKB trustworthy: the imported knowledge already in SQLite must remain safe, the application must remain local and portable, and the Windows executable must remain a real deliverable rather than an afterthought.
