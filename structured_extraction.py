@@ -93,19 +93,19 @@ class SerializedImageOccurrence:
 
 def detect_image_media_type(data: bytes, media_type_hint: str = "") -> str:
     """Identify common raster/vector formats from bytes, not an untrusted filename."""
-    if data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
-    if data.startswith(b"\\xff\\xd8\\xff"):
+    if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if data.startswith((b"GIF87a", b"GIF89a")):
         return "image/gif"
     if data.startswith(b"BM"):
         return "image/bmp"
-    if data.startswith((b"II*\\x00", b"MM\\x00*")):
+    if data.startswith((b"II*\x00", b"MM\x00*")):
         return "image/tiff"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    prefix = data[:2048].lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")
+    prefix = data[:2048].lstrip(b"\xef\xbb\xbf\x00\t\r\n ")
     if b"<svg" in prefix.lower():
         return "image/svg+xml"
     hint = str(media_type_hint or "").split(";", 1)[0].strip().lower()
@@ -589,7 +589,7 @@ class _StructuredHTMLParser(HTMLParser):
 
     @staticmethod
     def _collapse(value: str) -> str:
-        return re.sub(r"\\s+", " ", value).strip()
+        return re.sub(r"\s+", " ", value).strip()
 
     def _flush_normal(self) -> None:
         value = self._collapse("".join(self.normal_parts))
