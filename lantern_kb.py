@@ -1259,10 +1259,18 @@ ACTIVE_MODEL_ADAPTER = (
     if PROVIDER_MODEL_DISCOVERY_ENABLED
     else model_discovery_adapters.GENERIC_ADAPTER
 )
-ACTIVE_MULTIMODAL_ADAPTER = (
-    PROVIDER_ADAPTER
-    if PROVIDER_MULTIMODAL_ENABLED
-    else provider_adapters.GENERIC_ADAPTER
+def _select_multimodal_adapter(chat_adapter, multimodal_enabled: bool):
+    """Keep image encoding on the same wire protocol as the active chat adapter."""
+    return (
+        chat_adapter
+        if multimodal_enabled
+        else provider_adapters.GENERIC_ADAPTER
+    )
+
+
+ACTIVE_MULTIMODAL_ADAPTER = _select_multimodal_adapter(
+    ACTIVE_CHAT_ADAPTER,
+    PROVIDER_MULTIMODAL_ENABLED,
 )
 UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
 MODEL_DISCOVERY_API_KEY = os.getenv("MODEL_DISCOVERY_API_KEY", "").strip()

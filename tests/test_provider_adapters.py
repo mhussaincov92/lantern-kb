@@ -227,6 +227,15 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertTrue(streamed.endswith("data: [DONE]\n\n"))
         self.assertNotIn("private provider response details", streamed)
 
+    def test_multimodal_adapter_uses_active_chat_wire_protocol(self):
+        native = provider_adapters.get_adapter("ollama_native")
+        generic = provider_adapters.GENERIC_ADAPTER
+        self.assertIs(kb._select_multimodal_adapter(native, True), native)
+        self.assertIs(kb._select_multimodal_adapter(generic, True), generic)
+        # Disabling chat translation switches its payload wire format to the
+        # generic adapter; image enrichment must follow that same choice.
+        self.assertIs(kb._select_multimodal_adapter(native, False), generic)
+
     def test_module_json_values_can_be_disabled_independently(self):
         values = {
             "chat_requests": False,
