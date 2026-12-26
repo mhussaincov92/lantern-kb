@@ -2128,7 +2128,7 @@ async def app_lifespan(application: FastAPI):
             application.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
             application.state.chat_semaphore_loop = asyncio.get_running_loop()
             initialise_database()
-            if EMBEDDING_QUERY_ENABLED:
+            if RETRIEVAL_ENABLED and EMBEDDING_QUERY_ENABLED:
                 try:
                     rebuild_and_publish_cache(EMBED_MODEL)
                 except Exception as exc:
@@ -3404,10 +3404,12 @@ async def _read_bounded_upstream_json_response(
 
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     """Embed one document chunk using the configured independent adapter."""
-    if not EMBEDDING_INDEXING_ENABLED and timeout is None:
-        raise RuntimeError("Document embedding/indexing is disabled.")
     if not EMBEDDINGS_ENABLED:
         raise RuntimeError("The embedding pipeline is disabled.")
+    if timeout is None and not EMBEDDING_INDEXING_ENABLED:
+        raise RuntimeError("Document embedding/indexing is disabled.")
+    if timeout is not None and not EMBEDDING_QUERY_ENABLED:
+        raise RuntimeError("Query embedding is disabled.")
     raise_if_shutting_down()
     read_timeout = (
         DOCUMENT_EMBED_READ_TIMEOUT if timeout is None else max(0.1, float(timeout))
@@ -5918,7 +5920,7 @@ def _execute_reindex(
             )
         else:
             cache_gen, dirty, _err = get_active_cache()
-            needs_rebuild = EMBEDDING_QUERY_ENABLED and (
+            needs_rebuild = RETRIEVAL_ENABLED and EMBEDDING_QUERY_ENABLED and (
                 force
                 or dirty
                 or cache_gen is None
