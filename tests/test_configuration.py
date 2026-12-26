@@ -26,7 +26,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
     def test_config_filename_variant_is_selected_only_when_one_valid_candidate_exists(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            variant = root / "Lantern_KB.JSON"
+            variant = root / "lantern-kb.json"
             variant.write_text(
                 json.dumps({"paths": {"document_directories": ["docs"]}}),
                 encoding="utf-8",
@@ -44,8 +44,8 @@ class RuntimeConfigurationTests(unittest.TestCase):
     def test_multiple_config_filename_variants_are_never_selected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            first = root / "Lantern_KB.JSON"
-            second = root / "lantern-kb.json"
+            first = root / "lantern-kb.json"
+            second = root / "lanternkb.json"
             first.write_text("{}", encoding="utf-8")
             second.write_text("{}", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "Several possible"):
@@ -69,7 +69,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             canonical = root / "lantern_kb.json"
-            variant = root / "Lantern_KB.JSON"
+            variant = root / "lantern-kb.json"
             original = b'{"paths":{"document_directories":["docs",],},}\n'
             variant.write_bytes(original)
             prior_source = kb._CONFIG_SOURCE_FILE
@@ -82,7 +82,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 self.assertTrue(canonical.is_file())
                 self.assertTrue(variant.is_file())
                 self.assertEqual(variant.read_bytes(), original)
-                backups = list(root.glob("Lantern_KB.JSON.pre-migration-*.bak"))
+                backups = list(root.glob("lantern-kb.json.pre-migration-*.bak"))
                 self.assertEqual(len(backups), 1)
                 self.assertEqual(backups[0].read_bytes(), original)
                 migrated = json.loads(canonical.read_text(encoding="utf-8"))
@@ -464,7 +464,9 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 "signature": kb._SCAN_CONFIG_SIGNATURE,
             }
             try:
-                with patch.object(kb, "CONFIG_FILE", config_path), patch.dict(
+                with patch.object(kb, "CONFIG_FILE", config_path), patch.object(
+                    kb, "_CONFIG_SOURCE_FILE", config_path
+                ), patch.dict(
                     os.environ, {}, clear=True
                 ), patch.object(kb, "_SCAN_CONFIG_SIGNATURE", None):
                     changed, schedule_reset = kb._reload_runtime_scan_config()
@@ -500,8 +502,8 @@ class RuntimeConfigurationTests(unittest.TestCase):
             }
             try:
                 with patch.object(kb, "CONFIG_FILE", config_path), patch.object(
-                    kb, "_SCAN_CONFIG_SIGNATURE", None
-                ):
+                    kb, "_CONFIG_SOURCE_FILE", config_path
+                ), patch.object(kb, "_SCAN_CONFIG_SIGNATURE", None):
                     changed, schedule_reset = kb._reload_runtime_scan_config()
                     self.assertFalse(changed)
                     self.assertFalse(schedule_reset)
