@@ -202,7 +202,7 @@ class ProviderAdapterTests(unittest.TestCase):
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/event-stream"},
-                    content=b"data: upstream\\n\\n",
+                    content=b"data: upstream\n\n",
                 )
 
             async with httpx.AsyncClient(
@@ -220,7 +220,7 @@ class ProviderAdapterTests(unittest.TestCase):
 
         streamed = asyncio.run(run())
         self.assertIn("The upstream response could not be translated.", streamed)
-        self.assertTrue(streamed.endswith("data: [DONE]\\n\\n"))
+        self.assertTrue(streamed.endswith("data: [DONE]\n\n"))
         self.assertNotIn("private provider response details", streamed)
 
     def test_module_json_values_can_be_disabled_independently(self):
