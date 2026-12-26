@@ -520,5 +520,43 @@ class StructuredExtractionTests(unittest.TestCase):
         self.assertIn("spans 2 row(s) x 1 column(s)", serialized)
 
 
+    def test_docx_nested_tables_are_retained_with_parent_cell_location_and_warning(self):
+        path = self.root / "nested.docx"
+        document = Document()
+        outer = document.add_table(rows=1, cols=1)
+        cell = outer.cell(0, 0)
+        cell.paragraphs[0].text = "Parent cell opening"
+        nested = cell.add_table(rows=2, cols=2)
+        nested.cell(0, 0).text = "Nested key"
+        nested.cell(0, 1).text = "Nested value"
+        nested.cell(1, 0).text = "Colour"
+        nested.cell(1, 1).text = "Blue"
+        nested.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+        cell.add_paragraph("Parent cell closing")
+        document.save(path)
+
+        result = extraction.extract_docx(path)
+        tables = [block for block in result.blocks if isinstance(block, extraction.TableBlock)]
+        context = [
+            block for block in result.blocks
+            if isinstance(block, extraction.TextBlock) and block.kind == "table_context"
+        ]
+
+        self.assertEqual(len(tables), 2)
+        self.assertEqual(tables[1].headers, ("Nested key", "Nested value"))
+        self.assertEqual(tables[1].header_source, "source-marked")
+        self.assertEqual(tables[1].rows, (("Colour", "Blue"),))
+        self.assertIn("table 1, row 1, column 1, nested table 1", tables[1].location)
+        self.assertEqual(len(context), 1)
+        self.assertIn("Nested table within table 1, row 1, column 1", context[0].text)
+        self.assertIn(
+            "docx.nested_table_order_approximated",
+            {warning.code for warning in result.warnings},
+        )
+        serialized = extraction.serialize_extraction(result)
+        self.assertIn("Nested table within table 1, row 1, column 1", serialized)
+        self.assertIn('"Nested key"="Colour"', serialized)
+
+
 if __name__ == "__main__":
     unittest.main()

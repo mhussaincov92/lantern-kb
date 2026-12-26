@@ -573,6 +573,101 @@ def extract_docx(path: Path) -> ExtractionResult:
     last_context = ""
     warnings: list[ExtractionWarning] = []
 
+    def append_nested_tables(parent_table, parent_location: str) -> None:
+        """Retain nested DOCX tables as located blocks and report ordering limits."""
+        nonlocal table_number
+        visited_cells: set[object] = set()
+        for row_index, row in enumerate(parent_table.rows, start=1):
+            for column_index, cell in enumerate(row.cells, start=1):
+                cell_key = cell._tc
+                if cell_key in visited_cells:
+                    continue
+                visited_cells.add(cell_key)
+
+                for nested_index, nested_table in enumerate(cell.tables, start=1):
+                    table_number += 1
+                    nested_location = (
+                        f"{parent_location}, row {row_index}, column {column_index}, "
+                        f"nested table {nested_index}"
+                    )
+                    nested_rows, nested_merges, _nested_positions = _docx_table_grid(
+                        nested_table
+                    )
+                    if nested_rows:
+                        has_nested_header = _docx_row_is_header(nested_table.rows[0])
+                        nested_headers = nested_rows[0] if has_nested_header else ()
+                        nested_data_rows = (
+                            nested_rows[1:] if has_nested_header else nested_rows
+                        )
+                        blocks.append(
+                            TextBlock(
+                                f"Nested table within {parent_location}, row "
+                                f"{row_index}, column {column_index}",
+                                kind="table_context",
+                                location=nested_location,
+                                section_path=current_section_path,
+                            )
+                        )
+                        blocks.append(
+                            TableBlock(
+                                rows=nested_data_rows,
+                                headers=nested_headers,
+                                header_source=(
+                                    "source-marked" if has_nested_header else ""
+                                ),
+                                location=nested_location,
+                                merged_cells=nested_merges,
+                                section_path=current_section_path,
+                            )
+                        )
+                        warnings.append(
+                            ExtractionWarning(
+                                "docx.nested_table_order_approximated",
+                                "Nested table cells are retained as a separate block at "
+                                "their parent-cell location; exact interleaving with "
+                                "surrounding paragraphs inside that cell is not represented.",
+                                location=nested_location,
+                            )
+                        )
+
+                    # Retain pictures inside nested table cells too. Merged grid
+                    # positions can expose the same XML cell more than once.
+                    nested_visited_cells: set[object] = set()
+                    for nested_row_index, nested_row in enumerate(
+                        nested_table.rows, start=1
+                    ):
+                        for nested_column_index, nested_cell in enumerate(
+                            nested_row.cells, start=1
+                        ):
+                            nested_cell_key = nested_cell._tc
+                            if nested_cell_key in nested_visited_cells:
+                                continue
+                            nested_visited_cells.add(nested_cell_key)
+                            for nested_paragraph_index, nested_paragraph in enumerate(
+                                nested_cell.paragraphs, start=1
+                            ):
+                                nested_images, nested_assets, nested_warnings = (
+                                    _docx_paragraph_images(
+                                        nested_paragraph,
+                                        location_prefix=(
+                                            f"{nested_location}, row {nested_row_index}, "
+                                            f"column {nested_column_index}, "
+                                            f"paragraph {nested_paragraph_index}"
+                                        ),
+                                        section=(
+                                            current_section_path[-1]
+                                            if current_section_path else ""
+                                        ),
+                                        section_path=current_section_path,
+                                        context_text=nested_cell.text.strip(),
+                                    )
+                                )
+                                blocks.extend(nested_images)
+                                assets.update(nested_assets)
+                                warnings.extend(nested_warnings)
+
+                    append_nested_tables(nested_table, nested_location)
+
     for child in document.element.body.iterchildren():
         if child.tag == qn("w:p"):
             paragraph_number += 1
@@ -666,6 +761,8 @@ def extract_docx(path: Path) -> ExtractionResult:
                         blocks.extend(images)
                         assets.update(paragraph_assets)
                         warnings.extend(paragraph_warnings)
+
+            append_nested_tables(table, f"table {table_number}")
 
     # Headers and footers have their own package parts and relationships.
     seen_header_parts: set[str] = set()
