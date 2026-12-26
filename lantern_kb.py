@@ -3297,28 +3297,33 @@ def _validate_embedding_response_headers(headers) -> None:
             )
 
 
-def _embedding_vector_from_payload(payload) -> np.ndarray:
-    """Validate embedding JSON before creating a NumPy array."""
+def _embedding_vector_from_payload(
+    payload, adapter: embedding_adapters.EmbeddingAdapter | None = None
+) -> np.ndarray:
+    """Extract and validate a vector through the configured pipeline adapter."""
     if not isinstance(payload, dict):
-        raise ValueError("Ollama returned an invalid embedding response object.")
-    vector = payload.get("embedding")
+        raise ValueError("Embedding provider returned an invalid response object.")
+    selected_adapter = adapter or EMBEDDING_ADAPTER
+    vector = selected_adapter.extract_embedding(payload)
     if not isinstance(vector, list) or not vector:
-        raise ValueError("Ollama returned an empty or invalid embedding vector.")
+        raise ValueError("Embedding provider returned an empty or invalid vector.")
     if len(vector) > MAX_EMBEDDING_DIMENSION:
         raise ValueError(
-            f"Ollama embedding dimension exceeds the {MAX_EMBEDDING_DIMENSION}-value limit."
+            f"Embedding dimension exceeds the {MAX_EMBEDDING_DIMENSION}-value limit."
         )
 
     result = np.asarray(vector, dtype=np.float32)
     if result.ndim != 1 or not np.isfinite(result).all():
-        raise ValueError("Ollama returned an invalid or non-finite embedding.")
+        raise ValueError("Embedding provider returned an invalid or non-finite vector.")
     norm = float(np.linalg.norm(result))
     if norm == 0.0 or not np.isfinite(norm):
-        raise ValueError("Ollama returned a zero or non-finite norm embedding.")
+        raise ValueError("Embedding provider returned a zero or non-finite norm vector.")
     return result
 
 
-def _read_requests_embedding_response(response) -> np.ndarray:
+def _read_requests_embedding_response(
+    response, adapter: embedding_adapters.EmbeddingAdapter | None = None
+) -> np.ndarray:
     """Read a bounded, uncompressed Requests response before JSON parsing."""
     _validate_embedding_response_headers(response.headers)
     body = bytearray()
@@ -3330,10 +3335,12 @@ def _read_requests_embedding_response(response) -> np.ndarray:
                 f"Embedding response exceeds the {MAX_EMBEDDING_RESPONSE_BYTES}-byte limit."
             )
         body.extend(chunk)
-    return _embedding_vector_from_payload(json.loads(body))
+    return _embedding_vector_from_payload(json.loads(body), adapter)
 
 
-async def _read_httpx_embedding_response(response) -> np.ndarray:
+async def _read_httpx_embedding_response(
+    response, adapter: embedding_adapters.EmbeddingAdapter | None = None
+) -> np.ndarray:
     """Read a bounded, raw identity-encoded HTTPX response."""
     _validate_embedding_response_headers(response.headers)
     body = bytearray()
@@ -3345,7 +3352,7 @@ async def _read_httpx_embedding_response(response) -> np.ndarray:
                 f"Embedding response exceeds the {MAX_EMBEDDING_RESPONSE_BYTES}-byte limit."
             )
         body.extend(chunk)
-    return _embedding_vector_from_payload(json.loads(body))
+    return _embedding_vector_from_payload(json.loads(body), adapter)
 
 
 async def _read_bounded_upstream_json_response(
@@ -3384,7 +3391,11 @@ async def _read_bounded_upstream_json_response(
 
 
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
-    """Embed one document chunk with bounded I/O and cooperative shutdown."""
+    """Embed one document chunk using the configured independent adapter."""
+    if not EMBEDDING_INDEXING_ENABLED and timeout is None:
+        raise RuntimeError("Document embedding/indexing is disabled.")
+    if not EMBEDDINGS_ENABLED:
+        raise RuntimeError("The embedding pipeline is disabled.")
     raise_if_shutting_down()
     read_timeout = (
         DOCUMENT_EMBED_READ_TIMEOUT if timeout is None else max(0.1, float(timeout))
@@ -3411,16 +3422,22 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
             raise_if_shutting_down()
             response = None
             try:
+                embedding_headers = {"Accept-Encoding": "identity"}
+                embedding_headers.update(
+                    EMBEDDING_ADAPTER.build_auth_headers(EMBEDDING_API_KEY)
+                )
                 response = session.post(
-                    f"{OLLAMA_URL}/api/embeddings",
-                    json={"model": EMBED_MODEL, "prompt": text},
-                    headers={"Accept-Encoding": "identity"},
+                    EMBEDDING_ADAPTER.embedding_url(EMBEDDING_BASE_URL),
+                    json=EMBEDDING_ADAPTER.build_payload(EMBED_MODEL, text),
+                    headers=embedding_headers,
                     stream=True,
                     timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
                 )
                 raise_if_shutting_down()
                 response.raise_for_status()
-                return _read_requests_embedding_response(response)
+                return _read_requests_embedding_response(
+                    response, EMBEDDING_ADAPTER
+                )
             except requests.RequestException as exc:
                 raise_if_shutting_down()
                 last_exc = exc
@@ -3460,22 +3477,30 @@ async def embed_text_async(
     text: str,
     client: httpx.AsyncClient,
     timeout: float = QUERY_EMBED_TIMEOUT,
-) -> np.ndarray:
+ ) -> np.ndarray:
     """Generate a query embedding without occupying a worker thread."""
+    if not EMBEDDINGS_ENABLED or not EMBEDDING_QUERY_ENABLED:
+        raise RuntimeError("Query embedding is disabled.")
     last_exc: Exception | None = None
     attempts = max(1, EMBED_MAX_RETRIES)
 
     for attempt in range(1, attempts + 1):
         try:
+            embedding_headers = {"Accept-Encoding": "identity"}
+            embedding_headers.update(
+                EMBEDDING_ADAPTER.build_auth_headers(EMBEDDING_API_KEY)
+            )
             async with client.stream(
                 "POST",
-                f"{OLLAMA_URL}/api/embeddings",
-                json={"model": EMBED_MODEL, "prompt": text},
-                headers={"Accept-Encoding": "identity"},
+                EMBEDDING_ADAPTER.embedding_url(EMBEDDING_BASE_URL),
+                json=EMBEDDING_ADAPTER.build_payload(EMBED_MODEL, text),
+                headers=embedding_headers,
                 timeout=timeout,
             ) as response:
                 response.raise_for_status()
-                return await _read_httpx_embedding_response(response)
+                return await _read_httpx_embedding_response(
+                    response, EMBEDDING_ADAPTER
+                )
         except (httpx.RequestError, httpx.HTTPStatusError) as exc:
             last_exc = exc
             if attempt < attempts:
