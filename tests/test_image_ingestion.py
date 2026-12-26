@@ -3,6 +3,7 @@
 import base64
 import io
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 import zipfile
@@ -259,6 +260,48 @@ class DurableImageIngestionTests(unittest.TestCase):
             kb.load_image_asset(structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest())["data"],
             PNG_BYTES,
         )
+
+    def test_online_sqlite_backup_preserves_image_blobs_and_occurrence_links(self):
+        path = self.docs / "backup-book.epub"
+        write_epub(path)
+
+        with self.import_offline():
+            result = kb.import_documents()
+        self.assertEqual(result["new_image_assets"], 1)
+        self.assertEqual(result["new_image_occurrences"], 2)
+
+        backup_path = self.root / "knowledge-backup.sqlite3"
+        with closing(sqlite3.connect(kb.DATABASE_FILE)) as source, closing(
+            sqlite3.connect(backup_path)
+        ) as backup:
+            source.backup(backup, pages=32, sleep=0.01)
+
+        with closing(sqlite3.connect(backup_path)) as restored:
+            self.assertEqual(
+                restored.execute("PRAGMA integrity_check").fetchone()[0],
+                "ok",
+            )
+            self.assertEqual(
+                restored.execute("PRAGMA foreign_key_check").fetchall(),
+                [],
+            )
+            asset_rows = restored.execute(
+                "SELECT content_hash, media_type, byte_size, data FROM image_assets"
+            ).fetchall()
+            occurrence_count = restored.execute(
+                "SELECT COUNT(*) FROM image_occurrences"
+            ).fetchone()[0]
+
+        self.assertEqual(len(asset_rows), 1)
+        self.assertEqual(occurrence_count, 2)
+        content_hash, media_type, byte_size, data = asset_rows[0]
+        self.assertEqual(media_type, "image/png")
+        self.assertEqual(len(data), byte_size)
+        self.assertEqual(
+            structured_extraction.hashlib.sha256(data).hexdigest(),
+            content_hash,
+        )
+        self.assertEqual(data, PNG_BYTES)
 
     def test_image_failure_rolls_back_document_source_and_asset_records_together(self):
         path = self.docs / "atomic.png"
