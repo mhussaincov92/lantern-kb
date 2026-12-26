@@ -7,6 +7,7 @@ as positive assertions for the source-faithful extraction contract.
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from docx import Document as DocxDocument
 from pypdf import PdfWriter
