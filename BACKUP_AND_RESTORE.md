@@ -66,6 +66,20 @@ try:
         integrity = check.execute("PRAGMA integrity_check").fetchone()[0]
         documents = check.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         chunks = check.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        image_assets = check.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
+        image_occurrences = check.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0]
+        image_bytes = check.execute("SELECT COALESCE(SUM(byte_size), 0) FROM image_assets").fetchone()[0]
+
+        # SQLite page checks do not verify that BLOBs match their content hashes.
+        # Stream each asset separately to keep memory bounded by one image.
+        import hashlib
+        for content_hash, byte_size, data in check.execute(
+            "SELECT content_hash, byte_size, data FROM image_assets ORDER BY id"
+        ):
+            blob = bytes(data)
+            if len(blob) != byte_size or hashlib.sha256(blob).hexdigest() != content_hash:
+                raise RuntimeError(f"Image asset integrity failed: {content_hash}")
+
         foreign_key_errors = check.execute("PRAGMA foreign_key_check").fetchall()
 
     if integrity != "ok":
@@ -88,6 +102,9 @@ print(f"Integrity: {integrity}")
 print("Foreign keys: ok")
 print(f"Documents: {documents}")
 print(f"Chunks: {chunks}")
+print(f"Image assets: {image_assets}")
+print(f"Image occurrences: {image_occurrences}")
+print(f"Stored image bytes: {image_bytes}")
 '@ | uv run python -
 if ($LASTEXITCODE -ne 0) {
     Remove-Item Env:\LANTERN_KB_BACKUP_SOURCE -ErrorAction SilentlyContinue
@@ -160,10 +177,21 @@ running.
        integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
        documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
        chunks = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+       image_assets = db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
+       image_occurrences = db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0]
+       image_bytes = db.execute("SELECT COALESCE(SUM(byte_size), 0) FROM image_assets").fetchone()[0]
+       import hashlib
+       for content_hash, byte_size, data in db.execute(
+           "SELECT content_hash, byte_size, data FROM image_assets ORDER BY id"
+       ):
+           blob = bytes(data)
+           if len(blob) != byte_size or hashlib.sha256(blob).hexdigest() != content_hash:
+               raise RuntimeError(f"Image asset integrity failed: {content_hash}")
        foreign_key_errors = db.execute("PRAGMA foreign_key_check").fetchall()
    print(
        f"Integrity: {integrity}; documents: {documents}; chunks: {chunks}; "
-       f"foreign-key errors: {len(foreign_key_errors)}"
+       f"image assets: {image_assets}; image occurrences: {image_occurrences}; "
+       f"image bytes: {image_bytes}; foreign-key errors: {len(foreign_key_errors)}"
    )
    if integrity != "ok" or foreign_key_errors:
        raise SystemExit("Restored database failed its integrity checks.")
