@@ -276,8 +276,8 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertNotEqual(first_record["source_identity"], second_record["source_identity"])
         self.assertNotEqual(first_record["source_sha256"], second_record["source_sha256"])
         self.assertEqual(first_record["document_id"], second_record["document_id"])
-        self.assertEqual(first_record["blocks"][0]["data"]["text"].rstrip("\\r\\n"), content)
-        self.assertEqual(second_record["blocks"][0]["data"]["text"].rstrip("\\r\\n"), content)
+        self.assertEqual(first_record["blocks"][0]["data"]["text"].rstrip("\r\n"), content)
+        self.assertEqual(second_record["blocks"][0]["data"]["text"].rstrip("\r\n"), content)
         with kb.database() as db:
             canonical_text = db.execute(
                 "SELECT extracted_text FROM documents WHERE id = ?",
