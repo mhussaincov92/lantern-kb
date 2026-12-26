@@ -1,11 +1,14 @@
 """
-Lantern local knowledge-base service (Job 1: Validated In-Memory Cache).
+Local knowledge-base proxy service (SQLite-backed retrieval and cache).
 
-Lantern continues to use:
+Any OpenAI Chat Completions client can use the app-facing API:
   GET  /v1/models
   POST /v1/chat/completions
+
+Operational endpoints are available independently:
   POST /reindex
   GET  /health
+  GET  /v1/capabilities
 
 Documents are imported into SQLite by the automatic corpus scanner and by
 explicit POST /reindex. Startup loads the existing SQLite vectors into an
@@ -5233,7 +5236,7 @@ def _log_startup_status() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Lantern-compatible API
+# OpenAI-compatible API and generic service extensions
 # ---------------------------------------------------------------------------
 
 @app.get("/health")
