@@ -16,6 +16,7 @@ Missing source files are never treated as deletions.
 from __future__ import annotations
 
 import asyncio
+import base64
 import csv
 import copy
 import ctypes
@@ -56,7 +57,7 @@ import retrieval_fusion
 import structured_extraction
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pypdf import PdfReader
 
 # ---------------------------------------------------------------------------
@@ -88,6 +89,9 @@ DEFAULT_CONFIG = {
         "port": 8080,
         "max_chat_request_bytes": 32 * 1024 * 1024,
         "max_concurrent_chats": 2,
+        # Image bytes are private source material; the generic asset API is
+        # opt-in because the service may listen on a network interface.
+        "asset_api_enabled": False,
     },
     "ingestion": {
         "max_file_bytes": 64 * 1024 * 1024,
@@ -133,6 +137,14 @@ DEFAULT_CONFIG = {
             "rrf_constant": 60,
             "lexical_max_query_chars": 512,
             "lexical_max_tokens": 32,
+        },
+        # Image attachment is opt-in and applies only to explicitly named
+        # vision-capable upstream models. Text-only models remain unchanged.
+        "images": {
+            "enabled": False,
+            "vision_models": [],
+            "max_per_request": 3,
+            "max_total_bytes": 6291456,
         },
     },
     "timeouts": {
@@ -1287,6 +1299,47 @@ HYBRID_LEXICAL_MAX_QUERY_CHARS = _validated_hybrid_integer(
 HYBRID_LEXICAL_MAX_TOKENS = _validated_hybrid_integer(
     "lexical_max_tokens", 32, 1, 128
 )
+
+_image_settings = CONFIG.get("retrieval", {}).get("images", {})
+if not isinstance(_image_settings, dict):
+    raise RuntimeError("retrieval.images must be a configuration object.")
+IMAGE_RETRIEVAL_ENABLED = _parse_boolean_value(
+    _image_settings.get("enabled", False), "retrieval.images.enabled"
+)
+_raw_vision_models = _image_settings.get("vision_models", [])
+if (
+    not isinstance(_raw_vision_models, list)
+    or any(
+        not isinstance(model, str) or not model.strip()
+        for model in _raw_vision_models
+    )
+):
+    raise RuntimeError(
+        "retrieval.images.vision_models must be a list of non-empty model IDs."
+    )
+VISION_CAPABLE_MODELS = tuple(dict.fromkeys(
+    model.strip() for model in _raw_vision_models
+))
+if IMAGE_RETRIEVAL_ENABLED and not VISION_CAPABLE_MODELS:
+    raise RuntimeError(
+        "retrieval.images.vision_models must name at least one upstream model "
+        "when image retrieval is enabled."
+    )
+
+
+def _validated_image_integer(name: str, default: int, minimum: int, maximum: int) -> int:
+    value = _image_settings.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise RuntimeError(
+            f"retrieval.images.{name} must be an integer from {minimum} to {maximum}."
+        )
+    return value
+
+
+IMAGE_MAX_PER_REQUEST = _validated_image_integer("max_per_request", 3, 1, 8)
+IMAGE_MAX_TOTAL_BYTES = _validated_image_integer(
+    "max_total_bytes", 6 * 1024 * 1024, 1024, 16 * 1024 * 1024
+)
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
@@ -1325,6 +1378,9 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
 )
 SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
+ASSET_API_ENABLED = _boolean_setting(
+    "server", "asset_api_enabled", "LANTERN_KB_ASSET_API_ENABLED", False
+)
 
 
 def _validated_chat_concurrency(value: int) -> int:
@@ -5886,6 +5942,98 @@ async def _automatic_scan_loop(
             _scan_state.next_scan_at = next_scan_at
 
 
+@app.get("/v1/capabilities")
+def service_capabilities() -> dict:
+    """Describe generic API features and optional, non-client-specific extensions."""
+    return {
+        "object": "service.capabilities",
+        "version": "1.0",
+        "core": {
+            "chat_completions": {
+                "available": True,
+                "protocol": "openai-chat-completions",
+                "path": "/v1/chat/completions",
+            },
+            "models": {
+                "available": True,
+                "protocol": "openai-model-list",
+                "path": "/v1/models",
+            },
+            "knowledge_retrieval": {
+                "available": True,
+                "mode": "transparent",
+                "client_changes_required": False,
+            },
+        },
+        "extensions": {
+            "assets": {
+                "available": ASSET_API_ENABLED,
+                "addressing": "sha256",
+                "method": "GET",
+                "path_template": "/v1/assets/{sha256}",
+                "media_types": [
+                    "image/png", "image/jpeg", "image/gif", "image/bmp",
+                    "image/tiff", "image/webp", "image/svg+xml",
+                ],
+                "cache": "etag-immutable",
+                "requires_explicit_enablement": True,
+            },
+            "multimodal_retrieval": {
+                "available": IMAGE_RETRIEVAL_ENABLED,
+                "wire_format": "openai-chat-completions-image-url-data-uri",
+                "model_selection": "explicit-model-allowlist",
+                "configured_model_count": len(VISION_CAPABLE_MODELS),
+                "max_images_per_request": IMAGE_MAX_PER_REQUEST,
+                "max_total_image_bytes": IMAGE_MAX_TOTAL_BYTES,
+            },
+        },
+    }
+
+
+@app.get("/v1/assets/{content_hash}")
+def get_image_asset(content_hash: str, request: Request):
+    """Serve one immutable, content-addressed image when the optional API is enabled."""
+    if not ASSET_API_ENABLED:
+        # Do not reveal whether an asset exists while this extension is disabled.
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    digest = str(content_hash).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    try:
+        asset = load_image_asset(digest)
+    except (ValueError, sqlite3.DatabaseError) as exc:
+        log.error("Image asset integrity check failed for a requested asset.")
+        raise HTTPException(
+            status_code=500, detail="Stored asset failed its integrity check."
+        ) from exc
+
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    etag = f'"{digest}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if asset["media_type"] == "image/svg+xml":
+        headers["Content-Disposition"] = f'attachment; filename="{digest}.svg"'
+
+    supplied_etags = {
+        value.strip() for value in request.headers.get("if-none-match", "").split(",")
+    }
+    if "*" in supplied_etags or etag in supplied_etags:
+        return Response(status_code=304, headers=headers)
+
+    return Response(
+        content=asset["data"],
+        media_type=asset["media_type"],
+        headers=headers,
+    )
+
+
 @app.post("/reindex")
 def reindex(force: bool = False):
     try:
@@ -6002,6 +6150,81 @@ async def list_models(request: Request) -> dict:
             for model in models
         ],
     }
+
+
+_RETRIEVED_IMAGE_HASH_RE = re.compile(
+    r"(?m)^Image asset SHA-256:\\s*([0-9a-f]{64})\\s*$"
+)
+
+
+def _retrieved_image_content_parts(context: str) -> list[dict]:
+    """Load bounded image parts only for assets named by retrieved passages."""
+    if not context:
+        return []
+    hashes = list(dict.fromkeys(_RETRIEVED_IMAGE_HASH_RE.findall(context)))
+    parts: list[dict] = []
+    total_bytes = 0
+    for digest in hashes:
+        if len(parts) >= IMAGE_MAX_PER_REQUEST:
+            break
+        asset = load_image_asset(digest)
+        if asset is None:
+            continue
+        data = asset["data"]
+        if (
+            not str(asset["media_type"]).startswith("image/")
+            or total_bytes + len(data) > IMAGE_MAX_TOTAL_BYTES
+        ):
+            continue
+        encoded = base64.b64encode(data).decode("ascii")
+        parts.append({
+            "type": "image_url",
+            "image_url": {
+                "url": f"data:{asset['media_type']};base64,{encoded}"
+            },
+        })
+        total_bytes += len(data)
+    return parts
+
+
+def _append_retrieved_images(
+    messages: list,
+    user_message_index: int | None,
+    model: str,
+    context: str,
+) -> int:
+    """Append retrieved images using the standard OpenAI multimodal message shape."""
+    if (
+        not IMAGE_RETRIEVAL_ENABLED
+        or model not in VISION_CAPABLE_MODELS
+        or user_message_index is None
+        or not 0 <= user_message_index < len(messages)
+    ):
+        return 0
+    message = messages[user_message_index]
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return 0
+
+    image_parts = _retrieved_image_content_parts(context)
+    if not image_parts:
+        return 0
+
+    original_content = message.get("content", "")
+    if isinstance(original_content, str):
+        content_parts = (
+            [{"type": "text", "text": original_content}]
+            if original_content
+            else []
+        )
+    elif isinstance(original_content, list):
+        content_parts = copy.deepcopy(original_content)
+    else:
+        return 0
+
+    updated_message = copy.deepcopy(message)
+    updated_message["content"] = content_parts + image_parts
+    messages[user_message_index] = updated_message
+    return len(image_parts)
 
 
 def extract_user_text(messages: list) -> tuple[int | None, str]:
@@ -6184,6 +6407,27 @@ async def _chat_completions_response(request: Request):
     )
 
     outgoing_messages = list(messages)
+    if IMAGE_RETRIEVAL_ENABLED and context and last_user_index is not None:
+        try:
+            attached_images = await asyncio.to_thread(
+                _append_retrieved_images,
+                outgoing_messages,
+                last_user_index,
+                actual_model,
+                context,
+            )
+            if attached_images:
+                log.info(
+                    "Multimodal retrieval attached %d relevant image(s) to the request.",
+                    attached_images,
+                )
+        except Exception as exc:
+            # Image enrichment is optional. A damaged/missing image must never
+            # prevent an otherwise valid text-only chat completion.
+            log.warning(
+                "Optional multimodal image enrichment was skipped (%s).",
+                type(exc).__name__,
+            )
     if context and last_user_index is not None:
         # Keep the client's conversation payload untouched. Retrieved passages
         # are proxy-side context, supplied separately from the user's message.
