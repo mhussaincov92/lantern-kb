@@ -30,6 +30,8 @@ def register_adapter(
         for character in adapter_id
     ):
         raise ValueError("Model-discovery adapter IDs must use letters, digits, '_' or '-'.")
+    if not isinstance(getattr(adapter, "catalogue_path", None), str) or not adapter.catalogue_path.startswith("/"):
+        raise ValueError("Model-discovery adapters must declare an absolute catalogue_path.")
     if adapter_id in _ADAPTERS and not replace:
         raise ValueError(f"Model-discovery adapter '{adapter_id}' is already registered.")
     _ADAPTERS[adapter_id] = adapter

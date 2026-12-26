@@ -31,6 +31,15 @@ def register_adapter(
         raise ValueError(
             "Embedding adapter IDs must use letters, digits, '_' or '-'."
         )
+    if (
+        not isinstance(getattr(adapter, "embedding_path", None), str)
+        or not adapter.embedding_path.startswith("/")
+    ):
+        raise ValueError("Embedding adapters must declare an absolute embedding_path.")
+    if type(adapter).build_payload is EmbeddingAdapter.build_payload:
+        raise TypeError("Embedding adapters must implement build_payload().")
+    if type(adapter).extract_embedding is EmbeddingAdapter.extract_embedding:
+        raise TypeError("Embedding adapters must implement extract_embedding().")
     if adapter_id in _ADAPTERS and not replace:
         raise ValueError(f"Embedding adapter '{adapter_id}' is already registered.")
     _ADAPTERS[adapter_id] = adapter

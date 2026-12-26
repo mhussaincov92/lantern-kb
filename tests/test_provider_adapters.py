@@ -74,6 +74,10 @@ class ProviderAdapterTests(unittest.TestCase):
             "http://127.0.0.1:11434/api/tags",
         )
         self.assertEqual(
+            adapter.model_catalogue_url("http://127.0.0.1:11434/v1/"),
+            "http://127.0.0.1:11434/api/tags",
+        )
+        self.assertEqual(
             adapter.chat_completions_url("http://127.0.0.1:11434/"),
             "http://127.0.0.1:11434/v1/chat/completions",
         )
