@@ -73,6 +73,7 @@ CONFIG_FILE = Path(
 ).expanduser()
 if not CONFIG_FILE.is_absolute():
     CONFIG_FILE = APP_DIR / CONFIG_FILE
+_CONFIG_PATH_EXPLICIT = os.getenv("LANTERN_KB_CONFIG") is not None
 
 DEFAULT_CONFIG = {
     "paths": {
@@ -336,28 +337,99 @@ def _parse_config_bytes(original_bytes: bytes) -> tuple[dict, list[str]]:
 
 
 _CONFIG_LOAD_CORRECTIONS: list[str] = []
+_CONFIG_RECOVERY_SUMMARY: list[str] = []
+_CONFIG_FILENAME_TYPO_VARIANTS = {
+    "lantern-kb.json",
+    "lanternkb.json",
+    "lanter_kb.json",
+    "lantern_kb.josn",
+}
 
 
-def _load_config() -> dict:
-    if not CONFIG_FILE.is_file():
-        return {}
-    try:
-        original_bytes = CONFIG_FILE.read_bytes()
-        loaded, corrections = _parse_config_bytes(original_bytes)
-    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+def _validate_config_object(loaded, source_path: Path) -> dict:
+    if not isinstance(loaded, dict):
         raise RuntimeError(
-            f"Could not read configuration file {CONFIG_FILE}: {exc}"
-        ) from exc
-
-    _CONFIG_LOAD_CORRECTIONS[:] = corrections
+            f"Configuration file {source_path.name} must contain a JSON object."
+        )
     for section in (
         "paths", "server", "ingestion", "maintenance", "upstream",
         "retrieval", "timeouts", "logging",
     ):
         if section in loaded and not isinstance(loaded[section], dict):
             raise RuntimeError(
-                f"Configuration section '{section}' in {CONFIG_FILE} must be an object."
+                f"Configuration section '{section}' in {source_path.name} must be an object."
             )
+    return loaded
+
+
+def _find_config_filename_variant(
+    canonical_path: Path, *, explicit_override: bool = False
+) -> Path | None:
+    """Find exactly one documented filename variant; never choose arbitrarily."""
+    if explicit_override or canonical_path.is_file():
+        return None
+    try:
+        children = tuple(canonical_path.parent.iterdir())
+    except OSError:
+        return None
+
+    canonical_name = canonical_path.name.casefold()
+    candidates = sorted(
+        (
+            child for child in children
+            if child.is_file()
+            and (
+                child.name.casefold() == canonical_name
+                or child.name.casefold() in _CONFIG_FILENAME_TYPO_VARIANTS
+            )
+        ),
+        key=lambda child: child.name.casefold(),
+    )
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        names = ", ".join(child.name for child in candidates)
+        raise RuntimeError(
+            "Several possible LanternKB configuration filenames exist "
+            f"({names}); none was selected. Rename the intended file to "
+            f"{canonical_path.name} or set LANTERN_KB_CONFIG explicitly."
+        )
+
+    candidate = candidates[0]
+    try:
+        parsed, _corrections = _parse_config_bytes(candidate.read_bytes())
+        _validate_config_object(parsed, candidate)
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Possible configuration filename variant '{candidate.name}' is invalid; "
+            "the file was left untouched and no default configuration was created."
+        ) from exc
+    return candidate
+
+
+_CONFIG_SOURCE_VARIANT = _find_config_filename_variant(
+    CONFIG_FILE, explicit_override=_CONFIG_PATH_EXPLICIT
+)
+_CONFIG_SOURCE_FILE = _CONFIG_SOURCE_VARIANT or CONFIG_FILE
+
+
+def _load_config() -> dict:
+    source_path = _CONFIG_SOURCE_FILE
+    if not source_path.is_file():
+        return {}
+    try:
+        original_bytes = source_path.read_bytes()
+        loaded, corrections = _parse_config_bytes(original_bytes)
+        loaded = _validate_config_object(loaded, source_path)
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Could not read configuration file {source_path.name}: {exc}"
+        ) from exc
+
+    _CONFIG_LOAD_CORRECTIONS[:] = corrections
+    for correction in corrections:
+        if correction not in _CONFIG_RECOVERY_SUMMARY:
+            _CONFIG_RECOVERY_SUMMARY.append(correction)
     return loaded
 
 
@@ -444,6 +516,9 @@ def _configured_path(
     return path if path.is_absolute() else base_directory / path
 
 
+_LEGACY_DIRECTORY_CONFLICT_WARNING_EMITTED = False
+
+
 def _configured_document_directories(
     base_directory: Path, config: dict | None = None
 ) -> tuple[Path, ...]:
@@ -454,8 +529,22 @@ def _configured_document_directories(
     Paths are normalised and duplicate roots are removed without requiring an
     external drive or network location to be online at startup.
     """
+    global _LEGACY_DIRECTORY_CONFLICT_WARNING_EMITTED
     settings = CONFIG if config is None else config
+    paths_settings = settings.get("paths", {})
     environment_value = os.getenv("DOCS_DIR")
+    if (
+        environment_value is None
+        and isinstance(paths_settings, dict)
+        and "document_directories" in paths_settings
+        and "documents_directory" in paths_settings
+        and not _LEGACY_DIRECTORY_CONFLICT_WARNING_EMITTED
+    ):
+        logging.getLogger(__name__).warning(
+            "Both paths.document_directories and legacy paths.documents_directory are configured; "
+            "document_directories is authoritative and the legacy value is ignored."
+        )
+        _LEGACY_DIRECTORY_CONFLICT_WARNING_EMITTED = True
     if environment_value is not None:
         raw_values = [environment_value]
     else:
@@ -552,12 +641,84 @@ def _write_config_temp(payload: dict) -> Path:
     return temporary
 
 
+def _migrate_config_filename_variant() -> None:
+    """Back up a unique alternate filename and atomically create the canonical config."""
+    global _CONFIG_SOURCE_FILE, _CONFIG_SOURCE_VARIANT
+    source_path = _CONFIG_SOURCE_VARIANT
+    if source_path is None or not source_path.is_file() or CONFIG_FILE.exists():
+        return
+
+    original_bytes = source_path.read_bytes()
+    existing, recovery_actions = _parse_config_bytes(original_bytes)
+    existing = _validate_config_object(existing, source_path)
+    merged = _merge_config_defaults(existing)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = source_path.with_name(
+        f"{source_path.name}.pre-migration-{stamp}.bak"
+    )
+    suffix = 1
+    while backup.exists():
+        backup = source_path.with_name(
+            f"{source_path.name}.pre-migration-{stamp}-{suffix}.bak"
+        )
+        suffix += 1
+
+    temporary: Path | None = None
+    try:
+        shutil.copy2(source_path, backup)
+        if backup.read_bytes() != original_bytes:
+            raise RuntimeError("Configuration filename backup did not match the original bytes.")
+        temporary = _write_config_temp(merged)
+        if source_path.read_bytes() != original_bytes:
+            raise RuntimeError(
+                "Configuration filename variant changed during migration; no canonical file was created."
+            )
+        try:
+            os.link(temporary, CONFIG_FILE)
+        except FileExistsError:
+            # Another process completed first. Validate, but never replace, its file.
+            _validate_config_object(
+                _parse_config_bytes(CONFIG_FILE.read_bytes())[0], CONFIG_FILE
+            )
+        _CONFIG_SOURCE_FILE = CONFIG_FILE
+        _CONFIG_SOURCE_VARIANT = None
+        _CONFIG_LOAD_CORRECTIONS[:] = recovery_actions
+        recovery_action = f"selected filename variant {source_path.name}"
+        if recovery_action not in _CONFIG_RECOVERY_SUMMARY:
+            _CONFIG_RECOVERY_SUMMARY.append(recovery_action)
+        for correction in recovery_actions:
+            if correction not in _CONFIG_RECOVERY_SUMMARY:
+                _CONFIG_RECOVERY_SUMMARY.append(correction)
+        log.warning(
+            "Recovered configuration filename variant %s as %s; original retained and backed up as %s.",
+            source_path.name,
+            CONFIG_FILE.name,
+            backup.name,
+        )
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not remove temporary config file %s", temporary)
+
+
 def ensure_config_file() -> None:
     """Create or safely migrate config without replacing user-defined values.
 
     Existing settings are merged with newly introduced defaults. A byte-for-byte
     backup is created before any migration write, and the replacement is atomic.
     """
+    if not CONFIG_FILE.exists() and _CONFIG_SOURCE_VARIANT is not None:
+        try:
+            _migrate_config_filename_variant()
+        except Exception:
+            log.exception(
+                "Could not safely migrate the alternate configuration filename; original was retained."
+            )
+            raise
+
     if CONFIG_FILE.exists():
         try:
             original_bytes = CONFIG_FILE.read_bytes()
@@ -4060,10 +4221,14 @@ def health() -> dict:
         "auto_scan_interval_seconds": AUTO_SCAN_INTERVAL_SECONDS,
         "auto_scan_scan_on_startup": AUTO_SCAN_ON_STARTUP,
         "configured_source_directories": len(_document_source_roots()),
+        "configured_document_directories": len(_document_source_roots()),
         # Avoid probing offline/network roots in the request path. Availability
         # comes from the last completed scan, which already handles timeouts
         # and inaccessible roots as ingestion diagnostics.
         "available_source_directories": last_result.get(
+            "available_source_directories"
+        ),
+        "available_document_directories": last_result.get(
             "available_source_directories"
         ),
         "unavailable_source_directories": (
@@ -4071,6 +4236,13 @@ def health() -> dict:
             if isinstance(last_result.get("available_source_directories"), int)
             else None
         ),
+        "unavailable_document_directories": (
+            max(0, len(_document_source_roots()) - int(last_result["available_source_directories"]))
+            if isinstance(last_result.get("available_source_directories"), int)
+            else None
+        ),
+        "configuration_recovery_occurred": bool(_CONFIG_RECOVERY_SUMMARY),
+        "configuration_recovery_correction_count": len(_CONFIG_RECOVERY_SUMMARY),
         "last_scan_new_documents": int(last_result.get("new_documents", 0)),
         "last_scan_unchanged_sources": int(last_result.get("unchanged_sources", 0)),
         "last_scan_skipped_sources": int(last_result.get("skipped_sources", 0)),

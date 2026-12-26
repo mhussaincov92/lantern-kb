@@ -23,6 +23,90 @@ def _hold_database_lock_in_child(database_path, acquired, release):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_config_filename_variant_is_selected_only_when_one_valid_candidate_exists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variant = root / "Lantern_KB.JSON"
+            variant.write_text(
+                json.dumps({"paths": {"document_directories": ["docs"]}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                kb._find_config_filename_variant(root / "lantern_kb.json"),
+                variant,
+            )
+            self.assertIsNone(
+                kb._find_config_filename_variant(
+                    root / "lantern_kb.json", explicit_override=True
+                )
+            )
+
+    def test_multiple_config_filename_variants_are_never_selected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = root / "Lantern_KB.JSON"
+            second = root / "lantern-kb.json"
+            first.write_text("{}", encoding="utf-8")
+            second.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Several possible"):
+                kb._find_config_filename_variant(root / "lantern_kb.json")
+            self.assertFalse((root / "lantern_kb.json").exists())
+            self.assertTrue(first.is_file())
+            self.assertTrue(second.is_file())
+
+    def test_invalid_config_filename_variant_is_not_accepted_or_replaced(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            variant = root / "lantern-kb.json"
+            original = b'{"paths": [not valid json'
+            variant.write_bytes(original)
+            with self.assertRaisesRegex(RuntimeError, "is invalid"):
+                kb._find_config_filename_variant(root / "lantern_kb.json")
+            self.assertEqual(variant.read_bytes(), original)
+            self.assertFalse((root / "lantern_kb.json").exists())
+
+    def test_ensure_config_migrates_unique_filename_variant_without_deleting_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            canonical = root / "lantern_kb.json"
+            variant = root / "Lantern_KB.JSON"
+            original = b'{"paths":{"document_directories":["docs",],},}\n'
+            variant.write_bytes(original)
+            prior_source = kb._CONFIG_SOURCE_FILE
+            prior_variant = kb._CONFIG_SOURCE_VARIANT
+            try:
+                with patch.object(kb, "CONFIG_FILE", canonical), patch.object(
+                    kb, "_CONFIG_SOURCE_FILE", variant
+                ), patch.object(kb, "_CONFIG_SOURCE_VARIANT", variant):
+                    kb.ensure_config_file()
+                self.assertTrue(canonical.is_file())
+                self.assertTrue(variant.is_file())
+                self.assertEqual(variant.read_bytes(), original)
+                backups = list(root.glob("Lantern_KB.JSON.pre-migration-*.bak"))
+                self.assertEqual(len(backups), 1)
+                self.assertEqual(backups[0].read_bytes(), original)
+                migrated = json.loads(canonical.read_text(encoding="utf-8"))
+                self.assertEqual(migrated["paths"]["document_directories"], ["docs"])
+            finally:
+                kb._CONFIG_SOURCE_FILE = prior_source
+                kb._CONFIG_SOURCE_VARIANT = prior_variant
+
+    def test_both_document_directory_settings_warn_and_new_list_wins(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            settings = {
+                "paths": {
+                    "document_directories": ["new-sources"],
+                    "documents_directory": "legacy-source",
+                }
+            }
+            with patch.dict(os.environ, {}, clear=True), patch.object(
+                kb, "_LEGACY_DIRECTORY_CONFLICT_WARNING_EMITTED", False
+            ), self.assertLogs("lantern_kb", level="WARNING") as captured:
+                roots = kb._configured_document_directories(base, settings)
+            self.assertEqual(roots, ((base / "new-sources").resolve(),))
+            self.assertTrue(any("document_directories is authoritative" in line for line in captured.output))
+
     def test_scan_interval_accepts_wide_seconds_range_and_rejects_invalid_values(self):
         for value in (1, 300, 86_400, 2_147_483_647):
             with self.subTest(value=value):
