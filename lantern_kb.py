@@ -4219,11 +4219,16 @@ async def _automatic_scan_loop(
 
     while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
         now = time.monotonic()
-        delay = max(0.0, next_due - now) if next_due is not None else SCAN_CONFIG_RELOAD_POLL_SECONDS
+        delay = (
+            max(0.0, next_due - now)
+            if next_due is not None
+            else SCAN_CONFIG_RELOAD_POLL_SECONDS
+        )
         # Poll config in bounded slices even when the next scan is years away
-        # or automatic scanning is disabled. The loop itself remains singular.
+        # or automatic scanning is disabled. An already-due startup/interval
+        # scan must run immediately rather than waiting for the config poll.
         wait_slice = min(
-            delay if delay > 0 else SCAN_CONFIG_RELOAD_POLL_SECONDS,
+            delay,
             SCAN_CONFIG_RELOAD_POLL_SECONDS,
             MAX_BACKGROUND_WAIT_SECONDS,
         )
