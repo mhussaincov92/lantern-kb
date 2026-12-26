@@ -58,6 +58,7 @@ import retrieval_index
 import retrieval_fusion
 import structured_extraction
 import provider_adapters
+import embedding_adapters
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -1239,9 +1240,51 @@ UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
 # Optional client-to-proxy credential. Kept separate from upstream provider auth.
 # Never place either secret in lantern_kb.json.
 PROXY_API_KEY = os.getenv("LANTERN_KB_API_KEY", "").strip()
+# Embeddings are a separate pipeline and may use a different provider/base URL
+# from chat. Keep upstream.embedding_model and EMBED_MODEL as legacy fallbacks.
 EMBED_MODEL = _setting(
     "upstream", "embedding_model", "EMBED_MODEL", "nomic-embed-text", str
 ).strip()
+_embedding_settings = CONFIG.get("embeddings", {})
+if not isinstance(_embedding_settings, dict):
+    raise RuntimeError("embeddings must be a configuration object.")
+
+EMBEDDINGS_ENABLED = _boolean_setting(
+    "embeddings", "enabled", "LANTERN_KB_EMBEDDINGS_ENABLED", True
+)
+EMBEDDING_INDEXING_ENABLED = EMBEDDINGS_ENABLED and _boolean_setting(
+    "embeddings", "indexing_enabled", "LANTERN_KB_EMBEDDING_INDEXING_ENABLED", True
+)
+EMBEDDING_QUERY_ENABLED = EMBEDDINGS_ENABLED and _boolean_setting(
+    "embeddings", "query_enabled", "LANTERN_KB_EMBEDDING_QUERY_ENABLED", True
+)
+EMBEDDING_ADAPTER_ID = str(
+    os.getenv(
+        "LANTERN_KB_EMBEDDING_ADAPTER",
+        _embedding_settings.get("adapter", "ollama_legacy"),
+    )
+).strip()
+try:
+    EMBEDDING_ADAPTER = embedding_adapters.get_adapter(EMBEDDING_ADAPTER_ID)
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from exc
+
+EMBEDDING_BASE_URL = _validated_http_url(
+    _setting("embeddings", "base_url", "LANTERN_KB_EMBEDDING_BASE_URL", "", str)
+    .strip() or OLLAMA_URL,
+    "embeddings.base_url",
+)
+EMBEDDING_API_KEY = os.getenv("EMBEDDING_API_KEY", "").strip()
+EMBEDDING_MODEL = (
+    os.getenv("LANTERN_KB_EMBEDDING_MODEL", "").strip()
+    or str(_embedding_settings.get("model", "")).strip()
+    or EMBED_MODEL
+)
+EMBED_MODEL = EMBEDDING_MODEL
+RETRIEVAL_ENABLED = _boolean_setting(
+    "retrieval", "enabled", "LANTERN_KB_RETRIEVAL_ENABLED", True
+)
+
 DEFAULT_MODEL = _setting(
     "upstream",
     "default_model",
