@@ -546,6 +546,20 @@ class EmbeddingDisabledIngestionTests(unittest.TestCase):
         kb.DOCS_DIRS = self.original_doc_dirs
         self.temporary.cleanup()
 
+
+    def test_health_reports_ready_when_retrieval_is_intentionally_disabled(self):
+        with (
+            patch.object(kb, "RETRIEVAL_ENABLED", False),
+            patch.object(kb, "EMBEDDING_QUERY_ENABLED", False),
+            patch.object(kb, "HYBRID_RETRIEVAL_ENABLED", False),
+        ):
+            payload = kb.health()
+
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["readiness"], "ready")
+        self.assertFalse(payload["retrieval_enabled"])
+        self.assertFalse(payload["embedding_query_enabled"])
+
     def test_import_stores_documents_without_creating_embeddings_when_indexing_disabled(self):
         (kb.DOCS_DIR / "note.txt").write_text(
             "This document remains stored when vector indexing is disabled.",
