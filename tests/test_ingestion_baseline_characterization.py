@@ -83,7 +83,7 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
     def test_csv_header_mapping_requires_explicit_first_row_setting(self):
         source = self.root / "configured-header.csv"
         source.write_text(
-            "Year,Period\\n2025,Q1\\n",
+            "Year,Period\n2025,Q1\n",
             encoding="utf-8",
             newline="",
         )
