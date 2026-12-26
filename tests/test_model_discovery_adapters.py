@@ -66,6 +66,17 @@ class ModelDiscoveryAdapterTests(unittest.TestCase):
         async def run():
             observed = []
 
+            response_body = (
+                b'{"object":"list","data":[{"id":"catalogue-model"}]}'
+            )
+
+            class AsyncResponseBody(httpx.AsyncByteStream):
+                async def __aiter__(self):
+                    yield response_body
+
+                async def aclose(self):
+                    return None
+
             async def handler(request):
                 observed.append({
                     "url": str(request.url),
@@ -73,7 +84,12 @@ class ModelDiscoveryAdapterTests(unittest.TestCase):
                 })
                 return httpx.Response(
                     200,
-                    json={"object": "list", "data": [{"id": "catalogue-model"}]},
+                    headers={
+                        "content-type": "application/json",
+                        "content-length": str(len(response_body)),
+                        "content-encoding": "identity",
+                    },
+                    stream=AsyncResponseBody(),
                     request=request,
                 )
 
