@@ -313,7 +313,11 @@ def main() -> int:
                     f"http://127.0.0.1:{app_port}/reindex", method="POST"
                 )
                 if result.get("status") != "imported":
-                    raise AssertionError(f"Reindex did not import documents: {result}")
+                    app_log = log_path.read_text(encoding="utf-8", errors="replace")
+                    raise AssertionError(
+                        f"Reindex did not import documents: {result}\\n"
+                        f"Frozen executable application log:\\n{app_log[-16000:]}"
+                    )
                 if result.get("new_documents") != 7:
                     raise AssertionError(f"Expected seven PDF/DOCX/HTML/CSV/Markdown/EPUB/PNG imports: {result}")
                 if result.get("new_image_assets") != 2:
