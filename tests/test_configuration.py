@@ -270,6 +270,90 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 ((base / "local-documents").resolve(), external.resolve()),
             )
 
+    def test_runtime_scan_config_reload_picks_up_folder_and_interval_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = root / "first-source"
+            second = root / "second-source"
+            config_path = root / "lantern_kb.json"
+            config_path.write_text(
+                json.dumps({
+                    "paths": {"document_directories": [str(first), str(second)]},
+                    "ingestion": {
+                        "auto_scan": {
+                            "enabled": False,
+                            "interval_seconds": 60,
+                            "scan_on_startup": False,
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            original = {
+                "config": kb.CONFIG,
+                "roots": kb.DOCS_DIRS,
+                "docs_dir": kb.DOCS_DIR,
+                "default_docs": kb._DEFAULT_DOCS_DIR,
+                "enabled": kb.AUTO_SCAN_ENABLED,
+                "interval": kb.AUTO_SCAN_INTERVAL_SECONDS,
+                "startup": kb.AUTO_SCAN_ON_STARTUP,
+                "signature": kb._SCAN_CONFIG_SIGNATURE,
+            }
+            try:
+                with patch.object(kb, "CONFIG_FILE", config_path), patch.dict(
+                    os.environ, {}, clear=True
+                ), patch.object(kb, "_SCAN_CONFIG_SIGNATURE", None):
+                    changed, schedule_reset = kb._reload_runtime_scan_config()
+                    self.assertTrue(changed)
+                    self.assertTrue(schedule_reset)
+                    self.assertEqual(kb.DOCS_DIRS, (first.resolve(), second.resolve()))
+                    self.assertFalse(kb.AUTO_SCAN_ENABLED)
+                    self.assertEqual(kb.AUTO_SCAN_INTERVAL_SECONDS, 60)
+                    self.assertFalse(kb.AUTO_SCAN_ON_STARTUP)
+            finally:
+                kb.CONFIG = original["config"]
+                kb.DOCS_DIRS = original["roots"]
+                kb.DOCS_DIR = original["docs_dir"]
+                kb._DEFAULT_DOCS_DIR = original["default_docs"]
+                kb.AUTO_SCAN_ENABLED = original["enabled"]
+                kb.AUTO_SCAN_INTERVAL_SECONDS = original["interval"]
+                kb.AUTO_SCAN_ON_STARTUP = original["startup"]
+                kb._SCAN_CONFIG_SIGNATURE = original["signature"]
+
+    def test_invalid_runtime_scan_config_keeps_last_known_good_settings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            config_path.write_text("{not valid json", encoding="utf-8")
+            original = {
+                "config": kb.CONFIG,
+                "roots": kb.DOCS_DIRS,
+                "docs_dir": kb.DOCS_DIR,
+                "default_docs": kb._DEFAULT_DOCS_DIR,
+                "enabled": kb.AUTO_SCAN_ENABLED,
+                "interval": kb.AUTO_SCAN_INTERVAL_SECONDS,
+                "startup": kb.AUTO_SCAN_ON_STARTUP,
+                "signature": kb._SCAN_CONFIG_SIGNATURE,
+            }
+            try:
+                with patch.object(kb, "CONFIG_FILE", config_path), patch.object(
+                    kb, "_SCAN_CONFIG_SIGNATURE", None
+                ):
+                    changed, schedule_reset = kb._reload_runtime_scan_config()
+                    self.assertFalse(changed)
+                    self.assertFalse(schedule_reset)
+                    self.assertEqual(kb.DOCS_DIRS, original["roots"])
+                    self.assertEqual(kb.AUTO_SCAN_INTERVAL_SECONDS, original["interval"])
+            finally:
+                kb.CONFIG = original["config"]
+                kb.DOCS_DIRS = original["roots"]
+                kb.DOCS_DIR = original["docs_dir"]
+                kb._DEFAULT_DOCS_DIR = original["default_docs"]
+                kb.AUTO_SCAN_ENABLED = original["enabled"]
+                kb.AUTO_SCAN_INTERVAL_SECONDS = original["interval"]
+                kb.AUTO_SCAN_ON_STARTUP = original["startup"]
+                kb._SCAN_CONFIG_SIGNATURE = original["signature"]
+
     def test_legacy_documents_directory_remains_supported(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

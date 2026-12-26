@@ -239,7 +239,9 @@ def _configured_path(
     return path if path.is_absolute() else base_directory / path
 
 
-def _configured_document_directories(base_directory: Path) -> tuple[Path, ...]:
+def _configured_document_directories(
+    base_directory: Path, config: dict | None = None
+) -> tuple[Path, ...]:
     """Resolve all configured document roots, retaining the legacy setting.
 
     DOCS_DIR remains a single-root environment override for compatibility.
@@ -247,13 +249,14 @@ def _configured_document_directories(base_directory: Path) -> tuple[Path, ...]:
     Paths are normalised and duplicate roots are removed without requiring an
     external drive or network location to be online at startup.
     """
+    settings = CONFIG if config is None else config
     environment_value = os.getenv("DOCS_DIR")
     if environment_value is not None:
         raw_values = [environment_value]
     else:
-        configured = CONFIG.get("paths", {}).get("document_directories")
+        configured = settings.get("paths", {}).get("document_directories")
         if configured is None:
-            configured = CONFIG.get("paths", {}).get("documents_directory", "docs")
+            configured = settings.get("paths", {}).get("documents_directory", "docs")
         if isinstance(configured, (str, os.PathLike)):
             raw_values = [configured]
         elif isinstance(configured, list):
@@ -434,6 +437,18 @@ DOCS_DIRS = _configured_document_directories(BASE_DIR)
 DOCS_DIR = DOCS_DIRS[0]
 _DEFAULT_DOCS_DIR = DOCS_DIR
 _DEFAULT_DOCS_DIRECTORY = (BASE_DIR / "docs").resolve(strict=False)
+_SCAN_CONFIG_LOCK = threading.RLock()
+
+
+def _config_file_signature() -> tuple[int, int] | None:
+    try:
+        metadata = CONFIG_FILE.stat()
+    except OSError:
+        return None
+    return metadata.st_mtime_ns, metadata.st_size
+
+
+_SCAN_CONFIG_SIGNATURE = _config_file_signature()
 
 
 def _document_source_roots() -> tuple[Path, ...]:
@@ -508,6 +523,7 @@ CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
 MAX_CHUNKS_PER_DOCUMENT = 100_000
 MAX_CHUNK_TEXT_EXPANSION_RATIO = 4
 MAX_BACKGROUND_WAIT_SECONDS = 3600
+SCAN_CONFIG_RELOAD_POLL_SECONDS = 2.0
 
 
 def _validated_cache_memory_limit_mb(value: int) -> int:
@@ -756,6 +772,75 @@ def _validated_compaction_thresholds(min_free_mb: int, min_free_ratio: float) ->
 
 
 AUTO_SCAN_ENABLED, AUTO_SCAN_INTERVAL_SECONDS, AUTO_SCAN_ON_STARTUP = _auto_scan_settings()
+
+
+def _reload_runtime_scan_config() -> tuple[bool, bool]:
+    """Apply changed source-folder and auto-scan settings without restarting.
+
+    Returns (configuration_changed, schedule_must_reset). Invalid or partially
+    written settings leave the last known-good runtime configuration active.
+    """
+    global CONFIG, DOCS_DIRS, DOCS_DIR, _DEFAULT_DOCS_DIR
+    global AUTO_SCAN_ENABLED, AUTO_SCAN_INTERVAL_SECONDS, AUTO_SCAN_ON_STARTUP
+    global _SCAN_CONFIG_SIGNATURE
+
+    signature = _config_file_signature()
+    with _SCAN_CONFIG_LOCK:
+        if signature is None or signature == _SCAN_CONFIG_SIGNATURE:
+            return False, False
+
+    try:
+        candidate = _load_config()
+        if _config_file_signature() != signature:
+            # The file changed while it was being read; retry on the next poll.
+            return False, False
+        roots = _configured_document_directories(BASE_DIR, config=candidate)
+        enabled, interval, scan_on_startup = _auto_scan_settings(candidate)
+    except Exception as exc:
+        with _SCAN_CONFIG_LOCK:
+            # Do not emit the same warning every poll for an unchanged bad file.
+            if _config_file_signature() == signature:
+                _SCAN_CONFIG_SIGNATURE = signature
+        log.warning(
+            "Ignoring invalid runtime scanner configuration (%s); keeping the previous settings.",
+            type(exc).__name__,
+        )
+        return False, False
+
+    with _SCAN_CONFIG_LOCK:
+        old_roots = tuple(DOCS_DIRS)
+        old_schedule = (
+            AUTO_SCAN_ENABLED,
+            AUTO_SCAN_INTERVAL_SECONDS,
+        )
+        changed = (
+            roots != old_roots
+            or enabled != AUTO_SCAN_ENABLED
+            or interval != AUTO_SCAN_INTERVAL_SECONDS
+            or scan_on_startup != AUTO_SCAN_ON_STARTUP
+        )
+        schedule_reset = roots != old_roots or old_schedule != (enabled, interval)
+
+        CONFIG = candidate
+        DOCS_DIRS = roots
+        DOCS_DIR = roots[0]
+        _DEFAULT_DOCS_DIR = roots[0]
+        AUTO_SCAN_ENABLED = enabled
+        AUTO_SCAN_INTERVAL_SECONDS = interval
+        AUTO_SCAN_ON_STARTUP = scan_on_startup
+        _SCAN_CONFIG_SIGNATURE = signature
+
+    if changed:
+        log.info(
+            "Runtime scanner configuration updated: %d source folder(s); auto-scan %s; interval %d second(s); startup scan %s.",
+            len(roots),
+            "enabled" if enabled else "disabled",
+            interval,
+            "enabled" if scan_on_startup else "disabled",
+        )
+    return changed, schedule_reset
+
+
 FILE_STABILITY_CHECK_SECONDS = _validated_stability_check_seconds(
     _setting("ingestion", "file_stability_check_seconds", "LANTERN_KB_FILE_STABILITY_CHECK_SECONDS", 0.5, float)
 )
@@ -4104,28 +4189,45 @@ def _execute_reindex(
 async def _automatic_scan_loop(
     application: FastAPI, stop_event: asyncio.Event | None = None
 ) -> None:
-    """Run one scan at a time, scheduling the next interval after completion."""
-    if not AUTO_SCAN_ENABLED:
-        log.info("Automatic corpus scanning is disabled in lantern_kb.json.")
-        return
-
+    """Run one scan scheduler and watch source/interval settings for changes."""
     interval = AUTO_SCAN_INTERVAL_SECONDS
-    log.info(
-        "Automatic corpus scanning enabled; checking %d configured folder(s) every %d second(s); startup scan %s.",
-        len(_document_source_roots()), interval,
-        "enabled" if AUTO_SCAN_ON_STARTUP else "disabled",
-    )
-    first_scan_pending = AUTO_SCAN_ON_STARTUP
-    next_due = time.monotonic() if first_scan_pending else time.monotonic() + interval
-    next_scan_at = datetime.fromtimestamp(
-        time.time() + max(0.0, next_due - time.monotonic()), timezone.utc
-    ).isoformat(timespec="seconds")
+    enabled = AUTO_SCAN_ENABLED
+    first_scan_pending = enabled and AUTO_SCAN_ON_STARTUP
+    now = time.monotonic()
+    next_due = now if first_scan_pending else (now + interval if enabled else None)
+
+    if enabled:
+        log.info(
+            "Automatic corpus scanning enabled; checking %d configured folder(s) every %d second(s); startup scan %s.",
+            len(_document_source_roots()), interval,
+            "enabled" if AUTO_SCAN_ON_STARTUP else "disabled",
+        )
+    else:
+        log.info(
+            "Automatic corpus scanning is disabled; watching for runtime config changes. "
+            "Manual POST /reindex remains available."
+        )
+
     with _scan_state_lock:
-        _scan_state.next_scan_at = next_scan_at
+        _scan_state.next_scan_at = (
+            datetime.fromtimestamp(
+                time.time() + max(0.0, next_due - time.monotonic()), timezone.utc
+            ).isoformat(timespec="seconds")
+            if next_due is not None
+            else None
+        )
+
     while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
-        delay = max(0.0, next_due - time.monotonic())
-        if delay:
-            wait_slice = min(delay, MAX_BACKGROUND_WAIT_SECONDS)
+        now = time.monotonic()
+        delay = max(0.0, next_due - now) if next_due is not None else SCAN_CONFIG_RELOAD_POLL_SECONDS
+        # Poll config in bounded slices even when the next scan is years away
+        # or automatic scanning is disabled. The loop itself remains singular.
+        wait_slice = min(
+            delay if delay > 0 else SCAN_CONFIG_RELOAD_POLL_SECONDS,
+            SCAN_CONFIG_RELOAD_POLL_SECONDS,
+            MAX_BACKGROUND_WAIT_SECONDS,
+        )
+        if wait_slice > 0:
             if stop_event is None:
                 await asyncio.sleep(wait_slice)
             else:
@@ -4135,6 +4237,32 @@ async def _automatic_scan_loop(
                     pass
         if _shutdown_event.is_set() or (stop_event and stop_event.is_set()):
             break
+
+        config_changed, schedule_reset = await asyncio.to_thread(
+            _reload_runtime_scan_config
+        )
+        if config_changed:
+            enabled = AUTO_SCAN_ENABLED
+            interval = AUTO_SCAN_INTERVAL_SECONDS
+            first_scan_pending = False
+            if schedule_reset:
+                next_due = time.monotonic() + interval if enabled else None
+                with _scan_state_lock:
+                    _scan_state.next_scan_at = (
+                        datetime.fromtimestamp(
+                            time.time() + interval, timezone.utc
+                        ).isoformat(timespec="seconds")
+                        if next_due is not None
+                        else None
+                    )
+            log.info(
+                "Scanner settings reloaded. The next automatic scan is %s.",
+                "scheduled" if next_due is not None else "disabled",
+            )
+        if not enabled or next_due is None:
+            continue
+        if time.monotonic() < next_due:
+            continue
 
         try:
             scan_trigger = "startup" if first_scan_pending else "scheduled"
@@ -4155,6 +4283,7 @@ async def _automatic_scan_loop(
             # _execute_reindex records failures for both manual and scheduled
             # scans. Do not increment the counters again in this scheduler.
             log.warning("Automatic corpus scan failed (%s); it will retry at the next interval.", type(exc).__name__)
+
         next_due = time.monotonic() + interval
         next_scan_at = datetime.fromtimestamp(
             time.time() + interval, timezone.utc

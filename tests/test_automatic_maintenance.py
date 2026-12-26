@@ -146,7 +146,7 @@ class AutomaticMaintenanceTests(unittest.TestCase):
 
         kb._shutdown_event.clear()
         asyncio.run(run())
-        self.assertEqual(observed_timeouts, [kb.MAX_BACKGROUND_WAIT_SECONDS])
+        self.assertEqual(observed_timeouts, [kb.SCAN_CONFIG_RELOAD_POLL_SECONDS])
 
     def test_scheduler_shutdown_waits_for_inflight_worker_to_finish(self):
         started = __import__("threading").Event()

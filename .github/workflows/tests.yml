@@ -51,9 +51,9 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
-    # Full packaging is reserved for main, pull requests, and deliberate manual runs.
-    # Feature-branch pushes still run the Windows regression suite above.
-    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # Package smoke runs on main, pull requests, deliberate manual runs, and
+    # the active corpus-maintenance feature branch so its Windows build is verified.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: windows-tests
     steps:

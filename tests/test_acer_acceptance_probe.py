@@ -165,6 +165,15 @@ class AcerAcceptanceProbeTests(unittest.TestCase):
                 "skipped_corrupt_rows": 0,
                 "cache_dirty": False,
                 "cache_built_at": "2026-12-25T12:00:00+00:00",
+                "auto_scan_enabled": True,
+                "auto_scan_interval_seconds": 300,
+                "auto_scan_scan_on_startup": True,
+                "configured_source_directories": 2,
+                "available_source_directories": 1,
+                "unavailable_source_directories": 1,
+                "last_scan_status": "complete",
+                "last_scan_trigger": "scheduled",
+                "scan_in_progress": False,
                 "process_memory_available": True,
                 "process_memory_source": "windows-process-counters",
                 "process_rss_bytes": 100000000,
@@ -212,6 +221,10 @@ class AcerAcceptanceProbeTests(unittest.TestCase):
         self.assertEqual(fields["database"], "lantern_knowledge.sqlite3")
         self.assertEqual(fields["cache_dimension"], 768)
         self.assertEqual(fields["cached_rows"], 1200)
+        self.assertEqual(fields["auto_scan_interval_seconds"], 300)
+        self.assertEqual(fields["configured_source_directories"], 2)
+        self.assertEqual(fields["unavailable_source_directories"], 1)
+        self.assertFalse(fields["scan_in_progress"])
         self.assertEqual(fields["process_rss_bytes"], 100000000)
         self.assertEqual(fields["system_ram_used_percent"], 50.0)
         self.assertTrue(fields["cache_error_present"])

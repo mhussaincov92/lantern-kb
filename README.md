@@ -106,8 +106,13 @@ The interval is measured in whole seconds and accepts values from 1 through
 scanning leaves manual `POST /reindex` available. The historical flat settings
 `ingestion.auto_scan_enabled` and `ingestion.scan_interval_seconds` remain
 accepted and are migrated into the nested configuration when defaults are
-merged. The current process reads these values at startup; restart LanternKB
-after editing them. Live configuration reload remains outstanding.
+merged. The running service watches these configuration values and applies changes to
+`paths.document_directories` and `ingestion.auto_scan` without a restart.
+Changes are detected within a few seconds. A change to the source-folder list
+or automatic-scan enablement/interval resets the next scan time; disabling
+automatic scanning leaves manual `POST /reindex` available. Changing
+`scan_on_startup` takes effect on the next service start. Other application
+settings retain their current restart-required behaviour.
 
 Put supported documents in each configured source folder:
 
