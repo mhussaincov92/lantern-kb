@@ -5978,7 +5978,10 @@ def service_capabilities() -> dict:
                 "available": ASSET_API_ENABLED,
                 "addressing": "sha256",
                 "method": "GET",
+                "list_path": "/v1/assets",
                 "path_template": "/v1/assets/{sha256}",
+                "metadata_path_template": "/v1/assets/{sha256}/metadata",
+                "pagination": {"default_limit": 100, "max_limit": 200},
                 "media_types": [
                     "image/png", "image/jpeg", "image/gif", "image/bmp",
                     "image/tiff", "image/webp", "image/svg+xml",
@@ -5996,6 +5999,122 @@ def service_capabilities() -> dict:
                 "accepted_image_media_types": sorted(VISION_IMAGE_MEDIA_TYPES),
             },
         },
+    }
+
+
+@app.get("/v1/assets")
+def list_image_assets(limit: int = 100, offset: int = 0) -> dict:
+    """List image asset metadata without reading or returning the image BLOBs."""
+    if not ASSET_API_ENABLED:
+        raise HTTPException(status_code=404, detail="Asset API is not enabled.")
+    if not 1 <= limit <= 200 or offset < 0:
+        raise HTTPException(
+            status_code=422,
+            detail="limit must be 1-200 and offset must be non-negative.",
+        )
+
+    with read_only_database() as db:
+        total = int(
+            db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
+        )
+        rows = db.execute(
+            """
+            SELECT
+                ia.content_hash, ia.media_type, ia.byte_size,
+                COUNT(io.id) AS occurrence_count,
+                COUNT(DISTINCT io.document_id) AS document_count
+            FROM image_assets AS ia
+            LEFT JOIN image_occurrences AS io ON io.asset_id = ia.id
+            GROUP BY ia.id
+            ORDER BY ia.content_hash
+            LIMIT ? OFFSET ?
+            """,
+            (int(limit), int(offset)),
+        ).fetchall()
+
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": row["content_hash"],
+                "object": "asset",
+                "media_type": row["media_type"],
+                "byte_size": int(row["byte_size"]),
+                "occurrence_count": int(row["occurrence_count"]),
+                "document_count": int(row["document_count"]),
+                "url": f"/v1/assets/{row['content_hash']}",
+                "metadata_url": f"/v1/assets/{row['content_hash']}/metadata",
+            }
+            for row in rows
+        ],
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+    }
+
+
+@app.get("/v1/assets/{content_hash}/metadata")
+def get_image_asset_metadata(content_hash: str) -> dict:
+    """Return source-occurrence metadata without loading the raw image bytes."""
+    if not ASSET_API_ENABLED:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    digest = str(content_hash).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise HTTPException(status_code=404, detail="Asset not found.")
+
+    with read_only_database() as db:
+        asset = db.execute(
+            """
+            SELECT content_hash, media_type, byte_size
+            FROM image_assets
+            WHERE content_hash = ?
+            """,
+            (digest,),
+        ).fetchone()
+        if asset is None:
+            raise HTTPException(status_code=404, detail="Asset not found.")
+        rows = db.execute(
+            """
+            SELECT
+                io.id, io.document_id, d.filename, io.source_member,
+                io.block_index, io.text_start_offset, io.text_end_offset,
+                io.location, io.section, io.alt_text, io.caption,
+                io.context_text, io.association_method
+            FROM image_occurrences AS io
+            JOIN documents AS d ON d.id = io.document_id
+            JOIN image_assets AS ia ON ia.id = io.asset_id
+            WHERE ia.content_hash = ?
+            ORDER BY d.filename, io.block_index, io.id
+            """,
+            (digest,),
+        ).fetchall()
+
+    return {
+        "object": "asset.metadata",
+        "id": digest,
+        "media_type": asset["media_type"],
+        "byte_size": int(asset["byte_size"]),
+        "url": f"/v1/assets/{digest}",
+        "occurrence_count": len(rows),
+        "occurrences": [
+            {
+                "id": int(row["id"]),
+                "document_id": int(row["document_id"]),
+                "document_filename": row["filename"],
+                "source_member": row["source_member"],
+                "block_index": int(row["block_index"]),
+                "text_start_offset": int(row["text_start_offset"]),
+                "text_end_offset": int(row["text_end_offset"]),
+                "location": row["location"],
+                "section": row["section"],
+                "alt_text": row["alt_text"],
+                "caption": row["caption"],
+                "context_text": row["context_text"],
+                "association_method": row["association_method"],
+            }
+            for row in rows
+        ],
     }
 
 
