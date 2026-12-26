@@ -1,0 +1,363 @@
+"""Durable image extraction, provenance, and SQLite retention tests."""
+
+import base64
+import io
+import sqlite3
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+from docx import Document as DocxDocument
+
+import lantern_kb as kb
+import structured_extraction
+
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmN8AAAAASUVORK5CYII="
+)
+
+
+def write_epub(path: Path) -> None:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as book:
+        book.writestr(
+            "META-INF/container.xml",
+            """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+            <rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>""",
+        )
+        book.writestr(
+            "OPS/package.opf",
+            """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title>Illustrated Handbook</dc:title>
+              <dc:creator>Example Author</dc:creator>
+            </metadata>
+            <manifest>
+              <item id="chapter1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+              <item id="chapter2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/>
+            </manifest>
+            <spine><itemref idref="chapter1"/><itemref idref="chapter2"/></spine>
+            </package>""",
+        )
+        book.writestr(
+            "OPS/text/chapter1.xhtml",
+            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <h1>The Heart</h1>
+            <p>The heart moves blood through the circulatory system.</p>
+            <figure><img src="../images/heart.png" alt="Heart diagram"/>
+            <figcaption>Four chambers of the human heart.</figcaption></figure>
+            </body></html>""",
+        )
+        book.writestr(
+            "OPS/text/chapter2.xhtml",
+            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <h1>Blood Flow</h1>
+            <p>Blood enters the right atrium before reaching the ventricle.</p>
+            <figure><img src="../images/heart.png" alt="Heart diagram"/>
+            <figcaption>The same heart illustration is reused here.</figcaption></figure>
+            </body></html>""",
+        )
+        book.writestr("OPS/images/heart.png", PNG_BYTES)
+
+
+class DurableImageIngestionTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.docs = self.root / "docs"
+        self.docs.mkdir()
+        self.original_database = kb.DATABASE_FILE
+        self.original_docs = kb.DOCS_DIR
+        kb.DATABASE_FILE = self.root / "knowledge.sqlite3"
+        kb.DOCS_DIR = self.docs
+        kb._cache_state = kb.CacheRuntimeState()
+        kb._shutdown_event.clear()
+        kb.initialise_database()
+        self.vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+    def tearDown(self):
+        kb.DATABASE_FILE = self.original_database
+        kb.DOCS_DIR = self.original_docs
+        kb._shutdown_event.clear()
+        self.temporary.cleanup()
+
+    def import_offline(self):
+        return patch.multiple(
+            kb,
+            EMBED_MODEL="image-offline-test",
+            embed_text=lambda _text: self.vector,
+            FILE_STABILITY_CHECK_SECONDS=0,
+        )
+
+    def test_image_bytes_are_content_addressed_and_media_type_is_signature_checked(self):
+        asset = structured_extraction.make_image_asset(PNG_BYTES)
+        self.assertEqual(asset.media_type, "image/png")
+        self.assertEqual(
+            asset.asset_id,
+            structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest(),
+        )
+        self.assertEqual(
+            structured_extraction.detect_image_media_type(b"not an image", "text/plain"),
+            "",
+        )
+        with self.assertRaisesRegex(ValueError, "supported image format"):
+            structured_extraction.make_image_asset(b"not an image")
+
+    def test_docx_embedded_picture_keeps_heading_paragraph_and_caption_context(self):
+        path = self.docs / "illustrated.docx"
+        document = DocxDocument()
+        document.add_heading("Anatomy", level=1)
+        document.add_paragraph("The heart contains four chambers.")
+        picture_paragraph = document.add_paragraph()
+        picture = picture_paragraph.add_run().add_picture(io.BytesIO(PNG_BYTES))
+        picture._inline.docPr.set("descr", "A labelled heart diagram")
+        document.add_paragraph("Figure 1. The heart chambers.", style="Caption")
+        document.save(path)
+
+        result = kb.extract_file_result(path)
+        images = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.ImageBlock)
+        ]
+        self.assertEqual(len(images), 1)
+        image = images[0]
+        self.assertEqual(image.media_type, "image/png")
+        self.assertEqual(image.alt_text, "A labelled heart diagram")
+        self.assertEqual(image.section, "Anatomy")
+        self.assertEqual(image.context_text, "The heart contains four chambers.")
+        self.assertEqual(image.caption, "Figure 1. The heart chambers.")
+        self.assertEqual(len(result.assets), 1)
+        self.assertEqual(result.assets[0].data, PNG_BYTES)
+
+    def test_epub_preserves_two_occurrences_of_one_shared_image_and_chapter_context(self):
+        path = self.docs / "illustrated.epub"
+        write_epub(path)
+
+        result = kb.extract_file_result(path)
+        images = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.ImageBlock)
+        ]
+        self.assertEqual(len(images), 2)
+        self.assertEqual(len(result.assets), 1)
+        self.assertEqual({image.asset_id for image in images}, {result.assets[0].asset_id})
+        self.assertEqual(images[0].section, "The Heart")
+        self.assertEqual(images[1].section, "Blood Flow")
+        self.assertEqual(images[0].caption, "Four chambers of the human heart.")
+        self.assertEqual(images[1].caption, "The same heart illustration is reused here.")
+        self.assertIn("The heart moves blood", images[0].context_text)
+        self.assertIn("right atrium", images[1].context_text)
+        self.assertIn("OPS/text/chapter1.xhtml", images[0].location)
+        self.assertIn("OPS/text/chapter2.xhtml", images[1].location)
+
+        text, occurrences = structured_extraction.serialize_extraction_with_occurrences(result)
+        self.assertEqual(len(occurrences), 2)
+        for occurrence in occurrences:
+            marker = text[occurrence.start_offset:occurrence.end_offset]
+            self.assertIn(occurrence.block.asset_id, marker)
+            self.assertIn(occurrence.block.section, marker)
+
+    def test_pdf_image_resource_is_retained_with_page_and_surrounding_text(self):
+        class FakeImage:
+            data = PNG_BYTES
+            name = "figure.png"
+
+        page = SimpleNamespace(
+            extract_text=lambda: "A page explains the heart and its chambers.",
+            images={"/Im0": FakeImage()},
+        )
+        reader = SimpleNamespace(pages=[page])
+        result = structured_extraction.extract_pdf(
+            self.root / "synthetic.pdf",
+            reader_factory=lambda _path: reader,
+        )
+        images = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.ImageBlock)
+        ]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0].media_type, "image/png")
+        self.assertIn("PDF page 1", images[0].location)
+        self.assertIn("heart and its chambers", images[0].context_text)
+        self.assertEqual(result.assets[0].data, PNG_BYTES)
+
+    def test_standalone_image_survives_source_deletion_and_database_reopen(self):
+        path = self.docs / "heart_diagram.png"
+        path.write_bytes(PNG_BYTES)
+        expected_hash = structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest()
+
+        with self.import_offline():
+            imported = kb.import_documents()
+        self.assertEqual(imported["new_documents"], 1)
+        self.assertEqual(imported["new_image_assets"], 1)
+        self.assertEqual(imported["new_image_occurrences"], 1)
+
+        with kb.database() as db:
+            document = db.execute(
+                "SELECT id, extracted_text FROM documents WHERE filename = ?",
+                (path.name,),
+            ).fetchone()
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0],
+                1,
+            )
+        document_id = int(document["id"])
+        self.assertIn(expected_hash, document["extracted_text"])
+        self.assertEqual(len(kb.list_document_image_occurrences(document_id)), 1)
+
+        path.unlink()
+        kb.initialise_database()
+        retained = kb.load_image_asset(expected_hash)
+        self.assertIsNotNone(retained)
+        self.assertEqual(retained["data"], PNG_BYTES)
+        self.assertEqual(
+            kb.list_document_image_occurrences(document_id)[0]["content_hash"],
+            expected_hash,
+        )
+
+    def test_epub_import_deduplicates_asset_but_keeps_each_occurrence(self):
+        path = self.docs / "illustrated.epub"
+        write_epub(path)
+
+        with self.import_offline():
+            imported = kb.import_documents()
+
+        self.assertEqual(imported["new_documents"], 1)
+        self.assertEqual(imported["new_image_assets"], 1)
+        self.assertEqual(imported["new_image_occurrences"], 2)
+        with kb.database() as db:
+            document_id = db.execute(
+                "SELECT id FROM documents WHERE filename = ?",
+                (path.name,),
+            ).fetchone()["id"]
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 1)
+        occurrences = kb.list_document_image_occurrences(int(document_id))
+        self.assertEqual(len(occurrences), 2)
+        self.assertEqual({item["content_hash"] for item in occurrences}, {
+            structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest()
+        })
+        for occurrence in occurrences:
+            chunk_images = kb.list_image_occurrences_for_chunk(
+                int(document_id),
+                int(occurrence["text_start_offset"]),
+                int(occurrence["text_end_offset"]),
+            )
+            self.assertTrue(any(item["id"] == occurrence["id"] for item in chunk_images))
+
+        path.unlink()
+        kb.initialise_database()
+        self.assertEqual(len(kb.list_document_image_occurrences(int(document_id))), 2)
+        self.assertEqual(
+            kb.load_image_asset(structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest())["data"],
+            PNG_BYTES,
+        )
+
+    def test_image_failure_rolls_back_document_source_and_asset_records_together(self):
+        path = self.docs / "atomic.png"
+        path.write_bytes(PNG_BYTES)
+
+        with self.import_offline(), patch.object(
+            kb,
+            "_store_image_extraction",
+            side_effect=sqlite3.OperationalError("injected image-store failure"),
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["failed_sources"], 1)
+        with kb.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM source_files").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0], 0)
+
+    def test_pre_image_source_rows_are_migrated_and_reprocessed(self):
+        legacy_path = self.root / "legacy.sqlite3"
+        with sqlite3.connect(legacy_path) as legacy:
+            legacy.executescript(
+                """
+                CREATE TABLE documents (
+                    id INTEGER PRIMARY KEY,
+                    content_hash TEXT NOT NULL UNIQUE,
+                    filename TEXT NOT NULL,
+                    extracted_text TEXT NOT NULL,
+                    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE source_files (
+                    path TEXT PRIMARY KEY,
+                    document_id INTEGER NOT NULL,
+                    file_mtime_ns INTEGER NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+        current_path = kb.DATABASE_FILE
+        kb.DATABASE_FILE = legacy_path
+        try:
+            kb.initialise_database()
+            with kb.database() as db:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(source_files)")}
+                self.assertIn("extraction_version", columns)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+        finally:
+            kb.DATABASE_FILE = current_path
+
+        source = self.docs / "pre-image.txt"
+        source.write_text("Existing text knowledge remains unchanged.", encoding="utf-8")
+        metadata = source.stat()
+        with kb.database() as db:
+            db.execute(
+                """
+                INSERT INTO documents(content_hash, filename, extracted_text)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    kb.hashlib.sha256(b"Existing text knowledge remains unchanged.").hexdigest(),
+                    source.name,
+                    "Existing text knowledge remains unchanged.",
+                ),
+            )
+            document_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            db.execute(
+                """
+                INSERT INTO source_files(path, document_id, file_mtime_ns, file_size, extraction_version)
+                VALUES (?, ?, ?, ?, 0)
+                """,
+                (str(source.resolve()), document_id, metadata.st_mtime_ns, metadata.st_size),
+            )
+
+        with self.import_offline(), patch.object(kb, "FILE_STABILITY_CHECK_SECONDS", 0):
+            result = kb.import_documents(automatic=True, verify_unchanged_content=False)
+        self.assertEqual(result["failed_sources"], 0)
+        with kb.database() as db:
+            version = db.execute(
+                "SELECT extraction_version FROM source_files WHERE path = ?",
+                (str(source.resolve()),),
+            ).fetchone()[0]
+        self.assertEqual(version, kb.IMAGE_EXTRACTION_VERSION)
+
+    def test_corrupt_image_blob_is_detected_on_read(self):
+        path = self.docs / "corruption.png"
+        path.write_bytes(PNG_BYTES)
+        digest = structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest()
+        with self.import_offline():
+            kb.import_documents()
+        with kb.database() as db:
+            db.execute(
+                "UPDATE image_assets SET data = ? WHERE content_hash = ?",
+                (sqlite3.Binary(b"corrupt"), digest),
+            )
+        with self.assertRaisesRegex(sqlite3.DatabaseError, "byte length|SHA-256"):
+            kb.load_image_asset(digest)
+
+
+if __name__ == "__main__":
+    unittest.main()
