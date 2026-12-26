@@ -270,6 +270,15 @@ class SerializedImageOccurrence:
     end_offset: int
     block: ImageBlock
 
+@dataclass(frozen=True)
+class SerializedBlockSpan:
+    """Canonical-text offsets for one non-empty ordered extraction block."""
+
+    block_index: int
+    start_offset: int
+    end_offset: int
+    block: ExtractionBlock
+
 
 def detect_image_media_type(data: bytes, media_type_hint: str = "") -> str:
     """Identify common raster/vector formats from bytes, not an untrusted filename."""
@@ -420,12 +429,22 @@ def _render_image_block(block: ImageBlock, number: int) -> str:
     return "\n".join(lines)
 
 
-def serialize_extraction_with_occurrences(
+def serialize_extraction_with_block_spans(
     result: ExtractionResult,
     max_bytes: int | None = None,
-) -> tuple[str, tuple[SerializedImageOccurrence, ...]]:
-    """Serialize ordered blocks and return stable text spans for image markers."""
+) -> tuple[
+    str,
+    tuple[SerializedBlockSpan, ...],
+    tuple[SerializedImageOccurrence, ...],
+]:
+    """Serialize ordered blocks and return canonical offsets for every block.
+
+    The text and offset rules are shared with the legacy image-occurrence
+    serializer, so stored spans always point into the exact canonical text
+    used by the existing character-based chunker.
+    """
     parts: list[str] = []
+    block_spans: list[SerializedBlockSpan] = []
     occurrences: list[SerializedImageOccurrence] = []
     bytes_written = 0
     character_length = 0
@@ -453,26 +472,49 @@ def serialize_extraction_with_occurrences(
         return start_offset, end_offset
 
     for block_index, block in enumerate(result.blocks):
+        value = ""
         if isinstance(block, TextBlock):
-            append_block(block.text)
+            value = block.text
         elif isinstance(block, TableBlock):
             table_number += 1
-            append_block(_serialize_table(block, table_number))
+            value = _serialize_table(block, table_number)
         elif isinstance(block, ImageBlock):
             image_number += 1
-            span = append_block(_render_image_block(block, image_number))
-            if span is not None:
-                occurrences.append(
-                    SerializedImageOccurrence(
-                        block_index=block_index,
-                        start_offset=span[0],
-                        end_offset=span[1],
-                        block=block,
-                    )
+            value = _render_image_block(block, image_number)
+
+        span = append_block(value)
+        if span is None:
+            continue
+        block_spans.append(
+            SerializedBlockSpan(
+                block_index=block_index,
+                start_offset=span[0],
+                end_offset=span[1],
+                block=block,
+            )
+        )
+        if isinstance(block, ImageBlock):
+            occurrences.append(
+                SerializedImageOccurrence(
+                    block_index=block_index,
+                    start_offset=span[0],
+                    end_offset=span[1],
+                    block=block,
                 )
+            )
 
-    return "".join(parts).strip(), tuple(occurrences)
+    return "".join(parts).strip(), tuple(block_spans), tuple(occurrences)
 
+
+def serialize_extraction_with_occurrences(
+    result: ExtractionResult,
+    max_bytes: int | None = None,
+) -> tuple[str, tuple[SerializedImageOccurrence, ...]]:
+    """Backward-compatible serializer that returns only image occurrence spans."""
+    text, _block_spans, image_occurrences = serialize_extraction_with_block_spans(
+        result, max_bytes=max_bytes
+    )
+    return text, image_occurrences
 
 def serialize_extraction(
     result: ExtractionResult,
@@ -1973,6 +2015,7 @@ __all__ = [
     "ImageAsset",
     "ImageBlock",
     "PageSpan",
+    "SerializedBlockSpan",
     "SerializedImageOccurrence",
     "TableBlock",
     "TextBlock",
@@ -1984,5 +2027,6 @@ __all__ = [
     "extract_standalone_image",
     "make_image_asset",
     "serialize_extraction",
+    "serialize_extraction_with_block_spans",
     "serialize_extraction_with_occurrences",
 ]
