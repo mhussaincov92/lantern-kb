@@ -58,6 +58,7 @@ import retrieval_index
 import retrieval_fusion
 import structured_extraction
 import provider_adapters
+import model_discovery_adapters
 import embedding_adapters
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
@@ -131,6 +132,9 @@ DEFAULT_CONFIG = {
     # when an optional adapter module is disabled.
     "providers": {
         "adapter": "ollama",
+        # Empty inherits the selected chat adapter/base for compatibility.
+        "model_discovery_adapter": "",
+        "model_discovery_base_url": "",
         "modules": {
             "chat_requests": True,
             "model_discovery": True,
@@ -1187,6 +1191,18 @@ MODEL_LIST_URL = _validated_http_url(
     "upstream.model_list_url",
     allow_empty=True,
 )
+_raw_model_discovery_base_url = _setting(
+    "providers",
+    "model_discovery_base_url",
+    "LANTERN_KB_MODEL_DISCOVERY_BASE_URL",
+    "",
+    str,
+).strip()
+MODEL_DISCOVERY_BASE_URL_EXPLICIT = bool(_raw_model_discovery_base_url)
+MODEL_DISCOVERY_BASE_URL = _validated_http_url(
+    _raw_model_discovery_base_url or UPSTREAM_BASE_URL,
+    "providers.model_discovery_base_url",
+)
 
 _provider_settings = CONFIG.get("providers", {})
 if not isinstance(_provider_settings, dict):
@@ -1219,6 +1235,18 @@ PROVIDER_CHAT_REQUESTS_ENABLED = _provider_module_enabled("chat_requests")
 PROVIDER_MODEL_DISCOVERY_ENABLED = _provider_module_enabled("model_discovery")
 PROVIDER_MULTIMODAL_ENABLED = _provider_module_enabled("multimodal")
 
+_raw_model_discovery_adapter_id = os.getenv(
+    "LANTERN_KB_MODEL_DISCOVERY_ADAPTER",
+    str(_provider_settings.get("model_discovery_adapter", "") or ""),
+).strip()
+MODEL_DISCOVERY_ADAPTER_ID = _raw_model_discovery_adapter_id or PROVIDER_ADAPTER_ID
+try:
+    MODEL_DISCOVERY_ADAPTER = model_discovery_adapters.get_adapter(
+        MODEL_DISCOVERY_ADAPTER_ID
+    )
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from exc
+
 # Disabled optional modules fall back to the generic OpenAI-compatible
 # implementation rather than disabling the underlying client API.
 ACTIVE_CHAT_ADAPTER = (
@@ -1227,9 +1255,9 @@ ACTIVE_CHAT_ADAPTER = (
     else provider_adapters.GENERIC_ADAPTER
 )
 ACTIVE_MODEL_ADAPTER = (
-    PROVIDER_ADAPTER
+    MODEL_DISCOVERY_ADAPTER
     if PROVIDER_MODEL_DISCOVERY_ENABLED
-    else provider_adapters.GENERIC_ADAPTER
+    else model_discovery_adapters.GENERIC_ADAPTER
 )
 ACTIVE_MULTIMODAL_ADAPTER = (
     PROVIDER_ADAPTER
@@ -1237,6 +1265,7 @@ ACTIVE_MULTIMODAL_ADAPTER = (
     else provider_adapters.GENERIC_ADAPTER
 )
 UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
+MODEL_DISCOVERY_API_KEY = os.getenv("MODEL_DISCOVERY_API_KEY", "").strip()
 # Optional client-to-proxy credential. Kept separate from upstream provider auth.
 # Never place either secret in lantern_kb.json.
 PROXY_API_KEY = os.getenv("LANTERN_KB_API_KEY", "").strip()
@@ -2244,24 +2273,30 @@ async def require_proxy_api_key(request: Request, call_next):
 def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
     """Select credentials and let the relevant adapter format provider auth.
 
-    A server-side UPSTREAM_API_KEY always wins. If proxy authentication is
-    enabled, the client's proxy token is consumed here and is never forwarded
-    upstream. Otherwise, a client Bearer token may be forwarded only to an
-    explicitly configured compatible-provider endpoint, never to the default
-    local Ollama setup.
+    Chat and model discovery have separate adapters and server-side keys.
+    MODEL_DISCOVERY_API_KEY overrides the legacy shared key for catalogue calls;
+    otherwise UPSTREAM_API_KEY remains the compatibility fallback. If proxy
+    authentication is enabled, the client's proxy token is never forwarded.
+    Client Bearer forwarding is limited to explicitly configured endpoints.
     """
-    adapter = (
-        ACTIVE_CHAT_ADAPTER if endpoint == "chat" else ACTIVE_MODEL_ADAPTER
+    is_chat = endpoint == "chat"
+    adapter = ACTIVE_CHAT_ADAPTER if is_chat else ACTIVE_MODEL_ADAPTER
+    server_key = UPSTREAM_API_KEY if is_chat else (
+        MODEL_DISCOVERY_API_KEY or UPSTREAM_API_KEY
     )
-    if UPSTREAM_API_KEY:
-        headers = adapter.build_auth_headers(UPSTREAM_API_KEY)
+    if server_key:
+        headers = adapter.build_auth_headers(server_key)
         return headers or None
     if PROXY_API_KEY:
         return None
     custom_endpoint = (
         bool(CHAT_COMPLETIONS_URL or UPSTREAM_BASE_URL_EXPLICIT)
-        if endpoint == "chat"
-        else bool(MODEL_LIST_URL or UPSTREAM_BASE_URL_EXPLICIT)
+        if is_chat
+        else bool(
+            MODEL_LIST_URL
+            or MODEL_DISCOVERY_BASE_URL_EXPLICIT
+            or UPSTREAM_BASE_URL_EXPLICIT
+        )
     )
     if custom_endpoint:
         incoming_headers = getattr(request, "headers", {})
@@ -2276,7 +2311,12 @@ def _uses_client_scoped_model_list(request: Request) -> bool:
     """Avoid sharing model catalogues fetched with individual client credentials."""
     incoming_headers = getattr(request, "headers", {})
     return bool(
-        (MODEL_LIST_URL or UPSTREAM_BASE_URL_EXPLICIT)
+        (
+            MODEL_LIST_URL
+            or MODEL_DISCOVERY_BASE_URL_EXPLICIT
+            or UPSTREAM_BASE_URL_EXPLICIT
+        )
+        and not MODEL_DISCOVERY_API_KEY
         and not UPSTREAM_API_KEY
         and not PROXY_API_KEY
         and _bearer_token(incoming_headers.get("authorization"))
@@ -6210,7 +6250,11 @@ def service_capabilities() -> dict:
             },
             "model_discovery": {
                 "enabled": PROVIDER_MODEL_DISCOVERY_ENABLED,
+                "configured_adapter": MODEL_DISCOVERY_ADAPTER_ID,
                 "adapter": ACTIVE_MODEL_ADAPTER.adapter_id,
+                "available_adapters": list(
+                    model_discovery_adapters.available_adapters()
+                ),
             },
             "embeddings": {
                 "enabled": EMBEDDINGS_ENABLED,
@@ -6464,7 +6508,7 @@ async def list_models(request: Request) -> dict:
                 client: httpx.AsyncClient = request.app.state.ollama_client
                 model_list_url = (
                     MODEL_LIST_URL
-                    or ACTIVE_MODEL_ADAPTER.model_catalogue_url(UPSTREAM_BASE_URL)
+                    or ACTIVE_MODEL_ADAPTER.model_catalogue_url(MODEL_DISCOVERY_BASE_URL)
                 )
                 model_headers = dict(_upstream_auth_headers(request, "models") or {})
                 model_headers["Accept-Encoding"] = "identity"
