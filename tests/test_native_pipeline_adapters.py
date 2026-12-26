@@ -272,6 +272,38 @@ class EmbeddingAdapterTests(unittest.TestCase):
             ("ollama_legacy", "ollama_native", "openai_compatible"),
         )
 
+
+    def test_embedding_adapter_registration_supports_extension_modules(self):
+        class ExampleEmbedding(embedding_adapters.EmbeddingAdapter):
+            adapter_id = "example_embedding"
+            embedding_path = "/embeddings"
+
+            def build_payload(self, model, text):
+                return {"model": model, "input": text}
+
+            def extract_embedding(self, payload):
+                return payload["vector"]
+
+        extension = ExampleEmbedding()
+        original = embedding_adapters._ADAPTERS.copy()
+        try:
+            embedding_adapters.register_adapter(extension)
+            self.assertIn(
+                "example_embedding", embedding_adapters.available_adapters()
+            )
+            self.assertIs(
+                embedding_adapters.get_adapter("example_embedding"), extension
+            )
+            with self.assertRaisesRegex(ValueError, "already registered"):
+                embedding_adapters.register_adapter(extension)
+            with self.assertRaisesRegex(ValueError, "must use letters"):
+                class BadEmbedding(ExampleEmbedding):
+                    adapter_id = "bad adapter"
+                embedding_adapters.register_adapter(BadEmbedding())
+        finally:
+            embedding_adapters._ADAPTERS.clear()
+            embedding_adapters._ADAPTERS.update(original)
+
     def test_native_ollama_embedding_uses_api_embed_and_embeddings_response(self):
         adapter = embedding_adapters.get_adapter("ollama_native")
         self.assertEqual(
