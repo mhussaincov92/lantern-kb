@@ -1,0 +1,152 @@
+"""Unit tests for the provider adapter registry and module switches."""
+
+import base64
+import os
+import unittest
+from unittest.mock import patch
+
+import lantern_kb as kb
+import provider_adapters
+
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmN8AAAAASUVORK5CYII="
+)
+
+
+class ProviderAdapterTests(unittest.TestCase):
+    def test_registry_exposes_ollama_and_generic_openai_compatible_adapters(self):
+        self.assertEqual(
+            provider_adapters.available_adapters(),
+            ("ollama", "openai_compatible"),
+        )
+        self.assertEqual(
+            provider_adapters.get_adapter("OLLAMA").adapter_id,
+            "ollama",
+        )
+        self.assertEqual(
+            provider_adapters.get_adapter("openai_compatible").adapter_id,
+            "openai_compatible",
+        )
+
+    def test_unknown_adapter_fails_with_available_choices(self):
+        with self.assertRaisesRegex(ValueError, "Available adapters"):
+            provider_adapters.get_adapter("not-installed")
+
+    def test_ollama_adapter_preserves_legacy_routes_and_catalogue_format(self):
+        adapter = provider_adapters.get_adapter("ollama")
+        self.assertEqual(
+            adapter.model_catalogue_url("http://127.0.0.1:11434/"),
+            "http://127.0.0.1:11434/api/tags",
+        )
+        self.assertEqual(
+            adapter.chat_completions_url("http://127.0.0.1:11434/"),
+            "http://127.0.0.1:11434/v1/chat/completions",
+        )
+        self.assertEqual(
+            adapter.extract_model_ids({
+                "models": [
+                    {"name": "qwen3-vl:8b"},
+                    {"name": "nomic-embed-text"},
+                    {"name": "qwen3-vl:8b"},
+                    {"model": "llama3.2"},
+                    None,
+                ]
+            }),
+            ["qwen3-vl:8b", "llama3.2"],
+        )
+
+    def test_openai_adapter_uses_standard_model_catalogue_and_parser(self):
+        adapter = provider_adapters.get_adapter("openai_compatible")
+        self.assertEqual(
+            adapter.model_catalogue_url("https://api.example/v1/"),
+            "https://api.example/v1/models",
+        )
+        self.assertEqual(
+            adapter.chat_completions_url("https://api.example/"),
+            "https://api.example/v1/chat/completions",
+        )
+        self.assertEqual(
+            adapter.extract_model_ids({
+                "object": "list",
+                "data": [
+                    {"id": "gpt-example"},
+                    {"id": "text-embedding-example"},
+                    {"id": "gpt-example"},
+                    {"name": "missing-id"},
+                ],
+            }),
+            ["gpt-example"],
+        )
+
+    def test_generic_adapter_formats_image_content_without_mutating_original_messages(self):
+        adapter = provider_adapters.get_adapter("openai_compatible")
+        messages = [{"role": "user", "content": "Describe this."}]
+        updated, count = adapter.append_images_to_message(
+            messages, 0, [("image/png", PNG_BYTES)]
+        )
+
+        self.assertEqual(count, 1)
+        self.assertEqual(messages[0]["content"], "Describe this.")
+        parts = updated[0]["content"]
+        self.assertEqual(parts[0], {"type": "text", "text": "Describe this."})
+        self.assertEqual(parts[1]["type"], "image_url")
+        self.assertEqual(parts[1]["image_url"]["url"].split(",", 1)[0],
+                         "data:image/png;base64")
+        self.assertEqual(
+            base64.b64decode(parts[1]["image_url"]["url"].split(",", 1)[1]),
+            PNG_BYTES,
+        )
+
+    def test_adapter_skips_formats_it_does_not_advertise(self):
+        adapter = provider_adapters.get_adapter("openai_compatible")
+        messages = [{"role": "user", "content": "Describe this."}]
+        updated, count = adapter.append_images_to_message(
+            messages, 0, [("image/svg+xml", b"<svg/>")]
+        )
+        self.assertEqual(count, 0)
+        self.assertIs(updated, messages)
+
+    def test_chat_request_response_and_stream_hooks_are_provider_scoped(self):
+        adapter = provider_adapters.get_adapter("ollama")
+        payload = {"model": "model-a", "messages": [{"role": "user", "content": "Hi"}]}
+        self.assertEqual(adapter.prepare_chat_payload(payload), payload)
+        self.assertEqual(adapter.normalise_chat_response({"choices": []}), {"choices": []})
+        event = ["data: {\"choices\":[]}"]
+        self.assertEqual(adapter.translate_stream_event(event), event)
+
+    def test_module_json_values_can_be_disabled_independently(self):
+        values = {
+            "chat_requests": False,
+            "model_discovery": True,
+            "multimodal": False,
+        }
+        with (
+            patch.object(kb, "_provider_modules", values),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            self.assertFalse(kb._provider_module_enabled("chat_requests"))
+            self.assertTrue(kb._provider_module_enabled("model_discovery"))
+            self.assertFalse(kb._provider_module_enabled("multimodal"))
+
+    def test_environment_toggle_overrides_json_module_value(self):
+        with (
+            patch.object(kb, "_provider_modules", {"multimodal": False}),
+            patch.dict(
+                os.environ,
+                {"LANTERN_KB_PROVIDER_MULTIMODAL_ENABLED": "yes"},
+            ),
+        ):
+            self.assertTrue(kb._provider_module_enabled("multimodal"))
+
+    def test_invalid_module_toggle_fails_clearly(self):
+        with (
+            patch.object(kb, "_provider_modules", {"chat_requests": "sometimes"}),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "must be a boolean"):
+                kb._provider_module_enabled("chat_requests")
+
+
+if __name__ == "__main__":
+    unittest.main()
