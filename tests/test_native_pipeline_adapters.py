@@ -14,6 +14,7 @@ import httpx
 import numpy as np
 
 import embedding_adapters
+import model_discovery_adapters
 import lantern_kb as kb
 import provider_adapters
 
