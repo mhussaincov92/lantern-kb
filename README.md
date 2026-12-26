@@ -58,14 +58,15 @@ documents remain in the folders listed by `paths.document_directories` (or the
 legacy `paths.documents_directory` setting).
 
 PyInstaller builds are platform-specific: create the Windows executable on
-Windows. The current `fix/reindex-cache-readiness` branch has passed the
-Windows Python 3.11 regression suite (89 tests) and the Windows packaged
-executable smoke checks, including PDF/DOCX ingestion, SQLite backup recovery,
-and restart persistence. See the current verification record in
-`JOB1_IMPLEMENTATION_PLAN.md`. These are automated CI checks, not release
-certification or a substitute for final host-specific acceptance. Keep the JSON
-and SQLite files outside the executable so settings and imported data survive
-executable upgrades.
+Windows. GitHub Actions runs the Windows Python regression suite and builds
+the packaged executable on changes to the feature branch. The package smoke
+checks cover PDF/DOCX ingestion, SQLite restart persistence and backup
+recovery, plus the safe executable updater's preservation of configuration,
+databases, source folders, logs and other user files. These are automated CI
+checks, not release certification or a substitute for final host-specific
+acceptance. See the dated verification record in
+`JOB1_IMPLEMENTATION_PLAN.md`. Keep the JSON and SQLite files outside the
+executable so settings and imported data survive executable upgrades.
 
 
 Ollama must be running on `http://127.0.0.1:11434`, and the embedding model
