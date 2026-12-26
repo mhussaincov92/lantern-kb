@@ -81,6 +81,7 @@ class OllamaNativeAdapter(ProviderAdapter):
 
     def _prepare_messages(self, messages: list[Any]) -> list[dict[str, Any]]:
         prepared: list[dict[str, Any]] = []
+        tool_names_by_id: dict[str, str] = {}
         for raw_message in messages:
             if not isinstance(raw_message, Mapping):
                 raise ValueError("Each chat message must be an object.")
@@ -89,24 +90,39 @@ class OllamaNativeAdapter(ProviderAdapter):
             if role == "developer":
                 # Ollama's native message roles use system/user/assistant/tool.
                 message["role"] = "system"
+
             content = message.get("content", "")
-            native_images = list(message.get("images") or [])
+            raw_images = message.get("images", [])
+            if raw_images is None:
+                raw_images = []
+            if not isinstance(raw_images, list) or any(
+                not isinstance(image, str) or not image.strip()
+                for image in raw_images
+            ):
+                raise ValueError("Native Ollama message images must be base64 strings.")
+            native_images = list(raw_images)
+
             if isinstance(content, list):
                 text_parts: list[str] = []
                 for part in content:
                     if not isinstance(part, Mapping):
-                        continue
+                        raise ValueError("Message content parts must be objects.")
                     part_type = part.get("type")
                     if part_type in {"text", "input_text"}:
                         text_value = part.get("text")
-                        if isinstance(text_value, str):
-                            text_parts.append(text_value)
+                        if not isinstance(text_value, str):
+                            raise ValueError("Text content parts must contain string text.")
+                        text_parts.append(text_value)
                     elif part_type in {"image_url", "input_image"}:
                         image_value = part.get("image_url", part.get("image"))
                         if isinstance(image_value, Mapping):
                             image_value = image_value.get("url")
                         _media_type, encoded = self._decode_data_image(image_value)
                         native_images.append(encoded)
+                    else:
+                        raise ValueError(
+                            f"Native Ollama chat does not support content part '{part_type}'."
+                        )
                 message["content"] = "".join(text_parts)
             elif not isinstance(content, str):
                 raise ValueError("Chat message content must be text or content parts.")
@@ -118,14 +134,33 @@ class OllamaNativeAdapter(ProviderAdapter):
 
             tool_calls = message.get("tool_calls")
             if isinstance(tool_calls, list):
-                message["tool_calls"] = [
-                    self._tool_call_for_native(call)
-                    for call in tool_calls
-                    if isinstance(call, Mapping)
-                ]
+                native_tool_calls = []
+                for call in tool_calls:
+                    if not isinstance(call, Mapping):
+                        raise ValueError("Assistant tool calls must be objects.")
+                    function = call.get("function")
+                    function_name = (
+                        str(function.get("name") or "")
+                        if isinstance(function, Mapping) else ""
+                    )
+                    call_id = str(call.get("id") or "")
+                    if call_id and function_name:
+                        tool_names_by_id[call_id] = function_name
+                    native_tool_calls.append(self._tool_call_for_native(call))
+                message["tool_calls"] = native_tool_calls
+
             # Native Ollama uses tool_name instead of OpenAI's tool_call_id.
-            if message.get("role") == "tool" and message.get("name"):
-                message["tool_name"] = message.pop("name")
+            if message.get("role") == "tool":
+                tool_name = message.get("name")
+                if not tool_name:
+                    tool_call_id = str(message.get("tool_call_id") or "")
+                    tool_name = tool_names_by_id.get(tool_call_id)
+                if not tool_name:
+                    raise ValueError(
+                        "Native Ollama tool result messages require a matching tool call "
+                        "so the provider tool name can be determined."
+                    )
+                message["tool_name"] = str(tool_name)
             message.pop("tool_call_id", None)
             prepared.append(message)
         return prepared
@@ -177,8 +212,18 @@ class OllamaNativeAdapter(ProviderAdapter):
                     raise ValueError("response_format.json_schema.schema must be an object.")
                 native["format"] = copy.deepcopy(dict(schema))
 
-        if isinstance(payload.get("tools"), list):
-            native["tools"] = copy.deepcopy(payload["tools"])
+        tools = payload.get("tools")
+        tool_choice = payload.get("tool_choice")
+        if tool_choice in (None, "auto"):
+            if isinstance(tools, list):
+                native["tools"] = copy.deepcopy(tools)
+        elif tool_choice == "none":
+            # Explicitly suppress provider tools for this completion.
+            pass
+        else:
+            raise ValueError(
+                "Native Ollama chat does not support forced OpenAI tool_choice values."
+            )
         for name in ("keep_alive", "think", "raw"):
             if name in payload:
                 native[name] = copy.deepcopy(payload[name])
@@ -286,6 +331,7 @@ class OllamaNativeAdapter(ProviderAdapter):
             "role_sent": False,
             "done": False,
             "has_tool_calls": False,
+            "tool_call_ids": {},
             "include_usage": bool(
                 (payload.get("stream_options") or {}).get("include_usage", False)
                 if isinstance(payload.get("stream_options"), Mapping)
@@ -332,16 +378,37 @@ class OllamaNativeAdapter(ProviderAdapter):
         if isinstance(content, str) and content:
             delta["content"] = content
 
-        tool_calls = self._normalise_tool_calls(message.get("tool_calls"))
-        if tool_calls:
+        raw_tool_calls = message.get("tool_calls")
+        if isinstance(raw_tool_calls, list) and raw_tool_calls:
             state["has_tool_calls"] = True
-            delta["tool_calls"] = [
-                {
+            tool_deltas = []
+            for index, call in enumerate(raw_tool_calls):
+                if not isinstance(call, Mapping):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, Mapping):
+                    continue
+                call_id = state["tool_call_ids"].setdefault(
+                    index,
+                    str(call.get("id") or f"call_{uuid.uuid4().hex[:24]}"),
+                )
+                arguments = function.get("arguments", {})
+                if not isinstance(arguments, str):
+                    arguments = json.dumps(
+                        arguments, ensure_ascii=False, separators=(",", ":")
+                    )
+                tool_delta = {
                     "index": index,
-                    **tool_call,
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": str(function.get("name") or ""),
+                        "arguments": arguments,
+                    },
                 }
-                for index, tool_call in enumerate(tool_calls)
-            ]
+                tool_deltas.append(tool_delta)
+            if tool_deltas:
+                delta["tool_calls"] = tool_deltas
 
         output: list[str] = []
         if delta:
