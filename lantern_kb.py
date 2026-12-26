@@ -52,6 +52,7 @@ import httpx
 import numpy as np
 import requests
 import retrieval_index
+import retrieval_fusion
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -1248,6 +1249,40 @@ HYBRID_RETRIEVAL_ENABLED = _parse_boolean_value(
     _hybrid_settings.get("enabled", False),
     "retrieval.hybrid.enabled",
 )
+
+
+def _validated_hybrid_integer(
+    name: str,
+    default: int,
+    minimum: int,
+    maximum: int,
+) -> int:
+    raw = _hybrid_settings.get(name, default)
+    if isinstance(raw, bool) or not isinstance(raw, int) or not minimum <= raw <= maximum:
+        raise RuntimeError(
+            f"retrieval.hybrid.{name} must be an integer from {minimum} to {maximum}."
+        )
+    return raw
+
+
+HYBRID_SEMANTIC_CANDIDATE_K = _validated_hybrid_integer(
+    "semantic_candidate_k", 30, 1, 256
+)
+HYBRID_LEXICAL_CANDIDATE_K = _validated_hybrid_integer(
+    "lexical_candidate_k", 30, 1, 256
+)
+HYBRID_FUSED_CANDIDATE_K = _validated_hybrid_integer(
+    "fused_candidate_k", 20, TOP_K, 256
+)
+HYBRID_RRF_CONSTANT = _validated_hybrid_integer(
+    "rrf_constant", 60, 1, 10000
+)
+HYBRID_LEXICAL_MAX_QUERY_CHARS = _validated_hybrid_integer(
+    "lexical_max_query_chars", 512, 1, 2048
+)
+HYBRID_LEXICAL_MAX_TOKENS = _validated_hybrid_integer(
+    "lexical_max_tokens", 32, 1, 128
+)
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
@@ -2171,6 +2206,16 @@ def database() -> Iterator[sqlite3.Connection]:
     except Exception:
         connection.rollback()
         raise
+    finally:
+        connection.close()
+
+
+@contextmanager
+def read_only_database() -> Iterator[sqlite3.Connection]:
+    """Open a short-lived, read-only connection for chat-time retrieval."""
+    connection = connect_db(read_only=True)
+    try:
+        yield connection
     finally:
         connection.close()
 
@@ -4143,6 +4188,204 @@ def _search_cache(
     return "\n\n---\n\n".join(formatted_parts), cache_gen.generation
 
 
+
+
+def _safe_lexical_candidates(clean_query: str) -> dict[str, object]:
+    """Run bounded lexical retrieval without ever exposing query text in logs."""
+    try:
+        return retrieval_index.search_lexical_candidates(
+            read_only_database,
+            EMBED_MODEL,
+            clean_query,
+            limit=HYBRID_LEXICAL_CANDIDATE_K,
+            max_query_chars=HYBRID_LEXICAL_MAX_QUERY_CHARS,
+            max_tokens=HYBRID_LEXICAL_MAX_TOKENS,
+        )
+    except Exception as exc:
+        log.warning(
+            "Hybrid lexical retrieval unavailable (%s); semantic retrieval remains available.",
+            type(exc).__name__,
+        )
+        return {
+            "status": "degraded",
+            "candidates": [],
+            "candidate_count": 0,
+            "error_category": type(exc).__name__,
+        }
+
+
+def _rank_semantic_candidates(
+    query_vector: np.ndarray,
+    cache_gen: CacheGeneration,
+    *,
+    limit: int,
+    min_score: float,
+) -> list[dict[str, object]]:
+    """Return bounded, thresholded semantic candidates with stable passage IDs."""
+    if cache_gen.row_count == 0 or cache_gen.dimension == 0:
+        return []
+    query_norm = float(np.linalg.norm(query_vector))
+    if query_norm == 0.0 or not np.isfinite(query_norm):
+        return []
+    normalized = (query_vector / query_norm).astype(np.float32)
+    if normalized.shape[0] != cache_gen.dimension:
+        return []
+
+    scores = cache_gen.matrix @ normalized
+    scores = np.where(np.isfinite(scores), scores, -np.inf)
+    # The cache is built in stable chunk-id order. Stable sorting preserves
+    # that order for exact score ties, while avoiding nondeterministic argpartition
+    # behaviour at the candidate-pool boundary.
+    indices = np.argsort(-scores, kind="stable")
+    selected: list[dict[str, object]] = []
+    for raw_index in indices:
+        index = int(raw_index)
+        score = float(scores[index])
+        if score < min_score:
+            break
+        document_id = int(cache_gen.document_ids[index])
+        chunk_number = int(cache_gen.chunk_numbers[index])
+        start_offset = int(cache_gen.start_offsets[index])
+        end_offset = int(cache_gen.end_offsets[index])
+        selected.append(
+            {
+                "chunk_id": int(cache_gen.chunk_ids[index]),
+                "document_id": document_id,
+                "chunk_number": chunk_number,
+                "start_offset": start_offset,
+                "end_offset": end_offset,
+                "cosine_score": score,
+                "passage_key": (
+                    document_id,
+                    chunk_number,
+                    start_offset,
+                    end_offset,
+                ),
+            }
+        )
+        if len(selected) >= limit:
+            break
+    return selected
+
+
+def _format_ranked_candidates(
+    candidates: Sequence[dict[str, object]],
+    *,
+    top_k: int,
+    generation: int | None,
+    ranking_name: str,
+) -> tuple[str, int | None]:
+    """Read only selected excerpts and retain the existing source format."""
+    if top_k < 1 or not candidates:
+        return "", generation
+    formatted_parts = []
+    selected = candidates[:top_k]
+    with read_only_database() as db:
+        for rank, candidate in enumerate(selected, start=1):
+            document_id = int(candidate["document_id"])
+            chunk_number = int(candidate["chunk_number"])
+            start_offset = int(candidate["start_offset"])
+            end_offset = int(candidate["end_offset"])
+            row = db.execute(
+                """
+                SELECT filename,
+                       substr(extracted_text, ?, ?) AS excerpt
+                FROM documents
+                WHERE id = ?
+                """,
+                (start_offset + 1, end_offset - start_offset, document_id),
+            ).fetchone()
+            if row is None:
+                continue
+            filename = str(row["filename"])
+            excerpt = str(row["excerpt"] or "")
+            score = candidate.get("rrf_score")
+            if score is None:
+                score = candidate.get("bm25_score")
+            if score is None:
+                score = candidate.get("cosine_score")
+            log.info(
+                "%s retrieval keep rank=%d score=%s | %s | chunk %d",
+                ranking_name,
+                rank,
+                f"{float(score):.5f}" if score is not None else "n/a",
+                filename,
+                chunk_number,
+            )
+            formatted_parts.append(
+                f"[Source: {filename}, section {chunk_number}]\n{excerpt}"
+            )
+    return "\n\n---\n\n".join(formatted_parts), generation
+
+
+def _search_hybrid_cache(
+    clean_query: str,
+    query_vector: np.ndarray,
+    cache_gen: CacheGeneration,
+    top_k: int = TOP_K,
+    min_score: float = MIN_SIMILARITY_SCORE,
+    lexical_result: dict[str, object] | None = None,
+) -> tuple[str, int | None]:
+    """Fuse semantic and lexical ranks, falling back safely if FTS is unavailable."""
+    if cache_gen.row_count == 0 or cache_gen.dimension == 0:
+        return "", cache_gen.generation
+
+    if lexical_result is None:
+        lexical_result = _safe_lexical_candidates(clean_query)
+    lexical_status = lexical_result.get("status")
+    supported_empty_statuses = {
+        "ready",
+        "empty_query",
+        "no_search_terms",
+        "query_too_long",
+        "too_many_tokens",
+    }
+    if lexical_status not in supported_empty_statuses:
+        log.warning(
+            "Hybrid lexical index is not ready (%s); using semantic-only retrieval.",
+            lexical_result.get("error_category") or lexical_status or "unknown",
+        )
+        return _search_cache(clean_query, query_vector, cache_gen, top_k, min_score)
+
+    semantic_candidates = _rank_semantic_candidates(
+        query_vector,
+        cache_gen,
+        limit=HYBRID_SEMANTIC_CANDIDATE_K,
+        min_score=min_score,
+    )
+    lexical_candidates = (
+        list(lexical_result.get("candidates", []))
+        if lexical_status == "ready"
+        else []
+    )
+    fused = retrieval_fusion.reciprocal_rank_fusion(
+        semantic_candidates,
+        lexical_candidates,
+        rrf_constant=HYBRID_RRF_CONSTANT,
+        limit=HYBRID_FUSED_CANDIDATE_K,
+    )
+    return _format_ranked_candidates(
+        fused,
+        top_k=top_k,
+        generation=cache_gen.generation,
+        ranking_name="Hybrid RRF",
+    )
+
+
+def _format_lexical_only_result(
+    lexical_result: dict[str, object],
+    *,
+    top_k: int,
+) -> tuple[str, int | None]:
+    if lexical_result.get("status") != "ready":
+        return "", None
+    return _format_ranked_candidates(
+        list(lexical_result.get("candidates", [])),
+        top_k=top_k,
+        generation=None,
+        ranking_name="Lexical-only fallback",
+    )
+
 def retrieve(
     query: str,
     top_k: int = TOP_K,
@@ -4159,13 +4402,37 @@ def retrieve(
     if cache_gen.row_count == 0 or cache_gen.dimension == 0:
         return "", cache_gen.generation
 
+    lexical_result = (
+        _safe_lexical_candidates(clean_query)
+        if HYBRID_RETRIEVAL_ENABLED
+        else None
+    )
     try:
         query_vector = embed_text(clean_query, timeout=QUERY_EMBED_TIMEOUT)
     except Exception:
+        if HYBRID_RETRIEVAL_ENABLED and lexical_result is not None:
+            lexical_context, _ = _format_lexical_only_result(
+                lexical_result,
+                top_k=top_k,
+            )
+            if lexical_context:
+                log.warning(
+                    "Query embedding failed; using the ready local lexical index."
+                )
+                return lexical_context, None
         log.exception("Query embedding failed; continuing without RAG context.")
         return "", None
 
-    return _search_cache(clean_query, query_vector, cache_gen, top_k, min_score)
+    if not HYBRID_RETRIEVAL_ENABLED:
+        return _search_cache(clean_query, query_vector, cache_gen, top_k, min_score)
+    return _search_hybrid_cache(
+        clean_query,
+        query_vector,
+        cache_gen,
+        top_k,
+        min_score,
+        lexical_result,
+    )
 
 
 async def retrieve_async(
@@ -4185,22 +4452,70 @@ async def retrieve_async(
     if cache_gen.row_count == 0 or cache_gen.dimension == 0:
         return "", cache_gen.generation
 
+    lexical_task = None
+    if HYBRID_RETRIEVAL_ENABLED:
+        lexical_task = asyncio.create_task(
+            asyncio.to_thread(_safe_lexical_candidates, clean_query)
+        )
+
     try:
         query_vector = await embed_text_async(clean_query, client)
     except asyncio.CancelledError:
+        if lexical_task is not None:
+            lexical_task.cancel()
         log.info("Query embedding cancelled with downstream chat request")
         raise
     except Exception:
+        if lexical_task is not None:
+            try:
+                lexical_result = await lexical_task
+            except Exception as lexical_exc:
+                lexical_result = {
+                    "status": "degraded",
+                    "candidates": [],
+                    "error_category": type(lexical_exc).__name__,
+                }
+            lexical_context, _ = await asyncio.to_thread(
+                _format_lexical_only_result,
+                lexical_result,
+                top_k=top_k,
+            )
+            if lexical_context:
+                log.warning(
+                    "Query embedding failed; using the ready local lexical index."
+                )
+                return lexical_context, None
         log.exception("Query embedding failed; continuing without RAG context.")
         return "", None
 
+    if not HYBRID_RETRIEVAL_ENABLED:
+        return await asyncio.to_thread(
+            _search_cache,
+            clean_query,
+            query_vector,
+            cache_gen,
+            top_k,
+            min_score,
+        )
+
+    try:
+        lexical_result = await lexical_task
+    except asyncio.CancelledError:
+        raise
+    except Exception as lexical_exc:
+        lexical_result = {
+            "status": "degraded",
+            "candidates": [],
+            "error_category": type(lexical_exc).__name__,
+        }
     return await asyncio.to_thread(
-        _search_cache,
+        _search_hybrid_cache,
         clean_query,
         query_vector,
         cache_gen,
         top_k,
         min_score,
+        lexical_result,
     )
 
 
