@@ -4086,6 +4086,9 @@ def import_documents(
     backfilled_docs = 0
     backfilled_chunks = 0
     unstable_sources = 0
+    new_image_assets = 0
+    new_image_occurrences = 0
+    image_extraction_warnings = 0
     filename_warning_files = 0
     filename_warning_samples: list[tuple[int, str, tuple[str, ...]]] = []
 
@@ -4207,7 +4210,7 @@ def import_documents(
                 if not force:
                     previous = db.execute(
                         """
-                        SELECT sf.file_mtime_ns, sf.file_size, d.content_hash
+                        SELECT sf.file_mtime_ns, sf.file_size, sf.extraction_version, d.content_hash
                         FROM source_files AS sf
                         JOIN documents AS d ON d.id = sf.document_id
                         WHERE sf.path = ?
@@ -4226,11 +4229,18 @@ def import_documents(
                     and previous
                     and previous["file_mtime_ns"] == file_stat.st_mtime_ns
                     and previous["file_size"] == file_stat.st_size
+                    and previous["extraction_version"] == IMAGE_EXTRACTION_VERSION
                 ):
                     unchanged += 1
                     continue
 
-                extracted = extract_file_text(path).strip()
+                extraction = extract_file_result(path)
+                image_extraction_warnings += len(extraction.warnings)
+                extracted, image_spans = structured_extraction.serialize_extraction_with_occurrences(
+                    extraction,
+                    max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+                )
+                extracted = extracted.strip()
                 try:
                     after_extract_stat = path.stat()
                 except OSError:
@@ -4259,6 +4269,7 @@ def import_documents(
                     and previous["file_mtime_ns"] == file_stat.st_mtime_ns
                     and previous["file_size"] == file_stat.st_size
                     and previous["content_hash"] == content_hash
+                    and previous["extraction_version"] == IMAGE_EXTRACTION_VERSION
                 ):
                     unchanged += 1
                     continue
@@ -4290,16 +4301,33 @@ def import_documents(
                     db.execute(
                         """
                         INSERT INTO source_files
-                            (path, document_id, file_mtime_ns, file_size, imported_at)
-                        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                            (path, document_id, file_mtime_ns, file_size,
+                             extraction_version, imported_at)
+                        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                         ON CONFLICT(path) DO UPDATE SET
                             document_id = excluded.document_id,
                             file_mtime_ns = excluded.file_mtime_ns,
                             file_size = excluded.file_size,
+                            extraction_version = excluded.extraction_version,
                             imported_at = CURRENT_TIMESTAMP
                         """,
-                        (source_path, document_id, file_stat.st_mtime_ns, file_stat.st_size),
+                        (
+                            source_path,
+                            document_id,
+                            file_stat.st_mtime_ns,
+                            file_stat.st_size,
+                            IMAGE_EXTRACTION_VERSION,
+                        ),
                     )
+                    stored_assets, stored_occurrences = _store_image_extraction(
+                        db,
+                        document_id=document_id,
+                        source_path=source_path,
+                        assets=extraction.assets,
+                        occurrences=image_spans,
+                    )
+                    new_image_assets += stored_assets
+                    new_image_occurrences += stored_occurrences
                     if document_created:
                         commit_database_change(db)
                     else:
@@ -4381,7 +4409,13 @@ def import_documents(
     finally:
         db.close()
 
-    did_any_work = bool(imported or backfilled_docs or backfilled_chunks)
+    did_any_work = bool(
+        imported
+        or backfilled_docs
+        or backfilled_chunks
+        or new_image_assets
+        or new_image_occurrences
+    )
     if failures > 0:
         status = "partial" if did_any_work else "error"
     elif did_any_work:
@@ -4394,6 +4428,9 @@ def import_documents(
         "new_documents": imported,
         "backfilled_documents": backfilled_docs,
         "backfilled_chunks": backfilled_chunks,
+        "new_image_assets": new_image_assets,
+        "new_image_occurrences": new_image_occurrences,
+        "image_extraction_warnings": image_extraction_warnings,
         "duplicate_contents": duplicates,
         "unchanged_sources": unchanged,
         "skipped_sources": skipped,
