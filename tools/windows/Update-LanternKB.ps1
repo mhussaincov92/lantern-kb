@@ -335,6 +335,8 @@ $executableBackup = Get-UniqueBackupPath -OriginalPath $targetExecutable -Timest
 $configBackup = Get-UniqueBackupPath -OriginalPath $activeConfig -Timestamp $timestamp
 $stagingExecutable = Join-Path $installationRoot ('.LanternKB.' + [Guid]::NewGuid().ToString('N') + '.tmp')
 $rollbackExecutable = Join-Path $installationRoot ('.LanternKB.rollback.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+$replaceBackup = Join-Path $installationRoot ('.LanternKB.replace.' + [Guid]::NewGuid().ToString('N') + '.bak')
+$rollbackSwapBackup = Join-Path $installationRoot ('.LanternKB.rollback-swap.' + [Guid]::NewGuid().ToString('N') + '.bak')
 $executableReplaced = $false
 $rollbackCompleted = $false
 
@@ -357,14 +359,23 @@ try {
 
     # Staging is in the destination directory, so File.Replace uses a same-volume
     # atomic replacement. The old executable backup remains available for rollback.
-    [IO.File]::Replace($stagingExecutable, $targetExecutable, $null)
+    # Windows File.Replace requires a backup path. This short-lived swap
+    # backup is verified against the durable pre-update backup and then removed.
+    [IO.File]::Replace($stagingExecutable, $targetExecutable, $replaceBackup)
     $executableReplaced = $true
+    if ((Get-FileHash -LiteralPath $replaceBackup -Algorithm SHA256).Hash -ne $oldExecutableHash) {
+        throw 'Atomic replacement backup did not match the previous executable.'
+    }
+    [IO.File]::Delete($replaceBackup)
 
     $differences = Assert-ManifestUnchanged -Manifest $manifest
     if ($differences.Count -gt 0) {
         [IO.File]::Copy($executableBackup, $rollbackExecutable, $false)
-        [IO.File]::Replace($rollbackExecutable, $targetExecutable, $null)
+        [IO.File]::Replace($rollbackExecutable, $targetExecutable, $rollbackSwapBackup)
         $rollbackCompleted = $true
+        if ([IO.File]::Exists($rollbackSwapBackup)) {
+            [IO.File]::Delete($rollbackSwapBackup)
+        }
         throw "Protected installation data changed during the update; the old executable was restored. $($differences -join '; ')"
     }
 
@@ -391,8 +402,11 @@ catch {
     if ($executableReplaced -and -not $rollbackCompleted) {
         try {
             [IO.File]::Copy($executableBackup, $rollbackExecutable, $false)
-            [IO.File]::Replace($rollbackExecutable, $targetExecutable, $null)
+            [IO.File]::Replace($rollbackExecutable, $targetExecutable, $rollbackSwapBackup)
             $rollbackCompleted = $true
+            if ([IO.File]::Exists($rollbackSwapBackup)) {
+                [IO.File]::Delete($rollbackSwapBackup)
+            }
             Write-Warning 'The update failed; the previous executable was restored.'
         }
         catch {
@@ -402,7 +416,7 @@ catch {
     throw
 }
 finally {
-    foreach ($temporaryPath in @($stagingExecutable, $rollbackExecutable)) {
+    foreach ($temporaryPath in @($stagingExecutable, $rollbackExecutable, $replaceBackup, $rollbackSwapBackup)) {
         if ([IO.File]::Exists($temporaryPath)) {
             try {
                 [IO.File]::Delete($temporaryPath)
