@@ -468,11 +468,12 @@ class DurableImageIngestionTests(unittest.TestCase):
             result = kb.import_documents(automatic=True, verify_unchanged_content=False)
         self.assertEqual(result["failed_sources"], 0)
         with kb.database() as db:
-            version = db.execute(
-                "SELECT extraction_version FROM source_files WHERE path = ?",
+            profile = db.execute(
+                "SELECT extraction_profile FROM source_files WHERE path = ?",
                 (str(source.resolve()),),
             ).fetchone()[0]
-        self.assertEqual(version, kb.IMAGE_EXTRACTION_VERSION)
+        self.assertEqual(profile, kb.extraction_profile_fingerprint())
+        self.assertRegex(profile, r"^[0-9a-f]{64}$")
 
     def test_corrupt_image_blob_is_detected_on_read(self):
         path = self.docs / "corruption.png"
