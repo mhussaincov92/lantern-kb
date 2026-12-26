@@ -268,7 +268,7 @@ def main() -> int:
                 if pdf_text not in stored.get("packaged-reference.pdf", ""):
                     raise AssertionError("PDF text was not stored in SQLite")
                 docx_stored = stored.get("packaged-reference.docx", "")
-                if docx_text not in docx_stored or "Packaged table cell | also retained" not in docx_stored:
+                if docx_text not in docx_stored or '"Column 1"="Packaged table cell" | "Column 2"="also retained"' not in docx_stored:
                     raise AssertionError("DOCX paragraph/table text was not stored in SQLite")
                 html_stored = stored.get("packaged-reference.html", "")
                 if html_text not in html_stored or "Packaged HTML" not in html_stored:
