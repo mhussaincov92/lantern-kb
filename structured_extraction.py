@@ -1167,7 +1167,11 @@ def extract_standalone_image(
     size = path.stat().st_size
     if size <= 0 or size > max_bytes:
         raise ValueError(f"Standalone image must be between 1 and {max_bytes} bytes.")
-    asset = make_image_asset(path.read_bytes())
+    with path.open("rb") as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Standalone image exceeds the {max_bytes}-byte limit.")
+    asset = make_image_asset(data)
     alt_text = path.stem.replace("_", " ").replace("-", " ").strip()
     block = ImageBlock(
         alt_text=alt_text,
