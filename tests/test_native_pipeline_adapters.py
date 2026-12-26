@@ -153,6 +153,106 @@ class NativeOllamaChatAdapterTests(unittest.TestCase):
         )
         self.assertNotIn("image_url", updated[0])
 
+
+    def test_native_adapter_maps_openai_tool_call_ids_to_native_tool_names(self):
+        native = self.adapter.prepare_chat_payload({
+            "model": "model-a",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_weather_1",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"city\":\"Coventry\"}",
+                        },
+                    }],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_weather_1",
+                    "content": "Rain expected.",
+                },
+            ],
+        })
+        self.assertEqual(native["messages"][0]["tool_calls"][0], {
+            "function": {
+                "name": "get_weather",
+                "arguments": {"city": "Coventry"},
+            }
+        })
+        self.assertEqual(native["messages"][1]["tool_name"], "get_weather")
+        self.assertNotIn("tool_call_id", native["messages"][1])
+
+    def test_native_adapter_rejects_or_suppresses_unsupported_tool_choice_explicitly(self):
+        base = {
+            "model": "model-a",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "tools": [{"type": "function", "function": {"name": "lookup"}}],
+        }
+        with self.assertRaisesRegex(ValueError, "forced OpenAI tool_choice"):
+            self.adapter.prepare_chat_payload({
+                **base,
+                "tool_choice": {
+                    "type": "function",
+                    "function": {"name": "lookup"},
+                },
+            })
+        native = self.adapter.prepare_chat_payload({
+            **base,
+            "tool_choice": "none",
+        })
+        self.assertNotIn("tools", native)
+
+    def test_native_adapter_reuses_stable_tool_call_id_across_stream_events(self):
+        state = self.adapter.create_stream_state({"model": "model-a"})
+        first = self.adapter.translate_stream_line(
+            json.dumps({
+                "message": {
+                    "tool_calls": [{
+                        "function": {
+                            "name": "lookup",
+                            "arguments": {"city": "Coventry"},
+                        }
+                    }]
+                },
+                "done": False,
+            }),
+            state,
+        )
+        second = self.adapter.translate_stream_line(
+            json.dumps({
+                "message": {
+                    "tool_calls": [{
+                        "function": {
+                            "name": "lookup",
+                            "arguments": {"city": "Coventry", "units": "metric"},
+                        }
+                    }]
+                },
+                "done": False,
+            }),
+            state,
+        )
+        first_chunk = json.loads(first[0][6:])
+        second_chunk = json.loads(second[0][6:])
+        first_id = first_chunk["choices"][0]["delta"]["tool_calls"][0]["id"]
+        second_id = second_chunk["choices"][0]["delta"]["tool_calls"][0]["id"]
+        self.assertEqual(first_id, second_id)
+
+    def test_native_adapter_rejects_malformed_existing_images_array(self):
+        with self.assertRaisesRegex(ValueError, "images must be base64 strings"):
+            self.adapter.prepare_chat_payload({
+                "model": "model-a",
+                "messages": [{
+                    "role": "user",
+                    "content": "Describe this.",
+                    "images": "not-a-list",
+                }],
+            })
+
     def test_native_non_stream_response_is_normalised_to_openai_chat_completion(self):
         result = self.adapter.normalise_chat_response({
             "model": "model-a",
