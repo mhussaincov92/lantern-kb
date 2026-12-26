@@ -131,20 +131,225 @@ DEFAULT_CONFIG = {
 }
 
 
+class DuplicateConfigJSONKeyError(ValueError):
+    """Raised when a JSON object repeats a property name."""
+
+
+def _strict_json_loads(text: str):
+    """Parse JSON while rejecting duplicate keys instead of silently losing data."""
+    def reject_duplicate_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise DuplicateConfigJSONKeyError(
+                    f"duplicate JSON property '{key}'"
+                )
+            result[key] = value
+        return result
+
+    return json.loads(text, object_pairs_hook=reject_duplicate_keys)
+
+
+def _strip_json_comments(text: str) -> tuple[str, int, int]:
+    """Remove // and /* */ comments only when outside JSON strings."""
+    output: list[str] = []
+    line_comments = 0
+    block_comments = 0
+    index = 0
+    in_string = False
+    escaped = False
+
+    while index < len(text):
+        character = text[index]
+        if in_string:
+            output.append(character)
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            index += 1
+            continue
+
+        if character == '"':
+            in_string = True
+            output.append(character)
+            index += 1
+            continue
+
+        if character == "/" and index + 1 < len(text):
+            following = text[index + 1]
+            if following == "/":
+                line_comments += 1
+                index += 2
+                while index < len(text) and text[index] not in "\r\n":
+                    output.append(" ")
+                    index += 1
+                continue
+            if following == "*":
+                end = text.find("*/", index + 2)
+                if end < 0:
+                    raise ValueError("unterminated /* */ comment")
+                block_comments += 1
+                comment = text[index : end + 2]
+                output.extend("\n" if item in "\r\n" else " " for item in comment)
+                index = end + 2
+                continue
+
+        output.append(character)
+        index += 1
+
+    return "".join(output), line_comments, block_comments
+
+
+def _remove_json_trailing_commas(text: str) -> tuple[str, int]:
+    """Remove commas before a closing brace/bracket, outside JSON strings."""
+    output: list[str] = []
+    removed = 0
+    index = 0
+    in_string = False
+    escaped = False
+
+    while index < len(text):
+        character = text[index]
+        if in_string:
+            output.append(character)
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            index += 1
+            continue
+
+        if character == '"':
+            in_string = True
+            output.append(character)
+            index += 1
+            continue
+
+        if character == ",":
+            lookahead = index + 1
+            while lookahead < len(text) and text[lookahead].isspace():
+                lookahead += 1
+            if lookahead < len(text) and text[lookahead] in "}]":
+                removed += 1
+                index += 1
+                continue
+
+        output.append(character)
+        index += 1
+
+    return "".join(output), removed
+
+
+def _normalise_known_config_keys(configuration: dict) -> tuple[dict, list[str]]:
+    """Normalize only case-only variants of known keys; preserve unknown keys."""
+    corrections: list[str] = []
+    aliases = {
+        "paths": {"documents_directory": "documents_directory"},
+        "ingestion": {
+            "auto_scan_enabled": "auto_scan_enabled",
+            "scan_interval_seconds": "scan_interval_seconds",
+        },
+    }
+
+    def normalize_object(value: dict, schema: dict, context: str) -> dict:
+        known = {str(key).casefold(): key for key in schema}
+        for alias, canonical in aliases.get(context, {}).items():
+            known[alias.casefold()] = canonical
+
+        normalized: dict = {}
+        original_names: dict = {}
+        for supplied_key, child_value in value.items():
+            canonical_key = known.get(str(supplied_key).casefold(), supplied_key)
+            if canonical_key != supplied_key:
+                corrections.append(
+                    f"{context}.{supplied_key} -> {canonical_key}"
+                )
+            if canonical_key in normalized:
+                previous = original_names[canonical_key]
+                raise RuntimeError(
+                    f"Configuration keys '{previous}' and '{supplied_key}' both "
+                    f"map to '{canonical_key}' in {context}; no correction was made."
+                )
+
+            child_schema = schema.get(canonical_key)
+            if isinstance(child_schema, dict) and isinstance(child_value, dict):
+                child_context = (
+                    canonical_key
+                    if context == "configuration"
+                    else f"{context}.{canonical_key}"
+                )
+                child_value = normalize_object(
+                    child_value, child_schema, child_context
+                )
+
+            normalized[canonical_key] = child_value
+            original_names[canonical_key] = supplied_key
+        return normalized
+
+    return normalize_object(configuration, DEFAULT_CONFIG, "configuration"), corrections
+
+
+def _parse_config_bytes(original_bytes: bytes) -> tuple[dict, list[str]]:
+    """Strictly parse config, then apply only unambiguous safe syntax/key repairs."""
+    try:
+        text = original_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("Configuration file is not valid UTF-8.") from exc
+
+    corrections: list[str] = []
+    try:
+        loaded = _strict_json_loads(text)
+    except DuplicateConfigJSONKeyError:
+        # Duplicate properties are ambiguous. Never guess which value wins.
+        raise
+    except json.JSONDecodeError as strict_error:
+        try:
+            comment_free, line_comments, block_comments = _strip_json_comments(text)
+            comma_free, trailing_commas = _remove_json_trailing_commas(comment_free)
+            if line_comments:
+                corrections.append(f"removed {line_comments} // comment(s)")
+            if block_comments:
+                corrections.append(f"removed {block_comments} /* */ comment(s)")
+            if trailing_commas:
+                corrections.append(f"removed {trailing_commas} trailing comma(s)")
+            if not corrections:
+                raise strict_error
+            loaded = _strict_json_loads(comma_free)
+        except DuplicateConfigJSONKeyError:
+            raise
+        except Exception as repair_error:
+            raise RuntimeError(
+                f"Configuration syntax could not be repaired unambiguously: {repair_error}"
+            ) from strict_error
+
+    if not isinstance(loaded, dict):
+        raise RuntimeError("Configuration file must contain a JSON object.")
+
+    normalized, key_corrections = _normalise_known_config_keys(loaded)
+    corrections.extend(key_corrections)
+    return normalized, corrections
+
+
+_CONFIG_LOAD_CORRECTIONS: list[str] = []
+
+
 def _load_config() -> dict:
     if not CONFIG_FILE.is_file():
         return {}
     try:
-        with CONFIG_FILE.open("r", encoding="utf-8") as handle:
-            loaded = json.load(handle)
-    except (OSError, json.JSONDecodeError) as exc:
+        original_bytes = CONFIG_FILE.read_bytes()
+        loaded, corrections = _parse_config_bytes(original_bytes)
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
         raise RuntimeError(
             f"Could not read configuration file {CONFIG_FILE}: {exc}"
         ) from exc
-    if not isinstance(loaded, dict):
-        raise RuntimeError(
-            f"Configuration file {CONFIG_FILE} must contain a JSON object."
-        )
+
+    _CONFIG_LOAD_CORRECTIONS[:] = corrections
     for section in (
         "paths", "server", "ingestion", "maintenance", "upstream",
         "retrieval", "timeouts", "logging",
@@ -356,17 +561,17 @@ def ensure_config_file() -> None:
     if CONFIG_FILE.exists():
         try:
             original_bytes = CONFIG_FILE.read_bytes()
-            existing = json.loads(original_bytes.decode("utf-8-sig"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            existing, recovery_actions = _parse_config_bytes(original_bytes)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
             raise RuntimeError(
-                f"Could not migrate configuration file {CONFIG_FILE}: {exc}"
+                f"Could not safely migrate configuration file {CONFIG_FILE}: {exc}"
             ) from exc
         if not isinstance(existing, dict):
             raise RuntimeError(
                 f"Configuration file {CONFIG_FILE} must contain a JSON object."
             )
         merged = _merge_config_defaults(existing)
-        if merged == existing:
+        if merged == existing and not recovery_actions:
             return
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -392,10 +597,17 @@ def ensure_config_file() -> None:
                 )
             os.replace(temporary, CONFIG_FILE)
             temporary = None
-            log.info(
-                "Updated lantern_kb.json with new defaults; original preserved as %s.",
-                backup.name,
-            )
+            if recovery_actions:
+                log.warning(
+                    "Recovered lantern_kb.json safely (%s); exact original preserved as %s.",
+                    "; ".join(recovery_actions),
+                    backup.name,
+                )
+            else:
+                log.info(
+                    "Updated lantern_kb.json with new defaults; original preserved as %s.",
+                    backup.name,
+                )
         except Exception:
             log.exception("Could not safely migrate configuration; original file was retained.")
             raise
