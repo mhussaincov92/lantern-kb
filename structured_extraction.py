@@ -1163,16 +1163,54 @@ def extract_standalone_image(
     path: Path,
     max_bytes: int = 16 * 1024 * 1024,
 ) -> ExtractionResult:
-    """Import a standalone image as one durable, content-addressed occurrence."""
+    """Import a standalone image without letting an over-limit asset block text."""
     size = path.stat().st_size
-    if size <= 0 or size > max_bytes:
-        raise ValueError(f"Standalone image must be between 1 and {max_bytes} bytes.")
+    alt_text = path.stem.replace("_", " ").replace("-", " ").strip()
+    if size <= 0:
+        return ExtractionResult(
+            (
+                ImageBlock(
+                    alt_text=alt_text,
+                    source_member=path.name,
+                    location=f"standalone image {path.name}",
+                    context_text=f"Standalone image file: {path.name}",
+                ),
+            ),
+            warnings=(f"Standalone image is empty and was not stored: {path.name}",),
+        )
+    if size > max_bytes:
+        return ExtractionResult(
+            (
+                ImageBlock(
+                    alt_text=alt_text,
+                    source_member=path.name,
+                    location=f"standalone image {path.name}",
+                    context_text=f"Standalone image file: {path.name}",
+                ),
+            ),
+            warnings=(
+                f"Standalone image exceeds the {max_bytes}-byte asset limit "
+                f"and its binary was not stored: {path.name}",
+            ),
+        )
     with path.open("rb") as handle:
         data = handle.read(max_bytes + 1)
     if len(data) > max_bytes:
-        raise ValueError(f"Standalone image exceeds the {max_bytes}-byte limit.")
+        return ExtractionResult(
+            (
+                ImageBlock(
+                    alt_text=alt_text,
+                    source_member=path.name,
+                    location=f"standalone image {path.name}",
+                    context_text=f"Standalone image file: {path.name}",
+                ),
+            ),
+            warnings=(
+                f"Standalone image grew above the {max_bytes}-byte asset limit "
+                f"and its binary was not stored: {path.name}",
+            ),
+        )
     asset = make_image_asset(data)
-    alt_text = path.stem.replace("_", " ").replace("-", " ").strip()
     block = ImageBlock(
         alt_text=alt_text,
         asset_id=asset.asset_id,
