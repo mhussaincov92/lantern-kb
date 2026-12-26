@@ -37,6 +37,35 @@ class GenericClientExtensionTests(unittest.TestCase):
                 """,
                 (self.asset_hash, "image/png", len(PNG_BYTES), PNG_BYTES),
             )
+            document_cursor = db.execute(
+                """
+                INSERT INTO documents(content_hash, filename, extracted_text)
+                VALUES (?, ?, ?)
+                """,
+                (hashlib.sha256(b"anatomy document").hexdigest(),
+                 "anatomy.docx", "[IMAGE 1] Heart diagram."),
+            )
+            document_id = int(document_cursor.lastrowid)
+            asset_id = int(db.execute(
+                "SELECT id FROM image_assets WHERE content_hash = ?",
+                (self.asset_hash,),
+            ).fetchone()["id"])
+            db.execute(
+                """
+                INSERT INTO image_occurrences(
+                    document_id, asset_id, source_path, source_member,
+                    block_index, text_start_offset, text_end_offset,
+                    location, section, alt_text, caption, context_text,
+                    association_method
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    document_id, asset_id, "C:/private/anatomy.docx", "",
+                    0, 0, 24, "paragraph 2", "Heart", "Heart diagram",
+                    "Four chambers", "Anatomy overview", "docx-inline",
+                ),
+            )
 
     def tearDown(self):
         kb.DATABASE_FILE = self.original_database
@@ -98,6 +127,44 @@ class GenericClientExtensionTests(unittest.TestCase):
         with patch.object(kb, "ASSET_API_ENABLED", True):
             response = self.request("GET", f"/v1/assets/{'0' * 64}")
         self.assertEqual(response.status_code, 404)
+
+
+    def test_asset_catalogue_lists_metadata_with_bounded_pagination(self):
+        with patch.object(kb, "ASSET_API_ENABLED", True):
+            response = self.request("GET", "/v1/assets?limit=1&offset=0")
+            invalid = self.request("GET", "/v1/assets?limit=201&offset=0")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["object"], "list")
+        self.assertEqual(payload["total"], 1)
+        self.assertEqual(payload["limit"], 1)
+        self.assertEqual(len(payload["data"]), 1)
+        item = payload["data"][0]
+        self.assertEqual(item["id"], self.asset_hash)
+        self.assertEqual(item["media_type"], "image/png")
+        self.assertEqual(item["occurrence_count"], 1)
+        self.assertEqual(item["document_count"], 1)
+        self.assertEqual(item["url"], f"/v1/assets/{self.asset_hash}")
+        self.assertEqual(invalid.status_code, 422)
+
+    def test_asset_metadata_returns_occurrence_context_without_local_paths(self):
+        with patch.object(kb, "ASSET_API_ENABLED", True):
+            response = self.request(
+                "GET", f"/v1/assets/{self.asset_hash}/metadata"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["object"], "asset.metadata")
+        self.assertEqual(payload["id"], self.asset_hash)
+        self.assertEqual(payload["occurrence_count"], 1)
+        occurrence = payload["occurrences"][0]
+        self.assertEqual(occurrence["document_filename"], "anatomy.docx")
+        self.assertEqual(occurrence["section"], "Heart")
+        self.assertEqual(occurrence["alt_text"], "Heart diagram")
+        self.assertEqual(occurrence["caption"], "Four chambers")
+        self.assertNotIn("source_path", occurrence)
 
     def test_explicitly_allowed_vision_model_receives_only_retrieved_image_parts(self):
         context = (
