@@ -661,7 +661,7 @@ class CacheGenerationTests(unittest.TestCase):
         with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
             kb, "EMBED_MODEL", "test-embed"
         ), patch.object(
-            kb, "extract_file_text", side_effect=OSError("simulated read failure")
+            kb, "extract_file_result", side_effect=OSError("simulated read failure")
         ):
             response = kb.reindex()
 
@@ -688,7 +688,7 @@ class CacheGenerationTests(unittest.TestCase):
 
         from unittest.mock import patch
 
-        original_extract = kb.extract_file_text
+        original_extract = kb.extract_file_result
 
         def extract_with_one_failure(path):
             if path.name == "bad.txt":
@@ -699,7 +699,7 @@ class CacheGenerationTests(unittest.TestCase):
         with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
             kb, "EMBED_MODEL", "test-embed"
         ), patch.object(
-            kb, "extract_file_text", side_effect=extract_with_one_failure
+            kb, "extract_file_result", side_effect=extract_with_one_failure
         ), patch.object(kb, "embed_text", return_value=vector):
             response = kb.reindex()
 
