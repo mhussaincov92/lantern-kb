@@ -179,6 +179,66 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     kb._validated_compaction_thresholds(*values)
 
+    def test_config_parser_repairs_paired_smart_quotes_and_preserves_curly_text(self):
+        supplied = """{
+            “paths”: {
+                “document_directories”: [“docs”]
+            },
+            “logging”: {
+                “level”: “info”
+            },
+            “upstream”: {
+                “default_model”: “gemma:4”,
+                “ollama_url”: “http://localhost:11434”
+            },
+            "custom_title": "Preserve curly punctuation: “hello”"
+        }"""
+        parsed, corrections = kb._parse_config_bytes(supplied.encode("utf-8"))
+        self.assertEqual(parsed["paths"]["document_directories"], ["docs"])
+        self.assertEqual(parsed["logging"]["level"], "INFO")
+        self.assertEqual(parsed["upstream"]["default_model"], "gemma:4")
+        self.assertEqual(
+            parsed["custom_title"],
+            "Preserve curly punctuation: “hello”",
+        )
+        self.assertTrue(any("smart-quote delimiter" in item for item in corrections))
+        self.assertTrue(any("logging.level" in item for item in corrections))
+
+    def test_unmatched_smart_quote_is_not_repaired(self):
+        supplied = '{"paths": {“document_directories": ["docs"]}}'
+        with self.assertRaisesRegex(RuntimeError, "unmatched opening smart quote"):
+            kb._parse_config_bytes(supplied.encode("utf-8"))
+
+    def test_explicit_config_aliases_normalize_and_conflicts_are_rejected(self):
+        supplied = {
+            "paths": {"document_dirctories": ["docs", "D:/Research"]},
+            "ingestion": {
+                "auto_scan": {
+                    "intervel_seconds": 60,
+                    "startup_scan": False,
+                }
+            },
+        }
+        normalized, corrections = kb._normalise_known_config_keys(supplied)
+        self.assertEqual(
+            normalized["paths"]["document_directories"],
+            ["docs", "D:/Research"],
+        )
+        self.assertEqual(
+            normalized["ingestion"]["auto_scan"],
+            {"interval_seconds": 60, "scan_on_startup": False},
+        )
+        self.assertEqual(len(corrections), 3)
+
+        collision = {
+            "paths": {
+                "document_directories": ["docs"],
+                "document_folders": ["other"],
+            }
+        }
+        with self.assertRaisesRegex(RuntimeError, "both map to 'document_directories'"):
+            kb._normalise_known_config_keys(collision)
+
     def test_config_parser_repairs_comments_and_trailing_commas_only_outside_strings(self):
         supplied = """{
             // configuration comment

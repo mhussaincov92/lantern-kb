@@ -246,14 +246,65 @@ def _remove_json_trailing_commas(text: str) -> tuple[str, int]:
     return "".join(output), removed
 
 
+def _normalise_smart_json_quotes(text: str) -> tuple[str, int]:
+    """Convert paired curly quote delimiters outside ordinary JSON strings."""
+    output: list[str] = []
+    converted = 0
+    in_standard_string = False
+    standard_escaped = False
+    in_smart_string = False
+
+    for character in text:
+        if in_standard_string:
+            output.append(character)
+            if standard_escaped:
+                standard_escaped = False
+            elif character == chr(92):
+                standard_escaped = True
+            elif character == '"':
+                in_standard_string = False
+            continue
+
+        if in_smart_string:
+            if character == "”":
+                output.append('"')
+                converted += 1
+                in_smart_string = False
+            else:
+                output.append(character)
+            continue
+
+        if character == '"':
+            in_standard_string = True
+            output.append(character)
+        elif character == "“":
+            in_smart_string = True
+            output.append('"')
+            converted += 1
+        else:
+            output.append(character)
+
+    if in_smart_string:
+        raise ValueError("unmatched opening smart quote; no safe correction is possible")
+    return "".join(output), converted
+
+
 def _normalise_known_config_keys(configuration: dict) -> tuple[dict, list[str]]:
     """Normalize only case-only variants of known keys; preserve unknown keys."""
     corrections: list[str] = []
     aliases = {
-        "paths": {"documents_directory": "documents_directory"},
+        "paths": {
+            "documents_directory": "documents_directory",
+            "document_dirctories": "document_directories",
+            "document_folders": "document_directories",
+        },
         "ingestion": {
             "auto_scan_enabled": "auto_scan_enabled",
             "scan_interval_seconds": "scan_interval_seconds",
+        },
+        "ingestion.auto_scan": {
+            "intervel_seconds": "interval_seconds",
+            "startup_scan": "scan_on_startup",
         },
     }
 
@@ -288,6 +339,16 @@ def _normalise_known_config_keys(configuration: dict) -> tuple[dict, list[str]]:
                     child_value, child_schema, child_context
                 )
 
+            if context == "logging" and canonical_key == "level" and isinstance(child_value, str):
+                allowed_levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+                enum_match = next(
+                    (level for level in allowed_levels if level.casefold() == child_value.casefold()),
+                    None,
+                )
+                if enum_match is not None and child_value != enum_match:
+                    corrections.append(f"logging.level: {child_value} -> {enum_match}")
+                    child_value = enum_match
+
             normalized[canonical_key] = child_value
             original_names[canonical_key] = supplied_key
         return normalized
@@ -311,7 +372,10 @@ def _parse_config_bytes(original_bytes: bytes) -> tuple[dict, list[str]]:
     except json.JSONDecodeError as strict_error:
         try:
             comment_free, line_comments, block_comments = _strip_json_comments(text)
-            comma_free, trailing_commas = _remove_json_trailing_commas(comment_free)
+            smart_quote_text, smart_quotes = _normalise_smart_json_quotes(comment_free)
+            comma_free, trailing_commas = _remove_json_trailing_commas(smart_quote_text)
+            if smart_quotes:
+                corrections.append(f"normalised {smart_quotes} smart-quote delimiter(s)")
             if line_comments:
                 corrections.append(f"removed {line_comments} // comment(s)")
             if block_comments:

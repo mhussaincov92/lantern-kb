@@ -322,8 +322,12 @@ configuration. When a later version introduces new settings, the service merges
 only missing defaults into the existing JSON, preserving custom values and
 unknown extension keys. Before any migration or safe-repair write, it saves the
 exact previous bytes as `lantern_kb.json.pre-migration-<timestamp>.bak`.
-Repairs are limited to comments and trailing commas outside quoted strings and
-case-only variants of known configuration keys. If `lantern_kb.json` is
+Repairs are limited to comments and trailing commas outside quoted strings,
+paired smart-quote delimiters outside valid JSON strings, case-only variants of
+known keys, and a short allowlist of explicit aliases such as
+`document_dirctories` and `intervel_seconds`. Known logging-level enum values
+are normalised for case only; normal curly punctuation inside valid JSON strings
+is preserved. If `lantern_kb.json` is
 missing, the loader checks only documented case-only and small typo variants:
 `Lantern_KB.JSON`, `lantern-kb.json`, `lanternkb.json`,
 `lanter_kb.json`, and `lantern_kb.josn`. Exactly one valid candidate is
