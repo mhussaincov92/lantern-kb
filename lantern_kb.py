@@ -92,6 +92,9 @@ DEFAULT_CONFIG = {
     "ingestion": {
         "max_file_bytes": 64 * 1024 * 1024,
         "max_extracted_text_bytes": 64 * 1024 * 1024,
+        # CSV has no standard header marker. Default to positional rows; users
+        # may explicitly opt in when their CSV files have a first-row header.
+        "csv_header_mode": "none",
         "auto_scan": {
             "enabled": True,
             "interval_seconds": 300,
@@ -1536,6 +1539,20 @@ def _reload_runtime_scan_config() -> tuple[bool, bool]:
 FILE_STABILITY_CHECK_SECONDS = _validated_stability_check_seconds(
     _setting("ingestion", "file_stability_check_seconds", "LANTERN_KB_FILE_STABILITY_CHECK_SECONDS", 0.5, float)
 )
+
+
+def _validated_csv_header_mode(value: str) -> str:
+    if not isinstance(value, str) or value.strip().lower() not in {"none", "first_row"}:
+        raise RuntimeError(
+            "ingestion.csv_header_mode must be 'none' or 'first_row'. "
+            "Use 'first_row' only when the CSV's first record is explicitly a header."
+        )
+    return value.strip().lower()
+
+
+CSV_HEADER_MODE = _validated_csv_header_mode(
+    _setting("ingestion", "csv_header_mode", "LANTERN_KB_CSV_HEADER_MODE", "none", str)
+)
 MAINTENANCE_ENABLED = _boolean_setting(
     "maintenance", "enabled", "LANTERN_KB_MAINTENANCE_ENABLED", True
 )
@@ -2495,28 +2512,31 @@ def _validate_docx_archive(path: Path) -> None:
 def extract_file_text(path: Path) -> str:
     extension = path.suffix.lower()
 
-    if extension in {".txt", ".md", ".log"}:
+    if extension in {".txt", ".log"}:
         return _read_bounded_text_file(path, "utf-8")
 
+    if extension == ".md":
+        source = _read_bounded_text_file(path, "utf-8")
+        return structured_extraction.serialize_extraction(
+            structured_extraction.extract_markdown(source),
+            max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+        )
+
     if extension in {".html", ".htm"}:
-        return _extract_html_text(path.read_text(encoding="utf-8-sig", errors="replace"))
+        source = _read_bounded_text_file(path, "utf-8-sig")
+        return structured_extraction.serialize_extraction(
+            structured_extraction.extract_html(source),
+            max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+        )
 
     if extension == ".epub":
         return _extract_epub_text(path)
 
     if extension == ".pdf":
-        reader = PdfReader(str(path))
-        pages = reader.pages
-        if len(pages) > PDF_MAX_PAGES:
-            raise ValueError(
-                f"PDF exceeds the {PDF_MAX_PAGES:,}-page extraction limit"
-            )
-        extracted = _BoundedTextBuilder()
-        for index, page in enumerate(pages):
-            if index:
-                extracted.append("\n")
-            extracted.append(page.extract_text() or "")
-        return extracted.build()
+        result = structured_extraction.extract_pdf(path, max_pages=PDF_MAX_PAGES)
+        return structured_extraction.serialize_extraction(
+            result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
+        )
 
     if extension == ".docx":
         _validate_docx_archive(path)
@@ -2526,17 +2546,10 @@ def extract_file_text(path: Path) -> str:
         )
 
     if extension == ".csv":
-        extracted = _BoundedTextBuilder()
-        with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as file:
-            reader = csv.reader(file)
-            wrote_row = False
-            for row in reader:
-                if any(cell.strip() for cell in row):
-                    if wrote_row:
-                        extracted.append("\n")
-                    extracted.append(", ".join(row))
-                    wrote_row = True
-        return extracted.build()
+        result = structured_extraction.extract_csv(path, header_mode=CSV_HEADER_MODE)
+        return structured_extraction.serialize_extraction(
+            result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
+        )
 
     if extension == ".json":
         # JSON is already text. Keep the original representation rather than
