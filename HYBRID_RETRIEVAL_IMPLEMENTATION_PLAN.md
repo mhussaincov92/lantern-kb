@@ -1,0 +1,435 @@
+# Hybrid retrieval and reranking — implementation plan
+
+> **Status (2026-12-26):** Phase 0 benchmark harness is the first implementation task. FTS5, BM25, RRF and reranking are not yet implemented.
+>
+> **Working branch:** `feature/hybrid-retrieval`, created from `feature/automatic-corpus-maintenance` at `220d820d11325a8502dceac1b61d2aa28e2a96ea`.
+>
+> **Base verification:** Windows Python 3.11 tests and the Windows PyInstaller package smoke workflow passed on the base commit (Actions run 51941786104). This is a baseline, not a verification of hybrid retrieval.
+>
+> **Scope:** improve retrieval inside the Python proxy only. Keep SQLite as the permanent knowledge store, keep Ollama direct on `:11434`, keep the Lantern-compatible proxy on its configured port (normally `:8080`), and preserve the current HTTP API and Android client contract.
+>
+> **Safety boundary:** no connection to, migration of, or write access to the user's live Acer database during implementation or CI. All tests use disposable temporary databases and synthetic passages. No PR merge, release, or live-install replacement is part of this work.
+
+---
+
+## 1. What exists today — verified against the current feature branch
+
+The work is an enhancement to the existing retrieval path, not a new RAG implementation.
+
+| Area | Current implementation |
+|---|---|
+| Permanent store | SQLite stores imported document text, source-file metadata, chunks and embedding BLOBs. Missing source files do not delete the imported document text. |
+| Tables | `documents`, `source_files` and `chunks`; chunk rows are unique by `(document_id, chunk_number, embedding_model)`. |
+| Chunk text | The ordinary `chunks` table stores character offsets, not a duplicate chunk-text column. The final passage is read with SQLite `substr(extracted_text, start, length)`. |
+| Embeddings | Each chunk row belongs to an embedding model. Multiple model-specific rows for the same logical passage can coexist. |
+| Cache | Startup builds a validated, immutable, normalised float32 matrix from SQLite for the configured embedding model. Its parallel metadata contains chunk IDs, document IDs, chunk numbers and offsets. The cache is disposable and rebuildable. |
+| Semantic ranking | `_search_cache()` computes cosine similarity using the matrix/query-vector dot product, selects the highest-scoring rows and applies `minimum_similarity`. |
+| Async request path | `retrieve_async()` obtains a query embedding asynchronously, then runs local vector search off the event loop. |
+| Context injection | Only the final selected excerpts are read from SQLite and formatted with source filename and section/chunk number. Existing context injection does not rewrite the user's original message. |
+| API contract | `GET /v1/models`, `POST /v1/chat/completions`, `POST /reindex` and `GET /health`. Streaming, cancellation and multimodal request handling are already covered by tests. |
+| Dependencies | FastAPI/Uvicorn, Requests, HTTPX, NumPy, pypdf and python-docx. No external search service or reranking dependency is present. |
+
+There is currently no FTS5 index, BM25 lexical retrieval, semantic/lexical fusion, RRF stage, reranker, or labelled retrieval-quality benchmark.
+
+### Source-level constraints carried into the design
+
+1. `chunks.id` is model-row identity, not a model-independent logical passage ID. Do not assume that one logical passage has only one row in `chunks`.
+2. The cache is built for one configured embedding model. Lexical rows must map to the same active passage spans, and multiple embedding models must not cause duplicate results.
+3. The authoritative text is `documents.extracted_text`. FTS backfill must work if every original source document has been moved or deleted.
+4. `_flush_chunk_batch()` upserts chunk rows in small transactions. `_prune_obsolete_chunks_if_complete()` removes obsolete rows only after a complete replacement set validates. Any FTS synchronisation must respect these write paths and be atomic with the corresponding chunk changes.
+5. `minimum_similarity` is a cosine-similarity threshold. It must never be reused as a threshold against BM25 or an RRF score.
+6. The existing final excerpt read is deliberately bounded. Hybrid retrieval must not start loading complete document text into Python for every chat query.
+7. Query text is private. Logs may record timings, candidate counts, index state and score/rank diagnostics, but must not record raw user queries.
+
+---
+
+## 2. Target retrieval pipeline
+
+For each incoming user query:
+
+1. Apply the existing query clean-up and minimum-length validation once.
+2. Start semantic candidate retrieval using the current configured Ollama embedding model and immutable vector cache.
+3. Run lexical candidate retrieval against a local SQLite FTS5 index; rank lexical matches with SQLite BM25 (lower BM25 values are better).
+4. Merge both ordered candidate lists using Reciprocal Rank Fusion (RRF), keyed by stable passage identity.
+5. Select the final `top_k` passages.
+6. Fetch only those passages from `documents.extracted_text` using the current offset-based `substr` query.
+7. Preserve existing source attribution and context-injection behaviour.
+
+```text
+                              user query
+                                  |
+                    +-------------+-------------+
+                    |                           |
+             async query embedding         SQLite FTS5 MATCH
+                    |                           |
+           semantic top-N candidates       BM25 lexical top-N
+                    |                           |
+                    +-------------+-------------+
+                                  |
+                         stable-identity merge
+                                  |
+                           RRF rank fusion
+                                  |
+                           final configured K
+                                  |
+                  bounded SQLite excerpt reads only
+                                  |
+                  existing Lantern context injection
+```
+
+The first useful delivery is **FTS5 + RRF**. A reranker is a later experiment, not a prerequisite.
+
+---
+
+## 3. Identity, schema and index design
+
+### 3.1 Candidate identity
+
+Use a stable logical passage key:
+
+`(document_id, chunk_number, start_offset, end_offset)`
+
+The semantic cache already carries these values (plus `chunk_id`). The lexical result must return enough metadata to map to the same passage. Use `chunk_id` as an efficient lookup only within the active embedding-model generation; do not make cross-model deduplication depend solely on it.
+
+Fusion must:
+- merge semantic and lexical hits for the same logical passage;
+- retain a passage returned by only one retriever;
+- emit a passage at most once;
+- keep document ID, chunk number and offsets through the final excerpt read;
+- use deterministic tie-breaking so repeat runs over the same DB return stable order.
+
+### 3.2 FTS5 index strategy to prove before adoption
+
+The recommended first implementation is an FTS5 virtual table containing one row per chunk row for the **currently configured embedding model**. Use the active model's `chunks.id` as the FTS rowid and include document/chunk/offset metadata as unindexed columns. This avoids indexing duplicate model-specific copies of the same passage and makes lexical candidates directly mappable to the current cache.
+
+The table is derived, not authoritative. Its text is obtained from the existing SQLite `documents.extracted_text` using stored offsets. A sketch (final names and tokenizer options are settled in the implementation after tests):
+
+```sql
+CREATE VIRTUAL TABLE chunks_fts USING fts5(
+    chunk_text,
+    document_id UNINDEXED,
+    chunk_number UNINDEXED,
+    start_offset UNINDEXED,
+    end_offset UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+```
+
+The FTS rowid corresponds to `chunks.id` for the active model. The query must still validate/match the row against current chunk metadata before it becomes a retrieval candidate.
+
+Why model-scoped first:
+- the vector cache is model-scoped;
+- the existing chunks table deliberately retains multiple models;
+- indexing all model rows would duplicate passages and distort FTS document-frequency/BM25 statistics;
+- a model switch can rebuild the derived FTS index from already stored chunk rows for the newly configured model, without re-importing source files or re-embedding.
+
+**Before implementation:** audit every write/delete path for `chunks`, including any maintenance/recovery paths not listed above. FTS writes/deletes must occur in the same transaction as the corresponding chunk write whenever the active FTS index is ready. A change that bypasses those paths must either update the index or mark it dirty so the service safely falls back to semantic-only search until repaired.
+
+### 3.3 Versioning, backfill and restart safety
+
+Add explicit index-state metadata (schema/index version, active embedding model, status, progress cursor, last successful build time, and diagnostic error category). Do not infer readiness merely because a virtual table exists.
+
+Backfill rules:
+- probe FTS5 capability before creating the virtual table;
+- build from current SQLite `documents` and active-model `chunks` rows only;
+- use bounded keyset batches ordered by `chunks.id`;
+- obtain chunk text with SQLite `substr`, not source-file reads;
+- commit indexed rows and progress cursor atomically;
+- on restart, resume or safely rebuild an incomplete derived index;
+- verify indexed-row count and run an FTS integrity check before marking the index ready;
+- never delete or recreate `documents`, `source_files`, `chunks`, imported text or embeddings to repair FTS;
+- never call Ollama as part of FTS backfill.
+
+During an initial build or model change, semantic retrieval remains available. Do not expose a partially populated FTS index as ready. Keep the index status visible in `/health` and startup diagnostics.
+
+The build strategy must be measured against the existing Acer-sized corpus (previously reported at roughly 12,442 searchable chunks), but CI must use disposable databases only.
+
+### 3.4 FTS maintenance and failure behaviour
+
+FTS5 is a SQLite capability, not a new Python package dependency. The running SQLite library must be feature-probed; PyInstaller's Windows runtime must be tested too.
+
+- If FTS5 is unavailable, malformed, or fails an integrity check, preserve the existing database and continue in semantic-only mode.
+- Expose a clear degraded readiness/diagnostic state without returning exception details or absolute user paths to clients.
+- Provide a controlled FTS rebuild operation/path from existing SQLite data.
+- Run FTS optimise/rebuild work only under the database/ingestion coordination rules; do not run it on every query or every corpus scan.
+- Measure database and WAL growth. The derived index must not cause unbounded query-time memory use.
+
+---
+
+## 4. Lexical query handling and technical identifiers
+
+The evaluation set must include both ordinary prose and strings whose punctuation is meaningful:
+
+- `X1P42100`
+- `qcvss8380_pa.mbn`
+- `17cb:1107`
+- `qcom_q6v5_pas`
+- `/v1/chat/completions`
+- dotted package/module names, hyphenated terms, slash-separated paths, Unicode and accented words.
+
+Do not assume that the default `unicode61` tokenizer preserves all such identifiers. Test tokenisation against the corpus before choosing tokenizer options. Candidate approaches include:
+- standard `unicode61` tokenisation for natural language;
+- a tested `tokenchars` configuration that preserves selected identifier punctuation;
+- a separately normalised identifier field/index if a single tokenizer cannot serve both prose and exact technical strings.
+
+The query builder must:
+- use bound SQL parameters;
+- safely quote/escape FTS syntax rather than treating raw user text as an FTS expression;
+- have bounded query length and token count;
+- handle quotes, parentheses, Boolean-looking terms, punctuation-only strings and malformed expressions;
+- return a lexical miss cleanly for empty/stop-word-only queries;
+- never let a lexical parse error suppress semantic retrieval;
+- avoid logging query text.
+
+The chosen parser must be covered by unit tests for both ordinary language and exact technical identifiers. Do not ship a tokenizer based solely on a few hand-picked happy-path examples.
+
+---
+
+## 5. Rank fusion and thresholds
+
+Use standard RRF with one-based ranks:
+
+`RRF(d) = sum_r 1 / (c + rank_r(d))`
+
+Start with `c = 60` and equal retriever weights. Treat these as baseline settings to evaluate, not permanent constants. Do not add raw cosine similarity to raw BM25: they are not comparable scales.
+
+Initial candidate-pool values to benchmark:
+- semantic candidates: 30;
+- lexical candidates: 30;
+- fused shortlist: 20;
+- final passages: existing `top_k` (currently 5).
+
+Keep each pool bounded and validate configuration values. Deduplicate by the stable passage key before computing the final shortlist. Define deterministic tie-breaking.
+
+Threshold rules:
+- keep `minimum_similarity` solely for filtering semantic candidates, preserving the meaning of the existing configuration value;
+- do not apply it to lexical hits;
+- do not compare it with the fused RRF score;
+- a lexical candidate with a weak semantic score must still be eligible for fusion;
+- if lexical retrieval is unavailable, fall back to the current semantic-only ranking without changing its threshold semantics.
+
+The first release should use equal weights. Add per-retriever weights only if the labelled benchmark shows a repeatable benefit.
+
+---
+
+## 6. Async, concurrency, cancellation and privacy
+
+The query embedding already uses an async HTTP client and current vector scoring runs off the event loop. Hybrid work must preserve that shape.
+
+- Run bounded lexical SQLite work off the event loop.
+- Where practical, overlap lexical search with async query embedding.
+- Use a short-lived read connection for each lexical search and close it reliably.
+- Do not hold SQLite transactions open while waiting for Ollama.
+- Preserve cancellation propagation to the async embedding request and upstream chat stream.
+- A cancelled request must not publish/modify cache or index state.
+- Any worker thread that cannot be force-cancelled must perform a bounded, read-only operation and close its connection.
+- Bound candidate counts and avoid materialising the full corpus or complete documents during query processing.
+- Do not add a mandatory network dependency or a cloud reranking service.
+- Never log raw user query text, API credentials or retrieved passage content as part of retrieval diagnostics.
+
+Failure policy:
+- FTS unavailable or lexical query failure: continue with semantic-only if semantic search succeeded.
+- embedding request failure with a healthy FTS index: allow a bounded lexical-only result where safe, and record a generic diagnostic without query text.
+- both retrieval paths failing or producing no eligible candidates: return no RAG context, preserving current chat behaviour.
+- downstream cancellation: propagate it; do not convert cancellation into a normal lexical fallback response.
+
+---
+
+## 7. Configuration and rollout
+
+Add settings under the existing `retrieval` section so the current recursive config-default merge can add them without replacing existing user values. Candidate shape:
+
+```json
+{
+  "retrieval": {
+    "hybrid": {
+      "enabled": false,
+      "semantic_candidate_k": 30,
+      "lexical_candidate_k": 30,
+      "fused_candidate_k": 20,
+      "rrf_constant": 60,
+      "lexical_max_query_chars": 512,
+      "lexical_max_tokens": 32
+    }
+  }
+}
+```
+
+The exact nested name and validation limits are confirmed during Step 1. Keep the initial rollout opt-in (`enabled: false`) while benchmark, package and disposable-install acceptance are in progress. Once the measured quality and compatibility gates pass, decide whether a later release should enable it by default.
+
+Compatibility:
+- existing `lantern_kb.json` files continue to work without manual editing;
+- config migration adds only missing defaults and preserves custom/unknown values;
+- retain the existing pre-migration byte-for-byte backup behaviour;
+- do not change `minimum_similarity` semantics;
+- do not change Ollama's port, proxy port, API endpoints, request formats or Android client requirements.
+
+---
+
+## 8. Offline retrieval evaluation
+
+### 8.1 Corpus and labels
+
+Use a small, deterministic, synthetic corpus committed as test fixtures. Each passage has a stable label, synthetic text, and fixed vector. Each query has a synthetic query vector and one or more hand-labelled relevant passage IDs.
+
+Include:
+- conceptual prose questions about SQLite knowledge retention and source deletion;
+- exact identifiers listed in Section 4;
+- filename/path and endpoint lookups;
+- punctuation, Unicode and ordinary sentence queries;
+- queries where the relevant passage is intentionally not near the top of semantic-only ranking.
+
+The fixtures must contain no content copied from the user's private knowledge base. Do not run evaluation against the live Acer database.
+
+### 8.2 Metrics
+
+For every retriever configuration, record:
+- Recall@5 and Recall@10;
+- Mean Reciprocal Rank (MRR);
+- nDCG@5;
+- p50 and p95 retrieval latency;
+- semantic/lexical/fused candidate counts;
+- index build duration and index/database size.
+
+Use the same labelled query set and corpus for semantic-only, lexical-only and hybrid comparisons. Report per-query rankings as well as aggregate metrics so a global average cannot hide a regression on exact-identifier or conceptual queries.
+
+Latency numbers from small CI fixtures are comparative diagnostics, not a promise about the Acer. Use a separate disposable-copy acceptance run for device measurements.
+
+### 8.3 Baseline and quality gate
+
+Step 0 must first run the existing `_search_cache()` against the deterministic fixture, with no Ollama calls. It records the semantic-only result order and metrics.
+
+The fixture is designed to expose the known weakness: exact identifier queries can have a low or opposite synthetic embedding similarity even when the matching text is present. The baseline must report that miss rather than hide it by selecting an artificially large `top_k`.
+
+After FTS5 + RRF is implemented, run the exact same cases:
+- exact-identifier Recall@5 must materially improve;
+- conceptual nDCG@5 must not materially regress;
+- no duplicate passage may appear;
+- source/chunk attribution must remain exact.
+
+Set numeric acceptance deltas only after the first baseline output has been reviewed. Do not claim a quality improvement merely because the FTS query returns a hit.
+
+---
+
+## 9. Implementation sequence — one focused step at a time
+
+### Step 0 — deterministic semantic-only baseline
+
+**First task on this branch.**
+
+- Add a small synthetic passage/query fixture.
+- Add pure metric helpers with unit tests for Recall@K, MRR and nDCG@K.
+- Build a temporary SQLite database and deterministic embedding cache.
+- Call the existing semantic retriever directly with synthetic query vectors; do not call Ollama.
+- Record stable passage rankings and baseline metrics.
+- Verify at least one conceptual case is retrieved while deliberately mismatched exact-identifier cases are not in the top five.
+
+**Exit:** offline baseline is repeatable, CI-safe and contains no live corpus access.
+
+### Step 1 — FTS5 capability and non-destructive schema migration
+
+- Audit all chunk insert/update/delete code paths.
+- Probe FTS5 support before creating any virtual table.
+- Add index-state/version metadata and a model-aware FTS5 schema.
+- Add bounded, restart-safe backfill from SQLite document text and active-model chunk offsets.
+- Validate completion, count and FTS integrity before marking ready.
+- Preserve semantic-only retrieval while FTS is not ready.
+- Add migration, backup/restart and no-reimport/no-reembedding tests.
+
+**Exit:** an existing disposable database acquires a complete FTS index from SQLite alone, with its original document/chunk/embedding records unchanged.
+
+### Step 2 — lexical search and identifier tokenisation
+
+- Implement a bounded lexical candidate function returning stable passage identities and BM25 rank.
+- Test tokenizer alternatives with all identifiers in Section 4.
+- Implement safe FTS query construction and malformed-query handling.
+- Add tests for punctuation, quoting, Unicode, stop-word-only input, no hits, injection-like input and result limits.
+- Ensure a lexical failure cannot disable semantic retrieval.
+
+**Exit:** exact identifiers retrieve their labelled passages and ordinary-language lexical queries behave predictably.
+
+### Step 3 — RRF fusion
+
+- Retrieve separate bounded semantic and lexical candidate pools.
+- Deduplicate by stable identity.
+- Implement standard RRF with deterministic ties.
+- Preserve semantic threshold semantics and keep raw cosine/BM25 values as diagnostics only.
+- Select the final top K and retain source metadata/offsets.
+- Keep hybrid mode opt-in until the evaluation gate passes.
+
+**Exit:** the benchmark shows improved exact-identifier retrieval without material conceptual regression or duplicate passages.
+
+### Step 4 — async and operational hardening
+
+- Overlap the lexical query with async embedding where practical.
+- Test cancellation, concurrent chat requests, busy SQLite, reader snapshots and shutdown.
+- Test FTS rebuild while a query is in flight.
+- Test FTS5-unavailable and corrupted-index fallback.
+- Add index state, hit/miss counters, durations and generic failure category to `/health`/diagnostics.
+- Measure memory, database size and WAL growth on larger synthetic fixtures.
+
+**Exit:** request cancellation, existing stream behaviour and SQLite durability remain intact under fault injection.
+
+### Step 5 — Windows package and disposable-install acceptance
+
+- Extend Windows CI to check FTS5 support inside the packaged executable.
+- Build the one-file executable and test FTS creation, backfill, retrieval, restart and persistence.
+- Test migration against a copy of an existing database containing multiple embedding models and deleted source paths.
+- Verify updater preserves the SQLite DB, WAL/SHM sidecars, source folders and user's config.
+- Run the Acer acceptance probe against a stopped-service verified disposable copy, never the only live database.
+- Record startup/backfill time, query p50/p95, RAM, database/WAL size and sample quality.
+
+**Exit:** package and disposable-copy tests pass; no destructive or live-database migration.
+
+### Step 6 — optional local reranker (separate decision)
+
+Only after Step 5:
+- benchmark a small local cross-encoder on the fused shortlist;
+- keep it disabled by default initially;
+- require no network, cloud API or model download at startup;
+- make failure/timeouts fall back to RRF;
+- measure end-to-end quality, latency and RAM on the Acer;
+- keep it only when quality gains justify the resource cost.
+
+---
+
+## 10. Required regression matrix
+
+| Area | Required test |
+|---|---|
+| Baseline | Synthetic corpus; semantic rankings stable; metrics correct. |
+| Migration | Legacy DB with existing documents/chunks; no row loss or re-embedding. |
+| Missing sources | Delete/move source files before FTS backfill; index still builds from SQLite. |
+| Restart | Interrupt backfill between batches; restart and complete without duplicate rows. |
+| Model changes | Multiple embedding models stored; only active model's passages appear once. |
+| Chunk changes | Reindex changed text/offsets; old FTS rows removed and new rows committed consistently. |
+| Tokenizer | Exact identifiers, dots, colons, underscores, slashes, hyphens, quotes and Unicode. |
+| FTS parser | Empty, punctuation-only, malformed and operator-like input. |
+| Fusion | RRF arithmetic, one-based ranks, single-retriever hits, duplicates, ties and bounded pools. |
+| Threshold | Low semantic score does not remove a lexical match; cosine threshold is not applied to RRF. |
+| Excerpts | Correct filename/section; only selected SQLite excerpts are read. |
+| Privacy | Query strings and retrieved passage bodies are absent from logs. |
+| Capability | FTS5 missing: semantic-only continues; no database damage. |
+| Integrity | FTS corruption detected; safe rebuild from SQLite. |
+| Concurrency | Simultaneous chat/lexical requests and ingestion; no leaked connections or unbounded waits. |
+| Cancellation | Downstream disconnect cancels embedding and chat; lexical worker is bounded/read-only. |
+| Persistence | WAL, online backup, restart and package upgrade preserve FTS and authoritative knowledge. |
+| Packaging | Windows PyInstaller runtime has working FTS5 support and passes the same offline tests. |
+
+---
+
+## 11. Non-negotiable invariants
+
+- SQLite remains the authoritative store for imported text, metadata, chunks and embeddings.
+- FTS5 is derived and rebuildable; deleting or repairing it must never delete knowledge.
+- No full re-import or embedding regeneration just to build/repair FTS.
+- Missing source files never delete SQLite knowledge or prevent FTS backfill.
+- Keep Ollama direct on `:11434`; keep proxy port/configuration unchanged.
+- Keep `/v1/models`, `/v1/chat/completions`, `/reindex`, streaming and cancellation contracts.
+- Keep the Android app untouched.
+- Keep raw user query text out of logs.
+- No mandatory cloud retrieval/reranking service.
+- No live Acer database writes in CI or during implementation.
+- Work remains on `feature/hybrid-retrieval`; do not merge `main`, open/merge a PR, publish a release or replace the user's installed executable without explicit approval.
+
+**Immediate next action:** complete Step 0's deterministic fixture and baseline test, review its metrics, then audit every chunk write path before implementing the FTS5 migration.
