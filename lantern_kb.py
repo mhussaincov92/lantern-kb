@@ -415,6 +415,13 @@ def _parse_config_bytes(original_bytes: bytes) -> tuple[dict, list[str]]:
 
 _CONFIG_LOAD_CORRECTIONS: list[str] = []
 _CONFIG_RECOVERY_SUMMARY: list[str] = []
+_CONFIG_MIGRATION_REPORT: dict[str, object] = {
+    "retained": [],
+    "migrated": [],
+    "defaulted": [],
+    "unresolved": [],
+    "unknown_extension_keys_preserved": 0,
+}
 _CONFIG_FILENAME_TYPO_VARIANTS = {
     "lantern-kb.json",
     "lanternkb.json",
@@ -681,6 +688,7 @@ def _merge_config_defaults(existing: dict) -> dict:
     existing_ingestion = existing.get("ingestion", {})
     merged_ingestion = merged.setdefault("ingestion", {})
     if isinstance(existing_ingestion, dict) and isinstance(merged_ingestion, dict):
+        existing_auto_scan = existing_ingestion.get("auto_scan")
         if "auto_scan" not in existing_ingestion:
             # Migrate legacy flat values before adding nested defaults so that
             # a default nested object cannot mask a user's chosen interval.
@@ -689,6 +697,25 @@ def _merge_config_defaults(existing: dict) -> dict:
                 "interval_seconds": existing_ingestion.get("scan_interval_seconds", 300),
                 "scan_on_startup": True,
             }
+        elif isinstance(existing_auto_scan, dict) and isinstance(
+            merged_ingestion.get("auto_scan"), dict
+        ):
+            # When the nested object is partial, preserve legacy values before
+            # merge_section() fills the missing nested fields with defaults.
+            if (
+                "enabled" not in existing_auto_scan
+                and "auto_scan_enabled" in existing_ingestion
+            ):
+                merged_ingestion["auto_scan"]["enabled"] = existing_ingestion[
+                    "auto_scan_enabled"
+                ]
+            if (
+                "interval_seconds" not in existing_auto_scan
+                and "scan_interval_seconds" in existing_ingestion
+            ):
+                merged_ingestion["auto_scan"]["interval_seconds"] = existing_ingestion[
+                    "scan_interval_seconds"
+                ]
 
     def merge_section(target: dict, defaults: dict) -> None:
         for key, default_value in defaults.items():
@@ -699,6 +726,139 @@ def _merge_config_defaults(existing: dict) -> dict:
 
     merge_section(merged, DEFAULT_CONFIG)
     return merged
+
+
+def _known_config_leaf_paths(
+    configuration: dict, schema: dict = DEFAULT_CONFIG, prefix: str = ""
+) -> set[str]:
+    """Return only DEFAULT_CONFIG leaf paths; never include configured values."""
+    found: set[str] = set()
+    if not isinstance(configuration, dict):
+        return found
+    for key, default_value in schema.items():
+        if key not in configuration:
+            continue
+        path = f"{prefix}.{key}" if prefix else str(key)
+        actual_value = configuration[key]
+        if isinstance(default_value, dict) and isinstance(actual_value, dict):
+            found.update(_known_config_leaf_paths(actual_value, default_value, path))
+        elif not isinstance(default_value, dict):
+            found.add(path)
+    return found
+
+
+def _unknown_config_key_count(
+    configuration: dict, schema: dict = DEFAULT_CONFIG, prefix: str = ""
+) -> int:
+    """Count custom extension keys without disclosing their names or values."""
+    if not isinstance(configuration, dict):
+        return 0
+    legacy_keys = {
+        "paths": {"documents_directory"},
+        "ingestion": {"auto_scan_enabled", "scan_interval_seconds"},
+    }
+    count = 0
+    for key, value in configuration.items():
+        if key not in schema:
+            if key not in legacy_keys.get(prefix, set()):
+                count += 1
+            continue
+        default_value = schema[key]
+        if isinstance(default_value, dict) and isinstance(value, dict):
+            section_prefix = f"{prefix}.{key}" if prefix else str(key)
+            count += _unknown_config_key_count(value, default_value, section_prefix)
+    return count
+
+
+def _build_config_migration_report(
+    existing: dict,
+    merged: dict,
+    recovery_actions: tuple[str, ...] | list[str] = (),
+    *,
+    filename_variant: bool = False,
+) -> dict[str, object]:
+    """Summarise retained, migrated, defaulted and unresolved keys without values."""
+    present = _known_config_leaf_paths(existing)
+    all_default_paths = _known_config_leaf_paths(DEFAULT_CONFIG, DEFAULT_CONFIG)
+    migrated: set[str] = set()
+    unresolved: set[str] = set()
+    legacy_sources: set[str] = set()
+
+    paths_section = existing.get("paths", {})
+    if isinstance(paths_section, dict):
+        if "documents_directory" in paths_section and "document_directories" not in paths_section:
+            migrated.add("paths.document_directories")
+            legacy_sources.add("paths.documents_directory")
+        elif "documents_directory" in paths_section and "document_directories" in paths_section:
+            unresolved.add("paths.documents_directory")
+
+    ingestion = existing.get("ingestion", {})
+    if isinstance(ingestion, dict):
+        nested_scan = ingestion.get("auto_scan", {})
+        if not isinstance(nested_scan, dict):
+            nested_scan = {}
+        if "auto_scan_enabled" in ingestion and "enabled" not in nested_scan:
+            migrated.add("ingestion.auto_scan.enabled")
+            legacy_sources.add("ingestion.auto_scan_enabled")
+        elif "auto_scan_enabled" in ingestion and "enabled" in nested_scan:
+            if ingestion["auto_scan_enabled"] != nested_scan["enabled"]:
+                unresolved.add("ingestion.auto_scan_enabled")
+        if "scan_interval_seconds" in ingestion and "interval_seconds" not in nested_scan:
+            migrated.add("ingestion.auto_scan.interval_seconds")
+            legacy_sources.add("ingestion.scan_interval_seconds")
+        elif "scan_interval_seconds" in ingestion and "interval_seconds" in nested_scan:
+            if ingestion["scan_interval_seconds"] != nested_scan["interval_seconds"]:
+                unresolved.add("ingestion.scan_interval_seconds")
+
+    if filename_variant:
+        migrated.add("configuration.filename")
+
+    for action in recovery_actions:
+        if " -> " in action:
+            left, right = action.split(" -> ", 1)
+            prefix = left.rsplit(".", 1)[0] if "." in left else ""
+            canonical = f"{prefix}.{right.strip()}" if prefix else right.strip()
+            if canonical in all_default_paths:
+                migrated.add(canonical)
+            else:
+                migrated.add("configuration.key_normalization")
+        elif action.startswith("logging.level:"):
+            migrated.add("logging.level")
+        else:
+            migrated.add("configuration.syntax")
+
+    # Possible misspellings that are deliberately preserved instead of guessed.
+    key_warnings = _configuration_key_warnings(existing)
+    if key_warnings:
+        unresolved.add("configuration.key_warnings")
+
+    retained = present - migrated - legacy_sources
+    defaulted = all_default_paths - present - migrated
+    return {
+        "retained": sorted(retained),
+        "migrated": sorted(migrated),
+        "defaulted": sorted(defaulted),
+        "unresolved": sorted(unresolved),
+        "unknown_extension_keys_preserved": _unknown_config_key_count(existing),
+    }
+
+
+def _log_config_migration_report(report: dict[str, object]) -> None:
+    """Log key paths and counts only; never log values or configured paths."""
+    retained = list(report.get("retained", []))
+    migrated = list(report.get("migrated", []))
+    defaulted = list(report.get("defaulted", []))
+    unresolved = list(report.get("unresolved", []))
+    log.info(
+        "Configuration migration report (key paths only): retained=%d [%s]; "
+        "migrated=%d [%s]; defaulted=%d [%s]; unresolved=%d [%s]; "
+        "unknown extension keys preserved=%d. Values are not included.",
+        len(retained), ", ".join(retained) or "none",
+        len(migrated), ", ".join(migrated) or "none",
+        len(defaulted), ", ".join(defaulted) or "none",
+        len(unresolved), ", ".join(unresolved) or "none",
+        int(report.get("unknown_extension_keys_preserved", 0)),
+    )
 
 
 def _write_config_temp(payload: dict) -> Path:
@@ -729,6 +889,12 @@ def _migrate_config_filename_variant() -> None:
     existing, recovery_actions = _parse_config_bytes(original_bytes)
     existing = _validate_config_object(existing, source_path)
     merged = _merge_config_defaults(existing)
+    migration_report = _build_config_migration_report(
+        existing,
+        merged,
+        recovery_actions,
+        filename_variant=True,
+    )
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup = source_path.with_name(
@@ -760,6 +926,8 @@ def _migrate_config_filename_variant() -> None:
             )
         _CONFIG_SOURCE_FILE = CONFIG_FILE
         _CONFIG_SOURCE_VARIANT = None
+        global _CONFIG_MIGRATION_REPORT
+        _CONFIG_MIGRATION_REPORT = migration_report
         _CONFIG_LOAD_CORRECTIONS[:] = recovery_actions
         recovery_action = f"selected filename variant {source_path.name}"
         if recovery_action not in _CONFIG_RECOVERY_SUMMARY:
@@ -773,6 +941,7 @@ def _migrate_config_filename_variant() -> None:
             CONFIG_FILE.name,
             backup.name,
         )
+        _log_config_migration_report(migration_report)
     finally:
         if temporary is not None:
             try:
@@ -787,6 +956,8 @@ def ensure_config_file() -> None:
     Existing settings are merged with newly introduced defaults. A byte-for-byte
     backup is created before any migration write, and the replacement is atomic.
     """
+    global _CONFIG_MIGRATION_REPORT
+
     if not CONFIG_FILE.exists() and _CONFIG_SOURCE_VARIANT is not None:
         try:
             _migrate_config_filename_variant()
@@ -809,7 +980,19 @@ def ensure_config_file() -> None:
                 f"Configuration file {CONFIG_FILE} must contain a JSON object."
             )
         merged = _merge_config_defaults(existing)
+        variant_selected = any(
+            action.startswith("selected filename variant ")
+            for action in _CONFIG_RECOVERY_SUMMARY
+        )
+        report_actions = list(recovery_actions) + list(_CONFIG_RECOVERY_SUMMARY)
+        _CONFIG_MIGRATION_REPORT = _build_config_migration_report(
+            existing,
+            merged,
+            report_actions,
+            filename_variant=variant_selected,
+        )
         if merged == existing and not recovery_actions:
+            _log_config_migration_report(_CONFIG_MIGRATION_REPORT)
             return
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -841,11 +1024,12 @@ def ensure_config_file() -> None:
                     "; ".join(recovery_actions),
                     backup.name,
                 )
-            else:
+            elif merged != existing:
                 log.info(
-                    "Updated lantern_kb.json with new defaults; original preserved as %s.",
+                    "Updated lantern_kb.json with missing defaults; original preserved as %s.",
                     backup.name,
                 )
+            _log_config_migration_report(_CONFIG_MIGRATION_REPORT)
         except Exception:
             log.exception("Could not safely migrate configuration; original file was retained.")
             raise
@@ -857,6 +1041,11 @@ def ensure_config_file() -> None:
                     log.warning("Could not remove temporary config file %s", temporary)
         return
 
+    _CONFIG_MIGRATION_REPORT = _build_config_migration_report(
+        {},
+        DEFAULT_CONFIG,
+    )
+    _log_config_migration_report(_CONFIG_MIGRATION_REPORT)
     temporary: Path | None = None
     try:
         temporary = _write_config_temp(DEFAULT_CONFIG)
@@ -4320,6 +4509,13 @@ def health() -> dict:
         ),
         "configuration_recovery_occurred": bool(_CONFIG_RECOVERY_SUMMARY),
         "configuration_recovery_correction_count": len(_CONFIG_RECOVERY_SUMMARY),
+        "configuration_migration_retained_count": len(_CONFIG_MIGRATION_REPORT.get("retained", [])),
+        "configuration_migration_migrated_count": len(_CONFIG_MIGRATION_REPORT.get("migrated", [])),
+        "configuration_migration_defaulted_count": len(_CONFIG_MIGRATION_REPORT.get("defaulted", [])),
+        "configuration_migration_unresolved_count": len(_CONFIG_MIGRATION_REPORT.get("unresolved", [])),
+        "configuration_unknown_extension_keys_preserved_count": int(
+            _CONFIG_MIGRATION_REPORT.get("unknown_extension_keys_preserved", 0)
+        ),
         "last_scan_new_documents": int(last_result.get("new_documents", 0)),
         "last_scan_unchanged_sources": int(last_result.get("unchanged_sources", 0)),
         "last_scan_skipped_sources": int(last_result.get("skipped_sources", 0)),

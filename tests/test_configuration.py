@@ -107,6 +107,63 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(roots, ((base / "new-sources").resolve(),))
             self.assertTrue(any("document_directories is authoritative" in line for line in captured.output))
 
+    def test_partial_nested_auto_scan_preserves_legacy_values(self):
+        existing = {
+            "ingestion": {
+                "auto_scan": {"scan_on_startup": False},
+                "auto_scan_enabled": False,
+                "scan_interval_seconds": 7200,
+            }
+        }
+        merged = kb._merge_config_defaults(existing)
+        self.assertEqual(
+            merged["ingestion"]["auto_scan"],
+            {"enabled": False, "interval_seconds": 7200, "scan_on_startup": False},
+        )
+
+    def test_config_migration_report_categorises_keys_without_values(self):
+        existing = {
+            "paths": {"documents_directory": "C:/PrivateResearch"},
+            "ingestion": {
+                "auto_scan_enabled": False,
+                "scan_interval_seconds": 7200,
+            },
+            "upstream": {"embedding_model": "private-model-name"},
+            "custom_extension": {"private_value": "not-for-health"},
+        }
+        merged = kb._merge_config_defaults(existing)
+        report = kb._build_config_migration_report(existing, merged)
+        self.assertIn("upstream.embedding_model", report["retained"])
+        self.assertIn("paths.document_directories", report["migrated"])
+        self.assertIn("ingestion.auto_scan.enabled", report["migrated"])
+        self.assertIn("ingestion.auto_scan.interval_seconds", report["migrated"])
+        self.assertIn("ingestion.auto_scan.scan_on_startup", report["defaulted"])
+        self.assertIn("server.port", report["defaulted"])
+        self.assertEqual(report["unknown_extension_keys_preserved"], 1)
+        self.assertEqual(report["unresolved"], [])
+        report_text = repr(report)
+        self.assertNotIn("C:/PrivateResearch", report_text)
+        self.assertNotIn("private-model-name", report_text)
+        self.assertNotIn("not-for-health", report_text)
+
+    def test_config_migration_report_marks_unresolved_conflicts(self):
+        existing = {
+            "paths": {
+                "document_directories": ["docs"],
+                "documents_directory": "legacy-docs",
+                "document_directoriez": ["typo"],
+            },
+            "ingestion": {
+                "auto_scan": {"enabled": True},
+                "auto_scan_enabled": False,
+            },
+        }
+        merged = kb._merge_config_defaults(existing)
+        report = kb._build_config_migration_report(existing, merged)
+        self.assertIn("paths.documents_directory", report["unresolved"])
+        self.assertIn("ingestion.auto_scan_enabled", report["unresolved"])
+        self.assertIn("configuration.key_warnings", report["unresolved"])
+
     def test_scan_interval_accepts_wide_seconds_range_and_rejects_invalid_values(self):
         for value in (1, 300, 86_400, 2_147_483_647):
             with self.subTest(value=value):

@@ -351,7 +351,12 @@ At startup the command window reports the current corpus size, configured folder
 The first run creates `lantern_kb.json` if it is missing. The complete starter
 file is prepared before being published, and the final create-if-absent step is
 atomic: simultaneous first launches cannot overwrite one another's completed
-configuration. When a later version introduces new settings, the service merges
+configuration. Each startup emits a value-free migration report showing known
+setting keys retained, migrated, defaulted and unresolved. The local report
+contains key paths and counts only, never configured values; `/health` exposes
+only aggregate counts. Unknown extension keys are preserved and counted
+without disclosing their names.
+When a later version introduces new settings, the service merges
 only missing defaults into the existing JSON, preserving custom values and
 unknown extension keys. Before any migration or safe-repair write, it saves the
 exact previous bytes as `lantern_kb.json.pre-migration-<timestamp>.bak`.
