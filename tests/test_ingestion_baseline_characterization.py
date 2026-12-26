@@ -1,7 +1,7 @@
-"""Characterize current extraction output before table-aware changes.
+"""Regression fixtures for table extraction behaviour across source formats.
 
-These tests deliberately document known limitations in the current string-only
-extractors. They are not the desired final table contract.
+The DOCX, HTML, CSV, Markdown and PDF cases retain the original failure modes
+as positive assertions for the source-faithful extraction contract.
 """
 
 import tempfile
@@ -77,6 +77,19 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
         self.assertIn("No source-confirmed header row", extracted)
         self.assertIn('"Column 3"="March 31, 2025"', extracted)
         self.assertIn('Row 1: "Column 1"="Year"', extracted)
+
+
+    def test_csv_header_mapping_requires_explicit_first_row_setting(self):
+        source = self.root / "configured-header.csv"
+        source.write_text(
+            "Year,Period\\n2025,Q1\\n",
+            encoding="utf-8",
+            newline="",
+        )
+        with patch.object(kb, "CSV_HEADER_MODE", "first_row"):
+            extracted = kb.extract_file_text(source)
+        self.assertIn("source-confirmed: explicit-config-first-row", extracted)
+        self.assertIn('"Year"="2025" | "Period"="Q1"', extracted)
 
     def test_markdown_pipe_table_is_parsed_only_with_a_separator_row(self):
         source = self.root / "annual-report.md"
