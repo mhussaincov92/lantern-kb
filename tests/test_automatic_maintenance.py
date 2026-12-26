@@ -188,12 +188,14 @@ class AutomaticMaintenanceTests(unittest.TestCase):
         asyncio.run(run())
 
     def test_failed_integrity_check_blocks_compaction_until_recheck_succeeds(self):
-        with sqlite3.connect(kb.DATABASE_FILE) as db:
-            db.execute("CREATE TABLE bulk (payload BLOB NOT NULL)")
-            db.execute("INSERT INTO bulk(payload) VALUES (?)", (b"x" * (20 * 1024 * 1024),))
-            db.commit()
-            db.execute("DELETE FROM bulk")
-            db.commit()
+        db = sqlite3.connect(kb.DATABASE_FILE)
+        try:
+            with db:
+                db.execute("CREATE TABLE bulk (payload BLOB NOT NULL)")
+                db.execute("INSERT INTO bulk(payload) VALUES (?)", (b"x" * (20 * 1024 * 1024),))
+                db.execute("DELETE FROM bulk")
+        finally:
+            db.close()
 
         now = __import__("time").monotonic()
         kb._maintenance_state = kb.MaintenanceRuntimeState(
