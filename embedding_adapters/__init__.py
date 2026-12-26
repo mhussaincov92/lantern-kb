@@ -15,6 +15,27 @@ _ADAPTERS: dict[str, EmbeddingAdapter] = {
 }
 
 
+def register_adapter(
+    adapter: EmbeddingAdapter,
+    *,
+    replace: bool = False,
+) -> None:
+    """Register an embedding provider from an optional extension module."""
+    if not isinstance(adapter, EmbeddingAdapter):
+        raise TypeError("Registered embedding adapters must inherit EmbeddingAdapter.")
+    adapter_id = str(getattr(adapter, "adapter_id", "")).strip().casefold()
+    if not adapter_id or any(
+        not (character.isalnum() or character in {"_", "-"})
+        for character in adapter_id
+    ):
+        raise ValueError(
+            "Embedding adapter IDs must use letters, digits, '_' or '-'."
+        )
+    if adapter_id in _ADAPTERS and not replace:
+        raise ValueError(f"Embedding adapter '{adapter_id}' is already registered.")
+    _ADAPTERS[adapter_id] = adapter
+
+
 def available_adapters() -> tuple[str, ...]:
     return tuple(sorted(_ADAPTERS))
 
@@ -38,4 +59,5 @@ __all__ = [
     "OpenAICompatibleEmbeddingAdapter",
     "available_adapters",
     "get_adapter",
+    "register_adapter",
 ]
