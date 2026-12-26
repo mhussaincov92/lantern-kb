@@ -280,7 +280,8 @@ class DurableImageIngestionTests(unittest.TestCase):
 
     def test_pre_image_source_rows_are_migrated_and_reprocessed(self):
         legacy_path = self.root / "legacy.sqlite3"
-        with sqlite3.connect(legacy_path) as legacy:
+        legacy = sqlite3.connect(legacy_path)
+        try:
             legacy.executescript(
                 """
                 CREATE TABLE documents (
@@ -299,6 +300,9 @@ class DurableImageIngestionTests(unittest.TestCase):
                 );
                 """
             )
+            legacy.commit()
+        finally:
+            legacy.close()
         current_path = kb.DATABASE_FILE
         kb.DATABASE_FILE = legacy_path
         try:
