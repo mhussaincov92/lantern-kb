@@ -165,6 +165,23 @@ Environment overrides are `LANTERN_KB_EMBEDDINGS_ENABLED`, `LANTERN_KB_EMBEDDING
 
 New embedding backends can be added independently by implementing `EmbeddingAdapter` in `embedding_adapters/base.py` and registering an instance through `embedding_adapters.register_adapter()`. Chat adapters and embedding adapters have separate registries: adding or disabling one does not force a matching adapter to be installed for the other pipeline.
 
+### Independent reranking adapters
+
+The reranking stage has its own registry in `reranking_adapters/`. Its contract receives the query plus independently ranked candidate sets and must return an ordered subset of those existing passage identities. The built-in `reciprocal_rank_fusion` adapter preserves the current deterministic semantic/lexical RRF behaviour.
+
+Configure it independently of the chat, model-discovery, and embedding providers:
+
+```json
+{
+  "reranking": {
+    "enabled": true,
+    "adapter": "reciprocal_rank_fusion"
+  }
+}
+```
+
+Use `LANTERN_KB_RERANKING_ENABLED` and `LANTERN_KB_RERANKING_ADAPTER` as environment overrides. When disabled, hybrid retrieval keeps semantic rank order without invoking a reranker. If a selected reranker fails or returns an invalid/invented/duplicate passage, Lantern-KB logs the failure and falls back to semantic candidates rather than breaking chat retrieval. Implement `RerankingAdapter` and register it with `reranking_adapters.register_adapter()` to add another reranking strategy. The active reranker and available adapters are reported by `GET /v1/capabilities` and `GET /health`.
+
 These switches do not delete imported documents, image assets, existing embeddings, or SQLite knowledge. Turning a pipeline off pauses that work; turning it back on lets the normal scan/reindex process resume. Changing embedding models still creates a separate model-keyed vector set, preserving older vectors.
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+from collections.abc import Mapping
 import copy
 import ctypes
 import difflib
@@ -58,6 +59,7 @@ import retrieval_index
 import retrieval_fusion
 import structured_extraction
 import provider_adapters
+import reranking_adapters
 import model_discovery_adapters
 import embedding_adapters
 from docx import Document
@@ -148,6 +150,10 @@ DEFAULT_CONFIG = {
         "model": "",
         "indexing_enabled": True,
         "query_enabled": True,
+    },
+    "reranking": {
+        "enabled": True,
+        "adapter": "reciprocal_rank_fusion",
     },
     "retrieval": {
         "enabled": True,
@@ -495,7 +501,7 @@ def _validate_config_object(loaded, source_path: Path) -> dict:
         )
     for section in (
         "paths", "server", "ingestion", "maintenance", "upstream",
-        "providers", "embeddings", "retrieval", "timeouts", "logging",
+        "providers", "embeddings", "reranking", "retrieval", "timeouts", "logging",
     ):
         if section in loaded and not isinstance(loaded[section], dict):
             raise RuntimeError(
@@ -1474,6 +1480,28 @@ HYBRID_LEXICAL_MAX_QUERY_CHARS = _validated_hybrid_integer(
 HYBRID_LEXICAL_MAX_TOKENS = _validated_hybrid_integer(
     "lexical_max_tokens", 32, 1, 128
 )
+
+_reranking_settings = CONFIG.get("reranking", {})
+if not isinstance(_reranking_settings, dict):
+    raise RuntimeError("reranking must be a configuration object.")
+RERANKING_ENABLED = _parse_boolean_value(
+    os.getenv(
+        "LANTERN_KB_RERANKING_ENABLED",
+        _reranking_settings.get("enabled", True),
+    ),
+    "reranking.enabled (LANTERN_KB_RERANKING_ENABLED)",
+)
+RERANKING_ADAPTER_ID = str(
+    os.getenv(
+        "LANTERN_KB_RERANKING_ADAPTER",
+        _reranking_settings.get("adapter", "reciprocal_rank_fusion"),
+    )
+).strip()
+try:
+    RERANKING_ADAPTER = reranking_adapters.get_adapter(RERANKING_ADAPTER_ID)
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from exc
+ACTIVE_RERANKING_ADAPTER = RERANKING_ADAPTER
 
 _image_settings = CONFIG.get("retrieval", {}).get("images", {})
 if not isinstance(_image_settings, dict):
@@ -5011,6 +5039,73 @@ def _format_ranked_candidates(
     return "\n\n---\n\n".join(formatted_parts), generation
 
 
+def _rerank_candidate_sets(
+    query: str,
+    semantic_candidates: list[dict[str, object]],
+    lexical_candidates: list[dict[str, object]],
+) -> tuple[list[dict[str, object]], str]:
+    """Run the selected reranker with identity checks and a safe semantic fallback."""
+    limit = HYBRID_FUSED_CANDIDATE_K
+    fallback_candidates = semantic_candidates or lexical_candidates
+    if not RERANKING_ENABLED:
+        return (
+            list(fallback_candidates[:limit]),
+            "Semantic-only (reranking disabled)",
+        )
+
+    candidate_by_key: dict[tuple[int, int, int, int], dict[str, object]] = {}
+    for candidate in (*lexical_candidates, *semantic_candidates):
+        key = retrieval_fusion.passage_key(candidate)
+        existing = candidate_by_key.get(key)
+        if existing is None:
+            candidate_by_key[key] = dict(candidate)
+        else:
+            # Semantic cache metadata is authoritative when both lists contain
+            # the same passage; retain lexical diagnostics from the other list.
+            merged = dict(existing)
+            merged.update(candidate)
+            candidate_by_key[key] = merged
+
+    try:
+        ranked = ACTIVE_RERANKING_ADAPTER.rerank(
+            query,
+            {
+                "semantic": semantic_candidates,
+                "lexical": lexical_candidates,
+            },
+            limit=limit,
+            rrf_constant=HYBRID_RRF_CONSTANT,
+        )
+        if not isinstance(ranked, list):
+            raise TypeError("Reranking adapter must return a list of candidates.")
+        selected: list[dict[str, object]] = []
+        seen: set[tuple[int, int, int, int]] = set()
+        for candidate in ranked:
+            if not isinstance(candidate, Mapping):
+                raise TypeError("Reranking adapter candidates must be mappings.")
+            key = retrieval_fusion.passage_key(candidate)
+            if key not in candidate_by_key:
+                raise ValueError("Reranking adapter returned a passage it was not given.")
+            if key in seen:
+                raise ValueError("Reranking adapter returned a duplicate passage.")
+            seen.add(key)
+            merged = dict(candidate_by_key[key])
+            merged.update(candidate)
+            selected.append(merged)
+            if len(selected) >= limit:
+                break
+        return selected, f"Hybrid {ACTIVE_RERANKING_ADAPTER.adapter_id}"
+    except Exception as exc:
+        log.warning(
+            "Reranking adapter failed (%s); falling back to semantic ranking.",
+            type(exc).__name__,
+        )
+        return (
+            list(fallback_candidates[:limit]),
+            "Semantic-only (reranking fallback)",
+        )
+
+
 def _search_hybrid_cache(
     clean_query: str,
     query_vector: np.ndarray,
@@ -5051,17 +5146,16 @@ def _search_hybrid_cache(
         if lexical_status == "ready"
         else []
     )
-    fused = retrieval_fusion.reciprocal_rank_fusion(
+    ranked_candidates, ranking_name = _rerank_candidate_sets(
+        clean_query,
         semantic_candidates,
         lexical_candidates,
-        rrf_constant=HYBRID_RRF_CONSTANT,
-        limit=HYBRID_FUSED_CANDIDATE_K,
     )
     return _format_ranked_candidates(
-        fused,
+        ranked_candidates,
         top_k=top_k,
         generation=cache_gen.generation,
-        ranking_name="Hybrid RRF",
+        ranking_name=ranking_name,
     )
 
 
@@ -5527,6 +5621,8 @@ def health() -> dict:
         ),
         "retrieval_enabled": RETRIEVAL_ENABLED,
         "chat_adapter": ACTIVE_CHAT_ADAPTER.adapter_id,
+        "reranking_enabled": RERANKING_ENABLED,
+        "reranking_adapter": RERANKING_ADAPTER_ID,
         "model_discovery_enabled": PROVIDER_MODEL_DISCOVERY_ENABLED,
         "model_discovery_adapter": ACTIVE_MODEL_ADAPTER.adapter_id,
         "configured_model_discovery_adapter": MODEL_DISCOVERY_ADAPTER_ID,
@@ -6280,6 +6376,12 @@ def service_capabilities() -> dict:
                 "enabled": RETRIEVAL_ENABLED,
                 "semantic": EMBEDDING_QUERY_ENABLED,
                 "lexical_hybrid": HYBRID_RETRIEVAL_ENABLED,
+            },
+            "reranking": {
+                "enabled": RERANKING_ENABLED,
+                "configured_adapter": RERANKING_ADAPTER_ID,
+                "adapter": ACTIVE_RERANKING_ADAPTER.adapter_id,
+                "available_adapters": list(reranking_adapters.available_adapters()),
             },
         },
         "extensions": {
