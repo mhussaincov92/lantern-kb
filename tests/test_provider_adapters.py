@@ -22,7 +22,7 @@ class ProviderAdapterTests(unittest.TestCase):
     def test_registry_exposes_ollama_and_generic_openai_compatible_adapters(self):
         self.assertEqual(
             provider_adapters.available_adapters(),
-            ("ollama", "openai_compatible"),
+            ("ollama", "ollama_native", "openai_compatible"),
         )
         self.assertEqual(
             provider_adapters.get_adapter("OLLAMA").adapter_id,
