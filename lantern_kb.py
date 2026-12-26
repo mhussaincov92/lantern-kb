@@ -58,6 +58,7 @@ import requests
 import retrieval_index
 import retrieval_fusion
 import embedding_identity as embedding_identity_module
+import adapter_validation
 import structured_extraction
 import provider_adapters
 import reranking_adapters
@@ -3422,8 +3423,9 @@ def _embedding_vector_from_payload(
     payload, adapter: embedding_adapters.EmbeddingAdapter | None = None
 ) -> np.ndarray:
     """Extract and validate a vector through the configured pipeline adapter."""
-    if not isinstance(payload, dict):
-        raise ValueError("Embedding provider returned an invalid response object.")
+    payload = adapter_validation.require_json_object(
+        payload, "Embedding provider response"
+    )
     selected_adapter = adapter or EMBEDDING_ADAPTER
     vector = selected_adapter.extract_embedding(payload)
     if not isinstance(vector, list) or not vector:
@@ -3516,6 +3518,12 @@ async def _read_bounded_upstream_json_response(
     return json.loads(body)
 
 
+def _embedding_request_payload(text: str) -> dict:
+    """Build and validate one adapter-owned embedding request object."""
+    payload = EMBEDDING_ADAPTER.build_payload(EMBED_MODEL, text)
+    return adapter_validation.require_json_object(payload, "Embedding request")
+
+
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
     """Embed one document chunk using the configured independent adapter."""
     if not EMBEDDINGS_ENABLED:
@@ -3556,7 +3564,7 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
                 )
                 response = session.post(
                     EMBEDDING_ADAPTER.embedding_url(EMBEDDING_BASE_URL),
-                    json=EMBEDDING_ADAPTER.build_payload(EMBED_MODEL, text),
+                    json=_embedding_request_payload(text),
                     headers=embedding_headers,
                     stream=True,
                     timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
@@ -3621,7 +3629,7 @@ async def embed_text_async(
             async with client.stream(
                 "POST",
                 EMBEDDING_ADAPTER.embedding_url(EMBEDDING_BASE_URL),
-                json=EMBEDDING_ADAPTER.build_payload(EMBED_MODEL, text),
+                json=_embedding_request_payload(text),
                 headers=embedding_headers,
                 timeout=timeout,
             ) as response:
@@ -6676,9 +6684,12 @@ async def list_models(request: Request) -> dict:
                         MAX_MODEL_LIST_RESPONSE_BYTES,
                         "Upstream model catalogue",
                     )
-                if not isinstance(payload, dict):
-                    raise ValueError("Model-list response must be a JSON object.")
-                models = ACTIVE_MODEL_ADAPTER.extract_model_ids(payload)
+                payload = adapter_validation.require_json_object(
+                    payload, "Upstream model catalogue"
+                )
+                models = adapter_validation.validate_model_ids(
+                    ACTIVE_MODEL_ADAPTER.extract_model_ids(payload)
+                )
                 # Cache successful results, including an empty catalogue. An
                 # empty list is meaningful and must not trigger fabricated models.
                 if not client_scoped:
@@ -6835,22 +6846,29 @@ async def stream_upstream_chat(
                 return
 
             if selected_adapter.stream_format == "ndjson":
-                stream_state = selected_adapter.create_stream_state(payload)
+                stream_state = adapter_validation.validate_stream_state(
+                    selected_adapter.create_stream_state(payload)
+                )
                 async for line in response.aiter_lines():
-                    translated_lines = selected_adapter.translate_stream_line(
-                        line, stream_state
+                    translated_lines = adapter_validation.validate_stream_lines(
+                        selected_adapter.translate_stream_line(line, stream_state),
+                        "Provider NDJSON translation",
                     )
                     for translated_line in translated_lines:
                         yield translated_line + "\n"
-                for translated_line in selected_adapter.finish_stream(stream_state):
+                for translated_line in adapter_validation.validate_stream_lines(
+                    selected_adapter.finish_stream(stream_state),
+                    "Provider stream finalisation",
+                ):
                     yield translated_line + "\n"
             else:
                 event_lines: list[str] = []
                 async for line in response.aiter_lines():
                     event_lines.append(line)
                     if line == "":
-                        translated_lines = selected_adapter.translate_stream_event(
-                            event_lines
+                        translated_lines = adapter_validation.validate_stream_lines(
+                            selected_adapter.translate_stream_event(event_lines),
+                            "Provider SSE translation",
                         )
                         for translated_line in translated_lines:
                             yield translated_line + "\n"
@@ -6858,8 +6876,9 @@ async def stream_upstream_chat(
 
                 # Some upstreams close the stream without a final blank line.
                 if event_lines:
-                    for translated_line in selected_adapter.translate_stream_event(
-                        event_lines
+                    for translated_line in adapter_validation.validate_stream_lines(
+                        selected_adapter.translate_stream_event(event_lines),
+                        "Provider SSE translation",
                     ):
                         yield translated_line + "\n"
     except asyncio.CancelledError:
@@ -6985,7 +7004,15 @@ async def _chat_completions_response(request: Request):
     if not isinstance(messages, list):
         raise HTTPException(status_code=400, detail="'messages' must be a list.")
 
-    requested_model = str(body.get("model") or DEFAULT_MODEL)
+    raw_requested_model = body.get("model")
+    if raw_requested_model in (None, ""):
+        requested_model = DEFAULT_MODEL
+    elif isinstance(raw_requested_model, str) and raw_requested_model.strip():
+        requested_model = raw_requested_model.strip()
+    else:
+        raise HTTPException(
+            status_code=400, detail="'model' must be a non-empty string."
+        )
     # Accept the old proxy-specific suffix during migration so previously saved
     # Android model selections continue to work. New model discovery never
     # advertises or requires this suffix.
@@ -6994,6 +7021,14 @@ async def _chat_completions_response(request: Request):
         if requested_model.endswith("-kb")
         else requested_model
     )
+    request_contract = dict(body)
+    request_contract["model"] = actual_model
+    request_contract["messages"] = messages
+    request_contract.setdefault("stream", True)
+    try:
+        adapter_validation.validate_chat_request_payload(request_contract)
+    except adapter_validation.AdapterContractViolation as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     last_user_index, user_text = extract_user_text(messages)
     client: httpx.AsyncClient = request.app.state.ollama_client
@@ -7067,6 +7102,17 @@ async def _chat_completions_response(request: Request):
             payload = ACTIVE_CHAT_ADAPTER.prepare_chat_payload(payload)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        payload = adapter_validation.validate_chat_request_payload(payload)
+    except adapter_validation.AdapterContractViolation as exc:
+        log.warning(
+            "Configured chat adapter returned an invalid request payload (%s).",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="The configured chat adapter returned an invalid request payload.",
+        ) from exc
 
     upstream_url = (
         CHAT_COMPLETIONS_URL
@@ -7095,7 +7141,13 @@ async def _chat_completions_response(request: Request):
                     MAX_NONSTREAM_CHAT_RESPONSE_BYTES,
                     "Upstream chat response",
                 )
+                response_payload = adapter_validation.require_json_object(
+                    response_payload, "Upstream chat response"
+                )
                 response_payload = ACTIVE_CHAT_ADAPTER.normalise_chat_response(
+                    response_payload
+                )
+                response_payload = adapter_validation.validate_chat_response_payload(
                     response_payload
                 )
                 return JSONResponse(response_payload)
