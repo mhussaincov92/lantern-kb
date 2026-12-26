@@ -92,7 +92,7 @@ The setting is off by default. Enable it only when the upstream model is known t
 }
 ```
 
-The per-request limits are bounded: one to eight images and at most 16 MiB of original image bytes in total. The default budget is three images and 6 MiB. Only assets whose SHA-256 markers occur in the retrieved text passages are eligible. The configured model allowlist controls which requests receive image parts; unlisted and text-only models keep their original text-only request shape. If optional image loading fails, the chat continues with retrieved text rather than failing the whole completion.
+The per-request limits are bounded: one to eight images and at most 16 MiB of original image bytes in total. The default budget is three images and 6 MiB. Only assets whose SHA-256 markers occur in the retrieved text passages are eligible. Multimodal forwarding is conservatively limited to PNG, JPEG, and WebP; other formats remain available through the asset API and their extracted text metadata. The configured model allowlist controls which requests receive image parts; unlisted and text-only models keep their original text-only request shape. If optional image loading fails, the chat continues with retrieved text rather than failing the whole completion.
 
 These are generic service capabilities, not per-application switches. A client that needs none of them can ignore them entirely.
 
