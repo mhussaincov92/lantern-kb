@@ -169,7 +169,7 @@ class ProviderAdapterTests(unittest.TestCase):
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/event-stream"},
-                    content=b"data: original\\n\\n",
+                    content=b"data: original\n\n",
                 )
 
             async with httpx.AsyncClient(
@@ -187,7 +187,7 @@ class ProviderAdapterTests(unittest.TestCase):
             return "".join(chunks)
 
         streamed = asyncio.run(run())
-        self.assertEqual(streamed, "data: rewritten\\n\\n")
+        self.assertEqual(streamed, "data: rewritten\n\n")
         self.assertEqual(adapter.seen_events, [("data: original", "")])
 
     def test_module_json_values_can_be_disabled_independently(self):
