@@ -4,9 +4,9 @@
 >
 > **Status date:** 2026-12-26.
 >
-> **Current implementation baseline:** `feature/native-pipeline-adapters`, Priority 3 implementation and verification commit `eb4883c117a4b56ccbc0744a1db804d7bbd6ce1e` (followed by the Priority 3 documentation handover).
+> **Current implementation baseline:** `feature/native-pipeline-adapters`, Priority 3 final implementation and verification commit `7d6554000adcf86a889363a8bf4cf1d8b7e09130` (followed by the final documentation handover).
 >
-> **Latest verified CI:** GitHub Actions run [#403](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420) — 407 Windows tests, 9/9 provider-combination jobs, and the Windows one-file executable build, structural-metadata restart checks, and safe-update checks all passed.
+> **Latest verified CI:** GitHub Actions run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218) — 408 Windows tests, 9/9 provider-combination jobs, and the Windows one-file executable build, structural-metadata restart checks, and safe-update checks all passed.
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
@@ -51,7 +51,7 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 5. **Native PDF tables — PARTIAL FOUNDATION.** The current implementation conservatively recognises repeated aligned native-text rows. A dedicated, evaluated PDF-table implementation and multi-page continuity remain outstanding.
 6. **OCR feasibility — NOT STARTED.** A documented evaluation of local OCR engines, licences, Windows packaging, architecture support, resource use, and a throwaway packaged proof remains to be done.
 7. **Local OCR — NOT STARTED.** No OCR engine is invoked or bundled. Any implementation must remain local/offline, bounded, provenance-aware, and native-text-first; mixed-page refinement follows the basic local OCR path.
-8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed in run #384. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
+8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed again in Priority 3 run #405. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
 Priority status is evidence-based and branch-specific. Priorities 1, 2 and 3 are complete on this development branch. Priority 4 is the next listed item and remains not started. Completing Priority 3 does not authorise work on Priority 4; the detailed plans remain implementation guidance subordinate to this exact list.
 
@@ -88,7 +88,7 @@ The following observations were checked against the planning baseline above. The
 
 ### 3.3 Current implementation snapshot on `feature/native-pipeline-adapters` (26 December 2026)
 
-This snapshot was checked against Priority 3 implementation and verification commit `eb4883c117a4b56ccbc0744a1db804d7bbd6ce1e`. It supersedes the pre-implementation observations in Section 3.1 and the Priority 2-only snapshot below where they conflict.
+This snapshot was checked against Priority 3 final implementation and verification commit `7d6554000adcf86a889363a8bf4cf1d8b7e09130`. It supersedes the pre-implementation observations in Section 3.1 and the Priority 2-only snapshot below where they conflict.
 
 #### Structured extraction foundation already present
 
@@ -127,14 +127,14 @@ Known limitations (not represented as completed features):
 - HTML table images retain alt text and row/column location, but their separate image occurrence objects are grouped with the table rather than interleaved as top-level blocks between individual cell contents.
 - Text-only PDF page spans are in-memory only. The native PDF table recogniser remains a conservative heuristic and does not provide cross-page continuity or a dedicated PDF table engine.
 - List structure is not yet a separate block type; where formats expose headings, section paths preserve hierarchy while canonical text grouping is retained for compatibility.
-- Source identity, source hash, block-schema version and serializer version are not persisted or used to trigger reprocessing. A durable extraction-profile fingerprint and persistent source provenance belong to Priority 3.
-- No generic SQLite structural metadata, schema migration, row-aware chunking, OCR engine, or visual image interpretation was added.
+- At the Priority 2 implementation baseline, source identity, source hash, block-schema version and serializer version were in-memory only. Priority 3 subsequently made this provenance durable and introduced profile-aware reprocessing.
+- Priority 2 itself added no generic SQLite structural metadata, schema migration, row-aware chunking, OCR engine, or visual image interpretation. The separate Priority 3 work below adds the first two; row-aware chunking remains Priority 4.
 
-Priority 2 completion does not authorise Priority 3. The SQLite schema, authoritative stored documents/embeddings, public API, and retrieval/chunking algorithms were not changed by this work.
+At the Priority 2 completion point, Priority 3 was outside that task's authorisation. It was subsequently authorised and completed as a separate delivery. The Priority 2 implementation itself did not change the SQLite schema, authoritative stored documents/embeddings, public API, or retrieval/chunking algorithms.
 
 #### Priority 3 — SQLite structural metadata
 
-**Status: COMPLETE on `feature/native-pipeline-adapters` (26 December 2026).** Implementation and verification are at `eb4883c117a4b56ccbc0744a1db804d7bbd6ce1e`; see the dated Priority 3 ledger entry in Section 19.
+**Status: COMPLETE on `feature/native-pipeline-adapters` (26 December 2026).** Final implementation and verification are at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; see the dated Priority 3 ledger entry in Section 19.
 
 Completed work:
 
@@ -142,18 +142,18 @@ Completed work:
 2. **Source-specific extraction records.** `source_extractions` is keyed by the original resolved source path, not by the deduplicated document ID. It stores the source identity and raw-byte SHA-256, profile fingerprint, block-schema and serializer versions, page spans, warnings, and the associated document ID. Thus two files can point to one canonical document while still retaining their own source hash and metadata.
 3. **Ordered persisted blocks.** `source_blocks` stores each non-empty TextBlock, TableBlock, and ImageBlock in source reading order, including its original block index, location, section path, optional one-based page number, JSON block data, and start/end character offsets into the existing canonical `documents.extracted_text`. The block serializer returns those offsets using the same serialization rules as the prior image-occurrence serializer; canonical text and the existing character-based chunker/offset strategy are unchanged.
 4. **Restart/source-independence.** `load_source_extraction(path)` reads stored extraction metadata and blocks from SQLite and returns them in block-index order. The original file is not needed to inspect the stored structure after import.
-5. **Extraction-profile fingerprint.** The importer now uses a deterministic SHA-256 profile fingerprint, covering the profile format, manual parser implementation revision, structured block and serializer versions, Python major/minor, pypdf and python-docx versions, and output-affecting extraction settings/limits (CSV header mode, text and PDF limits, DOCX archive budget, and image-extension/size/occurrence limits). When parser changes are not represented by a versioned dependency/configuration input, increment `EXTRACTION_PROFILE_REVISION`. The old `source_files.extraction_version` column remains only for additive compatibility; the fingerprint in `extraction_profile` is now the authoritative scan marker.
+5. **Extraction-profile fingerprint.** The importer now uses a deterministic SHA-256 profile fingerprint, covering the profile format, manual parser implementation revision, structured block and serializer versions, Python major/minor, pypdf and python-docx versions, and output-affecting extraction settings/limits (CSV header mode, text and PDF limits, all four DOCX archive safety limits—member count, total bytes, per-member bytes, and compression ratio—and image-extension/size/occurrence limits). When parser changes are not represented by a versioned dependency/configuration input, increment `EXTRACTION_PROFILE_REVISION`. The old `source_files.extraction_version` column remains only for additive compatibility; the fingerprint in `extraction_profile` is now the authoritative scan marker.
 6. **Profile-aware automatic scanning.** An unchanged size/mtime source is skipped only when its stored profile equals the current fingerprint. A profile mismatch forces extraction again even when source bytes, size, modification time, and canonical text remain unchanged. Existing rows receive an empty profile during migration, so the next eligible scan refreshes their structure.
 7. **Safe reprocessing and failure preservation.** Extraction completes before a source's update transaction begins. The source mapping, structural record, and source-specific image occurrences/assets are updated together in a SQLite transaction; a failure during those database writes rolls the current source update back. A parser failure leaves its old stored source record intact. A failed embedding attempt does not prune the previously imported document or its existing chunk/embedding rows; the failure is reported, and any previous indexed knowledge remains stored. The new document version is not treated as successfully embedded merely because extraction succeeded.
 8. **Compatibility boundaries.** No API route, Ollama/proxy endpoint, separate database, character chunking rule, chunk-offset meaning, dedicated PDF table engine, or OCR code was introduced. Priority 4 remains responsible for row-aware chunking and is still not started.
 
 #### Focused and full test evidence
 
-- New focused suite: `uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v` — **6/6 passed**. It covers old-schema migration and repeated migration, preservation of documents/chunks/embedding/image data, ordered block offsets, restart/source deletion, same-document/different-source provenance, unchanged-file profile reprocessing, and extraction/database/embedding failure preservation.
-- Existing focused suites remained green: structured extraction (36), HTML/EPUB (10), DOCX archive safety (8), PDF safety (3), image ingestion (13), and document ingestion (9) — **79/79**. Together with the new Priority 3 suite: **85 focused tests passed**.
-- The complete Windows Python 3.11 regression command `uv run python -m unittest discover -s tests -v` passed **407/407 tests** in GitHub Actions run [#403](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420).
+- New focused suite: `uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v` — **7/7 passed**, including direct checks that each DOCX archive safety limit changes the fingerprint. It covers old-schema migration and repeated migration, preservation of documents/chunks/embedding/image data, ordered block offsets, restart/source deletion, same-document/different-source provenance, unchanged-file profile reprocessing, and extraction/database/embedding failure preservation.
+- Existing focused suites remained green: structured extraction (36), HTML/EPUB (10), DOCX archive safety (8), PDF safety (3), image ingestion (13), and document ingestion (9) — **79/79**. Together with the new Priority 3 suite: **86 focused tests passed**.
+- The complete Windows Python 3.11 regression command `uv run python -m unittest discover -s tests -v` passed **408/408 tests** in GitHub Actions run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218).
 - All **9/9 provider-combination jobs** passed in the same run. The Windows one-file PyInstaller build and executable verification passed; packaged PDF/DOCX ingestion, persisted structure after app restart and original-source deletion, packaged persistence checks, and safe-updater data-preservation checks all passed.
-- The run uploaded [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420/artifacts/17942290241), **40,800,429 bytes**. This is a CI smoke-build artifact, not a product release or ARM64 certification.
+- The run uploaded [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218/artifacts/17941712265), **40,802,709 bytes**. This is a CI smoke-build artifact, not a product release or ARM64 certification.
 
 #### Failed runs and corrections (all retained)
 
@@ -163,13 +163,13 @@ Completed work:
 - Run [#399](https://github.com/mhussaincov92/lantern-kb/actions/runs/52023634778): the same legacy test still referenced the removed `IMAGE_EXTRACTION_VERSION` symbol. It now verifies the actual 64-character current extraction-profile fingerprint.
 - Run #400 was cancelled when a newer commit superseded it; no test or package conclusion is claimed for that run.
 - Run [#401](https://github.com/mhussaincov92/lantern-kb/actions/runs/52023924183): the stronger deduplicated-source test revealed that source block payloads intentionally retain source line endings while canonical searchable text is normalised. The assertions now test source block content separately from the canonical deduplicated document.
-- Run #402 was cancelled when the final test correction superseded it. Run #403 passed the corrected tests, full regression, provider matrix, and packaged executable gates.
+- Run #402 was cancelled when the final source-line-ending test correction superseded it. Run #403 passed the corrected tests and packaged gates at the 407-test stage. Run #404 was cancelled when all DOCX archive safety limits were added to the profile fingerprint with dedicated assertions. Final run #405 passed the 408-test regression, seven-test structural suite, provider matrix, and packaged executable gates.
 
 All tests and package checks used disposable temporary documents, folders, and databases. The user's live Acer database was not accessed. Native Windows ARM64 and host-specific Acer acceptance were not performed. No merge to `main` or release was made.
 
 #### Focused test evidence
 
-- Priority 2's six extraction-related Windows test groups passed: structured extraction (36), HTML/EPUB ingestion (10), DOCX archive safety (8), PDF safety (3), image ingestion (13), and document ingestion (9), for **79 tests**. Priority 3 added a focused six-test structural-metadata suite, making **85 focused tests** in the final Windows run.
+- Priority 2's six extraction-related Windows test groups passed: structured extraction (36), HTML/EPUB ingestion (10), DOCX archive safety (8), PDF safety (3), image ingestion (13), and document ingestion (9), for **79 tests**. Priority 3 added a focused seven-test structural-metadata suite, making **86 focused tests** in the final Windows run.
 - The exact focused and full regression commands are run by the Windows workflow in this order:
 
 ```text
@@ -183,8 +183,8 @@ uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.
 uv run python -m unittest discover -s tests -v
 ```
 
-- Priority 2's original verification remains recorded in run [#389](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868): 401/401 Windows tests, 9/9 provider jobs, and packaged executable checks. Priority 3's final verification is run [#403](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420): 407/407 Windows Python 3.11 regression tests, 9/9 provider jobs, 85/85 focused tests across the seven focused suites, and all packaged executable checks.
-- Run #403 passed the Windows one-file PyInstaller build and executable verification, packaged PDF/DOCX ingestion, source-specific structural metadata persistence across restart and original-source deletion, and safe-update data-preservation check. The [LanternKB-windows-smoke-build artifact](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420/artifacts/17942290241) is 40,800,429 bytes. This is CI smoke evidence, not a product release or ARM64 certification.
+- Priority 2's original verification remains recorded in run [#389](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020812868): 401/401 Windows tests, 9/9 provider jobs, and packaged executable checks. Priority 3's final verification is run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218): 408/408 Windows Python 3.11 regression tests, 9/9 provider jobs, 86/86 focused tests across the seven focused suites, and all packaged executable checks.
+- Run #405 passed the Windows one-file PyInstaller build and executable verification, packaged PDF/DOCX ingestion, source-specific structural metadata persistence across restart and original-source deletion, and safe-update data-preservation check. The [LanternKB-windows-smoke-build artifact](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218/artifacts/17941712265) is 40,802,709 bytes. This is CI smoke evidence, not a product release or ARM64 certification.
 - Failed test runs are retained here. Run [#385](https://github.com/mhussaincov92/lantern-kb/actions/runs/52018506365) found a DOCX merged-cell identity bug caused by temporary Python wrapper IDs; commit `5ebf67f735690a208fae457785eac4667d37ad40` changed the lookup to use the underlying XML cell object. Run [#388](https://github.com/mhussaincov92/lantern-kb/actions/runs/52020265388) found that a test expected Windows' short temporary path spelling rather than `Path.resolve()`'s canonical path; commit `b5ff42e843bb39585244597e4651602c8cd7518b` corrected the expectation. Run #389 passed the corrected code and tests.
 - Intermediate successful evidence is also retained: run [#386](https://github.com/mhussaincov92/lantern-kb/actions/runs/52018719438) passed 396 tests after the DOCX fix; run [#387](https://github.com/mhussaincov92/lantern-kb/actions/runs/52019275553) passed 397 tests after nested DOCX tables were added.
 - All automated tests and package checks used disposable temporary documents, folders, and databases. The user's live Acer database was not accessed. Native Windows ARM64, host-specific Acer acceptance, dedicated PDF table extraction, OCR, and a release remain unverified or out of scope.
@@ -1106,7 +1106,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Priority 1 — Fix packaged hybrid retrieval test | **COMPLETE on this branch**; the Stage 6 packaged Hybrid RRF regression fix is commit `cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`; run #384 passed the 385-test Windows suite and packaged integration |
 | Phase 0 — baseline fixtures/evidence | Foundation present and exercised in CI; retain/add fixtures as remaining gaps are found |
 | Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
-| Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `eb4883c117a4b56ccbc0744a1db804d7bbd6ce1e`; schema v3, source-specific ordered blocks/provenance, profile fingerprint and safe reprocessing verified in run #403 |
+| Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
 | Priority 4 — Row-aware chunking | Not started; generic character-window chunking remains |
 | Priority 5 — Native PDF tables | Partial heuristic for repeated aligned native-text rows; a dedicated evaluated table implementation and multi-page continuity remain |
 | Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
@@ -1138,25 +1138,25 @@ This is the ongoing record for every implementation, fix, test result, and compl
 
 ### Priority 3 implementation and verification record — 26 December 2026
 
-**Branch:** `feature/native-pipeline-adapters`. **Implementation/verification head:** `eb4883c117a4b56ccbc0744a1db804d7bbd6ce1e`. **Base:** Priority 2 documentation commit `4015416184514afcd37f504d3fbce4b062cdf997`.
+**Branch:** `feature/native-pipeline-adapters`. **Implementation/verification head:** `7d6554000adcf86a889363a8bf4cf1d8b7e09130`. **Base:** Priority 2 documentation commit `4015416184514afcd37f504d3fbce4b062cdf997`.
 
 **Files changed:** `lantern_kb.py`, `structured_extraction.py`, `tests/test_sqlite_structural_metadata.py`, `tests/test_image_ingestion.py`, `tests/package_ingestion_smoke.py`, and `.github/workflows/tests.yml`.
 
 **Implementation summary:** introduced additive SQLite schema version 3 with `source_extractions` and `source_blocks`; persisted ordered source-specific text/table/image blocks and canonical character spans; persisted source identity/raw-source SHA-256, block/serializer versions, warnings, page spans and profile fingerprint; provided a loader that reads stored structure without reopening source documents; and made automatic scans refresh sources whose extraction-profile fingerprint changes. Source-specific rows remain distinct when different source files share one deduplicated canonical document. The old integer extraction-version column remains only for compatibility. Source mapping, structure, and image occurrences update atomically; previous document/chunk/embedding rows are retained through failed parsing, metadata writes, and embedding operations. Existing character-window chunking and offsets are unchanged.
 
 **Implementation and test commands:** the Windows workflow ran:
-- `uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v` — 6/6.
+- `uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v` — 7/7.
 - `uv run python -m unittest discover -s tests -p "test_structured_extraction.py" -v` — 36/36.
 - `uv run python -m unittest discover -s tests -p "test_html_epub_ingestion.py" -v` — 10/10.
 - `uv run python -m unittest discover -s tests -p "test_docx_archive_safety.py" -v` — 8/8.
 - `uv run python -m unittest discover -s tests -p "test_pdf_safety.py" -v` — 3/3.
 - `uv run python -m unittest discover -s tests -p "test_image_ingestion.py" -v` — 13/13.
 - `uv run python -m unittest discover -s tests -p "test_document_ingestion.py" -v` — 9/9.
-- `uv run python -m unittest discover -s tests -v` — **407/407**.
+- `uv run python -m unittest discover -s tests -v` — **408/408**.
 
-**CI:** [GitHub Actions run #403](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420), triggered by commit `eb4883c117a4b56ccbc0744a1db804d7bbd6ce1e`, passed the Windows regression job, all 9 provider pairwise jobs, and Windows PyInstaller package smoke job. The package job built and verified the one-file executable, passed packaged PDF/DOCX ingestion and SQLite recovery, passed the structural metadata persistence/restart/source-deletion check, passed safe-update preservation, and uploaded [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024114420/artifacts/17942290241), 40,800,429 bytes.
+**CI:** [GitHub Actions run #405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218), triggered by commit `7d6554000adcf86a889363a8bf4cf1d8b7e09130`, passed the Windows regression job, all 9 provider pairwise jobs, and Windows PyInstaller package smoke job. The package job built and verified the one-file executable, passed packaged PDF/DOCX ingestion and SQLite recovery, passed the structural metadata persistence/restart/source-deletion check, passed safe-update preservation, and uploaded [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218/artifacts/17941712265), 40,802,709 bytes.
 
-**Failures/corrections:** see the dated Priority 3 section in Section 3.3 for each failed or cancelled run (#394, #397–#402), what it exposed, and the correction. No failure was hidden or worked around by weakening assertions.
+**Failures/corrections:** see the dated Priority 3 section in Section 3.3 for each failed or cancelled run (#394, #397–#404), what it exposed, and the correction. No failure was hidden or worked around by weakening assertions.
 
 **Limitations and boundaries:** no dedicated PDF table engine, OCR, row-aware chunking, change to character chunking/offsets, new database, API route, `main` merge, release, or live Acer database experiment. Native ARM64 and host-specific Acer acceptance remain unverified. Priority 4 is still not started.
 
