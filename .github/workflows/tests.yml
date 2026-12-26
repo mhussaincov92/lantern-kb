@@ -95,6 +95,11 @@ jobs:
       - name: Exercise packaged PDF/DOCX ingestion and restart persistence
         run: uv run python tests/package_ingestion_smoke.py dist/LanternKB.exe
 
+      - name: Verify safe executable update preserves all user data
+        shell: pwsh
+        run: |
+          ./tests/package_upgrade_safety_smoke.ps1 -UpdaterPath ./tools/windows/Update-LanternKB.ps1 -CandidateExecutable ./dist/LanternKB.exe
+
       - name: Upload Windows executable smoke-build artifact
         uses: actions/upload-artifact@v7
         with:

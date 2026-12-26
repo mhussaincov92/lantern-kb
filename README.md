@@ -78,6 +78,38 @@ ollama pull nomic-embed-text
 The chat model should also be installed in Ollama. The default is
 `huihui_ai/gemma-4-abliterated:E4b-qat`.
 
+## Safe Windows executable updates
+
+Use the repository's updater when replacing an existing Windows installation.
+It is intentionally conservative: it refuses to proceed while the installed
+`LanternKB.exe` is running, performs a dry-run with `-WhatIf`, backs up the
+exact active JSON configuration and previous executable, and then replaces
+only `LanternKB.exe`. The configuration stays byte-for-byte unchanged during
+the file swap; LanternKB's tested startup migration merges any new defaults
+while preserving the user's folder list, interval, model and other settings.
+
+The updater hashes the installation tree, configured source folders, SQLite
+database, adjacent SQLite sidecars/backups, and active configuration before
+and after the replacement. If any protected file changes, it restores the
+previous executable and reports the mismatch. It never creates missing
+additional source folders, deletes source files, switches databases, or
+replaces logs.
+
+First preview, then run the same command without `-WhatIf` after stopping
+LanternKB cleanly:
+
+```powershell
+.\tools\windows\Update-LanternKB.ps1 -InstallDirectory 'C:\LanternKB' -NewExecutable '.\dist\LanternKB.exe' -WhatIf
+
+.\tools\windows\Update-LanternKB.ps1 -InstallDirectory 'C:\LanternKB' -NewExecutable '.\dist\LanternKB.exe'
+```
+
+Stop LanternKB with Ctrl+C in its console, or through its service manager. The
+updater does not kill processes or force-close SQLite. Run it against a
+disposable installation first; the Windows CI package suite includes a
+preservation test for the updater. Keep the timestamped backups until the
+updated service passes health and retrieval checks.
+
 ## Import and search
 
 The default document source is `docs/`. Add further folders by listing them in
