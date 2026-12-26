@@ -255,8 +255,10 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         first = self.docs / "first.txt"
         second = self.docs / "second.txt"
         content = "Both files contain the same canonical knowledge."
-        first.write_text(content, encoding="utf-8")
-        second.write_text(content, encoding="utf-8")
+        # The original bytes differ, but universal-newline text decoding gives
+        # both sources the same canonical searchable text.
+        first.write_bytes((content + "\n").encode("utf-8"))
+        second.write_bytes((content + "\r\n").encode("utf-8"))
 
         result = self.import_documents()
         self.assertEqual(result["new_documents"], 1)
@@ -272,7 +274,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         first_record = self.source_record(first)
         second_record = self.source_record(second)
         self.assertNotEqual(first_record["source_identity"], second_record["source_identity"])
-        self.assertEqual(first_record["source_sha256"], second_record["source_sha256"])
+        self.assertNotEqual(first_record["source_sha256"], second_record["source_sha256"])
         self.assertEqual(first_record["document_id"], second_record["document_id"])
         self.assertEqual(first_record["blocks"][0]["data"]["text"], content)
         self.assertEqual(second_record["blocks"][0]["data"]["text"], content)
