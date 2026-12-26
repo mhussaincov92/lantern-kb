@@ -531,8 +531,22 @@ This is a CI package artifact, not a release and not intended for the user's ins
 A local SQLite 3.46.1 FTS5 experiment compared default `unicode61 remove_diacritics 2` with the same tokenizer configured with punctuation token characters `._:/-`.
 
 - Default tokenisation splits `qcvss8380_pa.mbn` into `qcvss8380`, `pa`, `mbn`; `17cb:1107` into two tokens; and `/v1/chat/completions` into three.
-- With `tokenchars '._:/-'`, those identifiers (and dotted package names such as `com.localchat.app`) are each preserved as a single token and can be matched exactly using a quoted FTS query.
-- Unicode accent removal remains enabled; e.g. `café` tokenises to `cafe`.
-- A controlled synthetic BM25 experiment using a quoted-token OR query ranked each relevant identifier passage first for the five identifier query examples, and ranked the conceptual SQLite-retention passage first for its prose query. This is an initial experiment, not a measured user-corpus quality claim.
+- With `tokenchars '_:/-'`, underscores, colons, slashes and hyphens remain inside tokens. Dots are deliberately **not** token characters: dotted identifiers such as `qcvss8380_pa.mbn` and `com.localchat.app` are represented as quoted adjacent-token phrases. This avoids attaching a sentence-ending full stop to the last identifier token.
+- Unicode accent removal remains enabled; e.g. `café` matches a query using the same accented spelling and the underlying tokenizer normalises it for matching.
+- A controlled synthetic BM25 experiment using quoted-token OR queries ranked each relevant identifier passage first for the five hardware/API identifier cases, the dotted package case, and the conceptual SQLite-retention query. This is an initial fixture result, not a measured user-corpus quality claim.
 
-The implementation now advances the FTS index schema version to **2** for the tokenizer change. It must rebuild the derived FTS index from existing SQLite chunks when it encounters a ready v1 index; it must not touch the authoritative rows or re-embed. New regression tests are being added for all identifier cases and a v1-to-v2 rebuild.
+The implementation advances the FTS index schema version to **2** for the punctuation-tokenizer change. On a ready v1 index it rebuilds only the derived FTS index from existing SQLite chunks; it does not touch authoritative rows or re-embed. Windows regression tests cover the sentence-ending-dot case and a simulated v1-to-v2 rebuild.
+
+
+### Step 2 lexical candidate search — implementation added
+
+The FTS module now has a bounded query builder and BM25 candidate retrieval:
+
+- `build_match_expression()` tokenises natural-language words and technical identifiers, de-duplicates tokens, bounds query characters/tokens, and wraps each token in a quoted FTS term joined with OR. The resulting MATCH expression is always supplied as a bound SQL parameter; raw user input is never interpolated into SQL or logged.
+- The query tokenizer preserves leading slash paths and identifier punctuation in the query text. Dotted identifier queries are quoted phrases, matching the index tokenizer's dot-as-separator behaviour.
+- `search_lexical_candidates()` only searches an index whose version, active embedding model and `ready` state match. It joins FTS rowids back to the current `chunks` table and validates document ID, chunk number and offsets before returning any candidate.
+- Candidates are ranked by SQLite BM25 (ascending score), bounded to at most 256 rows, and keyed by `(document_id, chunk_number, start_offset, end_offset)`.
+- Empty/punctuation-only, overlong, and over-token-limit queries return an empty lexical result without affecting semantic retrieval. A missing/broken FTS table returns a generic degraded status, never a traceback or raw query.
+- The helper accepts a short-lived connection factory; service integration will use a read-only SQLite connection so lexical queries cannot mutate the knowledge DB.
+
+New unit tests exercise prose plus seven exact identifier lookups, token/character bounds, operator-like input, index-not-ready/model mismatch, deterministic BM25 rank, and graceful failure when the derived virtual table is missing. This commit is still a standalone lexical search layer; chat responses have not yet been switched to hybrid mode.
