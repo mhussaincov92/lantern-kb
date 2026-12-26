@@ -23,6 +23,7 @@ class OllamaNativeAdapter(ProviderAdapter):
 
     adapter_id = "ollama_native"
     display_name = "Ollama native REST API"
+    upstream_chat_protocol = "ollama-native-chat"
     chat_completions_path = "/api/chat"
     model_catalogue_path = "/api/tags"
     multimodal_image_formats = ("image/png", "image/jpeg")
