@@ -7,8 +7,9 @@ Lantern continues to use:
   POST /reindex
   GET  /health
 
-Documents are imported into SQLite only on explicit POST /reindex.
-Startup loads the existing SQLite vectors into an immutable in-memory cache.
+Documents are imported into SQLite by the automatic corpus scanner and by
+explicit POST /reindex. Startup loads the existing SQLite vectors into an
+immutable in-memory cache before the first background scan begins.
 Missing source files are never treated as deletions.
 """
 
@@ -16,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import copy
 import ctypes
+import difflib
 import errno
 import hashlib
 import hmac
@@ -29,6 +32,7 @@ import math
 import os
 import re
 import sqlite3
+import shutil
 import stat as stat_module
 import sys
 import tempfile
@@ -38,7 +42,7 @@ import posixpath
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urldefrag, urlsplit
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -72,7 +76,7 @@ if not CONFIG_FILE.is_absolute():
 
 DEFAULT_CONFIG = {
     "paths": {
-        "documents_directory": "docs",
+        "document_directories": ["docs"],
         "database_file": "lantern_knowledge.sqlite3",
     },
     "server": {
@@ -84,6 +88,16 @@ DEFAULT_CONFIG = {
     "ingestion": {
         "max_file_bytes": 64 * 1024 * 1024,
         "max_extracted_text_bytes": 64 * 1024 * 1024,
+        "auto_scan_enabled": True,
+        "scan_interval_seconds": 300,
+        "file_stability_check_seconds": 0.5,
+    },
+    "maintenance": {
+        "enabled": True,
+        "interval_seconds": 86400,
+        "integrity_check_interval_seconds": 604800,
+        "compact_min_free_mb": 128,
+        "compact_min_free_ratio": 0.20,
     },
     "upstream": {
         "ollama_url": "http://127.0.0.1:11434",
@@ -128,7 +142,10 @@ def _load_config() -> dict:
         raise RuntimeError(
             f"Configuration file {CONFIG_FILE} must contain a JSON object."
         )
-    for section in ("paths", "server", "ingestion", "upstream", "retrieval", "timeouts", "logging"):
+    for section in (
+        "paths", "server", "ingestion", "maintenance", "upstream",
+        "retrieval", "timeouts", "logging",
+    ):
         if section in loaded and not isinstance(loaded[section], dict):
             raise RuntimeError(
                 f"Configuration section '{section}' in {CONFIG_FILE} must be an object."
@@ -156,6 +173,21 @@ def _setting(section: str, key: str, env_name: str, default, cast):
         raise RuntimeError(
             f"Invalid value for {section}.{key} ({env_name}): {raw!r}"
         ) from exc
+
+
+def _boolean_setting(section: str, key: str, env_name: str, default: bool) -> bool:
+    raw = os.getenv(env_name)
+    if raw is None:
+        raw = CONFIG.get(section, {}).get(key, default)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        normalized = raw.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+    raise RuntimeError(f"{section}.{key} ({env_name}) must be a boolean value.")
 
 
 def _validated_http_url(value: str, setting_name: str, allow_empty: bool = False) -> str:
@@ -200,30 +232,162 @@ def _configured_path(
     return path if path.is_absolute() else base_directory / path
 
 
-def ensure_config_file() -> None:
-    """Create the starter config atomically without replacing user settings."""
-    if CONFIG_FILE.exists():
-        return
+def _configured_document_directories(base_directory: Path) -> tuple[Path, ...]:
+    """Resolve all configured document roots, retaining the legacy setting.
+
+    DOCS_DIR remains a single-root environment override for compatibility.
+    The JSON list takes precedence over the old documents_directory property.
+    Paths are normalised and duplicate roots are removed without requiring an
+    external drive or network location to be online at startup.
+    """
+    environment_value = os.getenv("DOCS_DIR")
+    if environment_value is not None:
+        raw_values = [environment_value]
+    else:
+        configured = CONFIG.get("paths", {}).get("document_directories")
+        if configured is None:
+            configured = CONFIG.get("paths", {}).get("documents_directory", "docs")
+        if isinstance(configured, (str, os.PathLike)):
+            raw_values = [configured]
+        elif isinstance(configured, list):
+            raw_values = configured
+        else:
+            raise RuntimeError(
+                "paths.document_directories must be a non-empty array of filesystem paths."
+            )
+
+    if not raw_values:
+        raise RuntimeError("paths.document_directories must contain at least one folder.")
+
+    resolved_paths: list[Path] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(raw_values):
+        if not isinstance(raw, (str, os.PathLike)) or not str(raw).strip():
+            raise RuntimeError(
+                f"paths.document_directories[{index}] must be a non-empty filesystem path."
+            )
+        path = Path(os.path.expandvars(os.path.expanduser(str(raw))))
+        if not path.is_absolute():
+            path = base_directory / path
+        # strict=False normalises existing portions but permits removable drives
+        # and network shares to be unavailable during application startup.
+        path = path.resolve(strict=False)
+        key = os.path.normcase(os.path.normpath(str(path)))
+        if key not in seen:
+            seen.add(key)
+            resolved_paths.append(path)
+
+    if not resolved_paths:
+        raise RuntimeError("paths.document_directories must contain at least one unique folder.")
+    return tuple(resolved_paths)
+
+
+def _merge_config_defaults(existing: dict) -> dict:
+    """Add missing defaults while preserving all existing and unknown values."""
+    merged = copy.deepcopy(existing)
+    existing_paths = existing.get("paths", {})
+    merged_paths = merged.setdefault("paths", {})
+    if (
+        isinstance(existing_paths, dict)
+        and "document_directories" not in existing_paths
+        and isinstance(existing_paths.get("documents_directory"), str)
+        and existing_paths["documents_directory"].strip()
+    ):
+        # Upgrade the historical single-folder setting without changing its
+        # effective location when the new multi-folder option is introduced.
+        merged_paths["document_directories"] = [existing_paths["documents_directory"]]
+
+    def merge_section(target: dict, defaults: dict) -> None:
+        for key, default_value in defaults.items():
+            if key not in target:
+                target[key] = copy.deepcopy(default_value)
+            elif isinstance(default_value, dict) and isinstance(target[key], dict):
+                merge_section(target[key], default_value)
+
+    merge_section(merged, DEFAULT_CONFIG)
+    return merged
+
+
+def _write_config_temp(payload: dict) -> Path:
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix=f"{CONFIG_FILE.name}.",
+        suffix=".tmp",
+        dir=CONFIG_FILE.parent,
+        delete=False,
+    ) as handle:
+        temporary = Path(handle.name)
+        handle.write(json.dumps(payload, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return temporary
+
+
+def ensure_config_file() -> None:
+    """Create or safely migrate config without replacing user-defined values.
+
+    Existing settings are merged with newly introduced defaults. A byte-for-byte
+    backup is created before any migration write, and the replacement is atomic.
+    """
+    if CONFIG_FILE.exists():
+        try:
+            original_bytes = CONFIG_FILE.read_bytes()
+            existing = json.loads(original_bytes.decode("utf-8-sig"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"Could not migrate configuration file {CONFIG_FILE}: {exc}"
+            ) from exc
+        if not isinstance(existing, dict):
+            raise RuntimeError(
+                f"Configuration file {CONFIG_FILE} must contain a JSON object."
+            )
+        merged = _merge_config_defaults(existing)
+        if merged == existing:
+            return
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = CONFIG_FILE.with_name(
+            f"{CONFIG_FILE.name}.pre-migration-{stamp}.bak"
+        )
+        suffix = 1
+        while backup.exists():
+            backup = CONFIG_FILE.with_name(
+                f"{CONFIG_FILE.name}.pre-migration-{stamp}-{suffix}.bak"
+            )
+            suffix += 1
+
+        temporary: Path | None = None
+        try:
+            shutil.copy2(CONFIG_FILE, backup)
+            if backup.read_bytes() != original_bytes:
+                raise RuntimeError("Configuration backup did not match the original bytes.")
+            temporary = _write_config_temp(merged)
+            if CONFIG_FILE.read_bytes() != original_bytes:
+                raise RuntimeError(
+                    "Configuration changed during migration; no replacement was made."
+                )
+            os.replace(temporary, CONFIG_FILE)
+            temporary = None
+            log.info(
+                "Updated lantern_kb.json with new defaults; original preserved as %s.",
+                backup.name,
+            )
+        except Exception:
+            log.exception("Could not safely migrate configuration; original file was retained.")
+            raise
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("Could not remove temporary config file %s", temporary)
+        return
+
     temporary: Path | None = None
     try:
-        # Prepare the complete file beside its destination. A same-directory
-        # hard link is an atomic create-if-absent operation on supported local
-        # filesystems: competing starts cannot replace a winner's config or
-        # expose a partially-written file.
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            prefix=f"{CONFIG_FILE.name}.",
-            suffix=".tmp",
-            dir=CONFIG_FILE.parent,
-            delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(json.dumps(DEFAULT_CONFIG, indent=2) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-
+        temporary = _write_config_temp(DEFAULT_CONFIG)
         try:
             os.link(temporary, CONFIG_FILE)
         except FileExistsError:
@@ -245,9 +409,30 @@ BASE_DIR = Path(
 if not BASE_DIR.is_absolute():
     BASE_DIR = APP_DIR / BASE_DIR
 
-DOCS_DIR = _configured_path(
-    "documents_directory", "DOCS_DIR", "docs", BASE_DIR
-)
+DOCS_DIRS = _configured_document_directories(BASE_DIR)
+# Backwards-compatible primary-root alias. Older tests and integrations patch
+# DOCS_DIR directly; _document_source_roots() honours that legacy behaviour.
+DOCS_DIR = DOCS_DIRS[0]
+_DEFAULT_DOCS_DIR = DOCS_DIR
+_DEFAULT_DOCS_DIRECTORY = (BASE_DIR / "docs").resolve(strict=False)
+
+
+def _document_source_roots() -> tuple[Path, ...]:
+    """Return configured roots while preserving legacy DOCS_DIR overrides."""
+    configured = tuple(Path(root) for root in DOCS_DIRS)
+    legacy = Path(DOCS_DIR)
+    if not configured:
+        return (legacy,)
+    if legacy != _DEFAULT_DOCS_DIR:
+        # Preserve direct DOCS_DIR monkeypatches used by existing tests and
+        # integrations. When DOCS_DIRS is explicitly patched with the same
+        # primary root, retain its additional configured roots.
+        if configured and configured[0] == legacy:
+            return configured
+        return (legacy,)
+    return configured
+
+
 DATABASE_FILE = _configured_path(
     "database_file", "KB_DATABASE", "lantern_knowledge.sqlite3", BASE_DIR
 )
@@ -303,6 +488,7 @@ CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
 )
 MAX_CHUNKS_PER_DOCUMENT = 100_000
 MAX_CHUNK_TEXT_EXPANSION_RATIO = 4
+MAX_BACKGROUND_WAIT_SECONDS = 3600
 
 
 def _validated_cache_memory_limit_mb(value: int) -> int:
@@ -483,6 +669,64 @@ MAX_EXTRACTED_TEXT_BYTES = _validated_extracted_text_size(
 )
 
 
+def _validated_scan_interval_seconds(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2_147_483_647:
+        raise RuntimeError(
+            "ingestion.scan_interval_seconds must be an integer between 1 and 2147483647 seconds."
+        )
+    return value
+
+
+def _validated_stability_check_seconds(value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 30:
+        raise RuntimeError(
+            "ingestion.file_stability_check_seconds must be between 0 and 30 seconds."
+        )
+    return float(value)
+
+
+def _validated_maintenance_interval_seconds(value: int, setting: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 60 <= value <= 2_147_483_647:
+        raise RuntimeError(
+            f"maintenance.{setting} must be an integer between 60 and 2147483647 seconds."
+        )
+    return value
+
+
+def _validated_compaction_thresholds(min_free_mb: int, min_free_ratio: float) -> tuple[int, float]:
+    if isinstance(min_free_mb, bool) or not isinstance(min_free_mb, int) or not 16 <= min_free_mb <= 1_048_576:
+        raise RuntimeError("maintenance.compact_min_free_mb must be an integer from 16 to 1048576 MiB.")
+    if isinstance(min_free_ratio, bool) or not isinstance(min_free_ratio, (int, float)) or not math.isfinite(min_free_ratio) or not 0.05 <= min_free_ratio <= 0.95:
+        raise RuntimeError("maintenance.compact_min_free_ratio must be between 0.05 and 0.95.")
+    return min_free_mb, float(min_free_ratio)
+
+
+AUTO_SCAN_ENABLED = _boolean_setting(
+    "ingestion", "auto_scan_enabled", "LANTERN_KB_AUTO_SCAN_ENABLED", True
+)
+AUTO_SCAN_INTERVAL_SECONDS = _validated_scan_interval_seconds(
+    _setting("ingestion", "scan_interval_seconds", "LANTERN_KB_SCAN_INTERVAL_SECONDS", 300, int)
+)
+FILE_STABILITY_CHECK_SECONDS = _validated_stability_check_seconds(
+    _setting("ingestion", "file_stability_check_seconds", "LANTERN_KB_FILE_STABILITY_CHECK_SECONDS", 0.5, float)
+)
+MAINTENANCE_ENABLED = _boolean_setting(
+    "maintenance", "enabled", "LANTERN_KB_MAINTENANCE_ENABLED", True
+)
+MAINTENANCE_INTERVAL_SECONDS = _validated_maintenance_interval_seconds(
+    _setting("maintenance", "interval_seconds", "LANTERN_KB_MAINTENANCE_INTERVAL_SECONDS", 86400, int),
+    "interval_seconds",
+)
+INTEGRITY_CHECK_INTERVAL_SECONDS = _validated_maintenance_interval_seconds(
+    _setting("maintenance", "integrity_check_interval_seconds", "LANTERN_KB_INTEGRITY_CHECK_INTERVAL_SECONDS", 604800, int),
+    "integrity_check_interval_seconds",
+)
+COMPACT_MIN_FREE_MB, COMPACT_MIN_FREE_RATIO = _validated_compaction_thresholds(
+    _setting("maintenance", "compact_min_free_mb", "LANTERN_KB_COMPACT_MIN_FREE_MB", 128, int),
+    _setting("maintenance", "compact_min_free_ratio", "LANTERN_KB_COMPACT_MIN_FREE_RATIO", 0.20, float),
+)
+
+
 class _BoundedTextBuilder:
     """Accumulate extracted text without exceeding a UTF-8 byte budget."""
 
@@ -587,6 +831,69 @@ def _redact_url_query_in_text(value: str) -> str:
     return _URL_IN_LOG_PATTERN.sub(redact, value)
 
 
+def _configuration_key_warnings(configuration: dict) -> list[str]:
+    """Return likely configuration-key spelling/capitalisation mistakes.
+
+    Unknown extension keys are retained. This diagnostic deliberately does
+    not rename keys or rewrite JSON because a similar-looking custom key may
+    be intentional.
+    """
+    warnings: list[str] = []
+    expected_sections = tuple(DEFAULT_CONFIG)
+    legacy_path_keys = {"documents_directory"}
+
+    for supplied_section, section_values in configuration.items():
+        if supplied_section in DEFAULT_CONFIG:
+            expected_section = supplied_section
+        else:
+            case_match = next(
+                (name for name in expected_sections if name.casefold() == str(supplied_section).casefold()),
+                None,
+            )
+            if case_match is not None:
+                warnings.append(
+                    f"Configuration section '{supplied_section}' has incorrect capitalisation; use '{case_match}'."
+                )
+                expected_section = case_match
+            else:
+                suggestions = difflib.get_close_matches(
+                    str(supplied_section), expected_sections, n=1, cutoff=0.82
+                )
+                if suggestions:
+                    warnings.append(
+                        f"Configuration section '{supplied_section}' may be misspelled; did you mean '{suggestions[0]}'?"
+                    )
+                continue
+
+        if not isinstance(section_values, dict):
+            continue
+        expected_keys = set(DEFAULT_CONFIG[expected_section])
+        if expected_section == "paths":
+            expected_keys.update(legacy_path_keys)
+
+        for supplied_key in section_values:
+            if supplied_key in expected_keys:
+                continue
+            key_text = str(supplied_key)
+            case_match = next(
+                (name for name in expected_keys if name.casefold() == key_text.casefold()),
+                None,
+            )
+            if case_match is not None:
+                warnings.append(
+                    f"Configuration key '{expected_section}.{key_text}' has incorrect capitalisation; use '{case_match}'."
+                )
+                continue
+            suggestions = difflib.get_close_matches(
+                key_text, sorted(expected_keys), n=1, cutoff=0.82
+            )
+            if suggestions:
+                warnings.append(
+                    f"Configuration key '{expected_section}.{key_text}' may be misspelled; did you mean '{suggestions[0]}'?"
+                )
+    return warnings
+
+
 class _URLQueryRedactionFilter(logging.Filter):
     """Redact URL query parameters before HTTP-client or app messages are emitted."""
 
@@ -607,6 +914,8 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
 )
 log = logging.getLogger("lantern-kb")
+for _configuration_warning in _configuration_key_warnings(CONFIG):
+    log.warning("%s Review lantern_kb.json; no automatic key correction was made.", _configuration_warning)
 _url_query_filter = _URLQueryRedactionFilter()
 log.addFilter(_url_query_filter)
 logging.getLogger("httpx").addFilter(_url_query_filter)
@@ -743,6 +1052,8 @@ async def app_lifespan(application: FastAPI):
         ensure_config_file()
         database_lock = DatabaseProcessLock(DATABASE_FILE)
         database_lock.acquire()
+        scanner_task: asyncio.Task | None = None
+        maintenance_task: asyncio.Task | None = None
         try:
             with _publication_lock:
                 _shutdown_event.clear()
@@ -760,6 +1071,17 @@ async def app_lifespan(application: FastAPI):
                 log.exception(
                     "Initial cache load failed; retrieval unavailable until valid cache is built."
                 )
+            _log_startup_status()
+            scanner_stop_event = asyncio.Event()
+            application.state.scanner_stop_event = scanner_stop_event
+            scanner_task = asyncio.create_task(
+                _automatic_scan_loop(application, scanner_stop_event),
+                name="lantern-kb-automatic-corpus-scan",
+            )
+            maintenance_task = asyncio.create_task(
+                _automatic_maintenance_loop(scanner_stop_event),
+                name="lantern-kb-database-maintenance",
+            )
             try:
                 yield
             finally:
@@ -770,6 +1092,20 @@ async def app_lifespan(application: FastAPI):
                 # shutdown signal atomic relative to a final cache publication.
                 with _publication_lock:
                     _shutdown_event.set()
+                if scanner_task is not None:
+                    # Wake an interval wait immediately. If a scan is in its
+                    # synchronous worker, await it to observe shutdown and
+                    # release _ingest_lock before the database process lock
+                    # is released below. Cancelling asyncio.to_thread would
+                    # detach that worker and permit a second process to start
+                    # while it still had the SQLite database open.
+                    scanner_stop_event.set()
+                    for background_task in (scanner_task, maintenance_task):
+                        if background_task is not None:
+                            try:
+                                await background_task
+                            except asyncio.CancelledError:
+                                pass
                 # Do not close a Requests session while its worker is using it.
                 # Active workers close their own session as soon as the bounded
                 # request returns and observes the shutdown signal.
@@ -889,6 +1225,49 @@ class CacheRuntimeState:
 
 
 _cache_state = CacheRuntimeState()
+
+
+@dataclass
+class ScanRuntimeState:
+    started_at: str | None = None
+    completed_at: str | None = None
+    next_scan_at: str | None = None
+    last_status: str = "not_started"
+    last_trigger: str = "none"
+    last_result: dict | None = None
+    total_scans: int = 0
+    consecutive_failures: int = 0
+
+
+@dataclass
+class MaintenanceRuntimeState:
+    last_run_at: str | None = None
+    next_run_at: str | None = None
+    last_run_monotonic: float | None = None
+    last_integrity_check_at: str | None = None
+    last_integrity_monotonic: float | None = None
+    last_integrity_result: str = "not_checked"
+    last_compaction_at: str | None = None
+    last_compaction_reclaimed_bytes: int = 0
+    last_checkpoint: dict | None = None
+    last_error: str | None = None
+
+
+_scan_state = ScanRuntimeState()
+_scan_state_lock = threading.Lock()
+_maintenance_state = MaintenanceRuntimeState()
+_maintenance_state_lock = threading.Lock()
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _file_size_or_zero(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def get_active_cache() -> tuple[CacheGeneration | None, bool, str | None]:
@@ -2367,15 +2746,18 @@ def _ensure_document_chunks(
     return (written > 0 or pruned, written, chunk_failures, dim_ref)
 
 
-def import_documents(force: bool = False) -> dict:
+def import_documents(
+    force: bool = False,
+    *,
+    verify_unchanged_content: bool = True,
+    automatic: bool = False,
+) -> dict:
     """
-    Explicit ingestion operation (caller must hold _ingest_lock).
-    Imports new or changed files from DOCS_DIR into SQLite, then ensures every
+    Ingest documents (caller must hold _ingest_lock).
+    Imports new or changed files from all configured document roots into SQLite, then ensures every
     SQLite document has valid chunks for EMBED_MODEL—even if original source
     files are missing.
     """
-    DOCS_DIR.mkdir(parents=True, exist_ok=True)
-
     imported = 0
     unchanged = 0
     duplicates = 0
@@ -2385,17 +2767,80 @@ def import_documents(force: bool = False) -> dict:
     indexing_failures = 0
     backfilled_docs = 0
     backfilled_chunks = 0
+    unstable_sources = 0
 
-    paths, skipped, scan_failures = _discover_import_sources(
-        DOCS_DIR, MAX_DOCUMENT_BYTES
-    )
-    failures += scan_failures
-    source_failures += scan_failures
+    # Keep each discovered path paired with the exact root that authorised it.
+    # This preserves the per-root containment check below and prevents a path
+    # from a second configured folder being rejected against the first root.
+    discovered_sources: list[tuple[Path, Path]] = []
+    seen_source_paths: set[str] = set()
+    configured_roots = _document_source_roots()
+    available_roots = 0
+    for source_root in configured_roots:
+        try:
+            # Create only LanternKB's conventional default source folder.
+            # Additional configured roots are user-owned inputs: silently
+            # creating a missing path can hide a typo or disconnected drive.
+            root_key = os.path.normcase(os.path.normpath(str(source_root)))
+            default_root_key = os.path.normcase(
+                os.path.normpath(str(_DEFAULT_DOCS_DIRECTORY))
+            )
+            if root_key == default_root_key:
+                source_root.mkdir(parents=True, exist_ok=True)
+            elif not source_root.is_dir():
+                raise FileNotFoundError(
+                    f"Configured document source directory is unavailable: {source_root}"
+                )
+            resolved_root = source_root.resolve(strict=True)
+            paths, root_skipped, scan_failures = _discover_import_sources(
+                resolved_root, MAX_DOCUMENT_BYTES
+            )
+            available_roots += 1
+        except (OSError, RuntimeError) as exc:
+            # A missing removable/network location must not block the other roots.
+            skipped += 1
+            log.warning("Could not access configured document folder %s (%s)", source_root, type(exc).__name__)
+            continue
+
+        skipped += root_skipped
+        failures += scan_failures
+        source_failures += scan_failures
+        for path in paths:
+            source_key = os.path.normcase(os.path.normpath(str(path)))
+            if source_key in seen_source_paths:
+                continue
+            seen_source_paths.add(source_key)
+            discovered_sources.append((path, resolved_root))
+
+    unstable_source_paths: set[str] = set()
+    if automatic and FILE_STABILITY_CHECK_SECONDS > 0 and discovered_sources:
+        before_stats: dict[str, tuple[int, int]] = {}
+        for path, _source_root in discovered_sources:
+            try:
+                metadata = path.stat()
+                before_stats[str(path)] = (metadata.st_size, metadata.st_mtime_ns)
+            except OSError:
+                unstable_source_paths.add(str(path))
+        time.sleep(FILE_STABILITY_CHECK_SECONDS)
+        for path, _source_root in discovered_sources:
+            key = str(path)
+            try:
+                metadata = path.stat()
+                current = (metadata.st_size, metadata.st_mtime_ns)
+            except OSError:
+                unstable_source_paths.add(key)
+                continue
+            if key not in before_stats or before_stats[key] != current:
+                unstable_source_paths.add(key)
+        unstable_sources += len(unstable_source_paths)
+        skipped += len(unstable_source_paths)
 
     db = connect_db(read_only=False)
     try:
-        for path in paths:
+        for path, source_root in discovered_sources:
             raise_if_shutting_down()
+            if str(path) in unstable_source_paths:
+                continue
             try:
                 metadata = path.lstat()
                 if _is_link_or_reparse_point(metadata) or not stat_module.S_ISREG(metadata.st_mode):
@@ -2403,7 +2848,7 @@ def import_documents(force: bool = False) -> dict:
                     log.warning("Source changed to a linked or non-regular file; skipped %s", path)
                     continue
                 resolved_path = path.resolve(strict=True)
-                resolved_path.relative_to(DOCS_DIR.resolve(strict=True))
+                resolved_path.relative_to(source_root)
                 file_stat = path.stat()
                 if file_stat.st_size > MAX_DOCUMENT_BYTES:
                     skipped += 1
@@ -2428,10 +2873,33 @@ def import_documents(force: bool = False) -> dict:
                 else:
                     previous = None
 
-                # File metadata is a useful hint, not proof of unchanged
-                # content: tools can rewrite a file while preserving its size
-                # and timestamp. Hash extracted content on explicit reindex.
+                # Automatic polling uses size/mtime as a fast unchanged-file
+                # filter. Explicit reindex retains content hashing so users can
+                # detect rewrites that deliberately preserve filesystem metadata.
+                if (
+                    automatic
+                    and not verify_unchanged_content
+                    and previous
+                    and previous["file_mtime_ns"] == file_stat.st_mtime_ns
+                    and previous["file_size"] == file_stat.st_size
+                ):
+                    unchanged += 1
+                    continue
+
                 extracted = extract_file_text(path).strip()
+                try:
+                    after_extract_stat = path.stat()
+                except OSError:
+                    after_extract_stat = None
+                if (
+                    after_extract_stat is None
+                    or after_extract_stat.st_size != file_stat.st_size
+                    or after_extract_stat.st_mtime_ns != file_stat.st_mtime_ns
+                ):
+                    unstable_sources += 1
+                    skipped += 1
+                    log.debug("Source changed while being read; defer until a later scan: %s", path.name)
+                    continue
                 if not extracted:
                     log.warning("No extractable text; skipped %s", path.name)
                     skipped += 1
@@ -2496,7 +2964,10 @@ def import_documents(force: bool = False) -> dict:
                     db.rollback()
                     raise
 
-                log.info("Registered/verified: %s", path.name)
+                if automatic:
+                    log.debug("Registered/verified: %s", path.name)
+                else:
+                    log.info("Registered/verified: %s", path.name)
 
             except ServiceShuttingDown:
                 raise
@@ -2537,7 +3008,8 @@ def import_documents(force: bool = False) -> dict:
                     mark_cache_dirty()
                     backfilled_docs += 1
                     backfilled_chunks += written
-                    log.info(
+                    log_method = log.debug if automatic else log.info
+                    log_method(
                         "Backfilled %d chunk(s) for doc=%d (%s) model=%s",
                         written,
                         doc_id,
@@ -2581,6 +3053,9 @@ def import_documents(force: bool = False) -> dict:
         "duplicate_contents": duplicates,
         "unchanged_sources": unchanged,
         "skipped_sources": skipped,
+        "unstable_sources": unstable_sources,
+        "configured_source_directories": len(configured_roots),
+        "available_source_directories": available_roots,
         "failed_sources": failures,
         "source_failures": source_failures,
         "indexing_failures": indexing_failures,
@@ -2588,7 +3063,10 @@ def import_documents(force: bool = False) -> dict:
         "searchable_chunks": chunk_count,
         "database": DATABASE_FILE.name,
     }
-    log.info("Import check: %s", result)
+    if automatic:
+        log.debug("Automatic import check: %s", result)
+    else:
+        log.info("Import check: %s", result)
     return result
 
 
@@ -2956,6 +3434,62 @@ def _get_process_memory_metrics() -> dict:
     return metrics
 
 
+def _log_startup_status() -> None:
+    """Emit a compact, screen-reader-friendly startup summary to the console."""
+    try:
+        with database() as db:
+            documents = int(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+            chunks = int(db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?", (EMBED_MODEL,)
+            ).fetchone()[0])
+    except sqlite3.Error:
+        # Keep lifespan usable in isolated lifecycle tests that replace the
+        # database initialiser; production startup has already created schema.
+        documents = chunks = -1
+        log.debug("Startup summary could not read corpus counts", exc_info=True)
+    cache_gen, dirty, _last_error = get_active_cache()
+    cache_ready = cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL and not dirty
+    roots = _document_source_roots()
+    storage = _database_storage_metrics()
+
+    log.info("============================================================")
+    log.info("LANTERN-KB SERVER READY")
+    log.info(
+        "Corpus: %d documents; %d searchable chunks; %d source folder(s) configured.",
+        documents, chunks, len(roots),
+    )
+    log.info("Source-folder availability will be reported after the first scan.")
+    log.info(
+        "SQLite: %s (%.1f MiB); WAL %.1f MiB; journal mode %s.",
+        DATABASE_FILE.name,
+        storage["database_size_bytes"] / (1024 * 1024),
+        storage["database_wal_size_bytes"] / (1024 * 1024),
+        storage["database_journal_mode"],
+    )
+    log.info(
+        "Embedding cache: %s; generation %s; %s vectors; model %s.",
+        "READY" if cache_ready else "DEGRADED",
+        cache_gen.generation if cache_gen else "none",
+        cache_gen.row_count if cache_gen else 0,
+        EMBED_MODEL,
+    )
+    if AUTO_SCAN_ENABLED:
+        log.info(
+            "Corpus auto-scan: enabled; first scan starts shortly; then every %d second(s).",
+            AUTO_SCAN_INTERVAL_SECONDS,
+        )
+    else:
+        log.info("Corpus auto-scan: disabled; POST /reindex remains available.")
+    log.info(
+        "Database maintenance: %s; check interval %d second(s); compaction only when at least %d MiB and %.0f%% of pages are free.",
+        "enabled" if MAINTENANCE_ENABLED else "disabled",
+        MAINTENANCE_INTERVAL_SECONDS,
+        COMPACT_MIN_FREE_MB,
+        COMPACT_MIN_FREE_RATIO * 100,
+    )
+    log.info("============================================================")
+
+
 # ---------------------------------------------------------------------------
 # Lantern-compatible API
 # ---------------------------------------------------------------------------
@@ -3012,6 +3546,47 @@ def health() -> dict:
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
         "cache_built_at": cache_gen.built_at if cache_gen else None,
     }
+    with _scan_state_lock:
+        scan_snapshot = {
+            "last_scan_started_at": _scan_state.started_at,
+            "last_scan_completed_at": _scan_state.completed_at,
+            "next_scan_at": _scan_state.next_scan_at,
+            "last_scan_status": _scan_state.last_status,
+            "last_scan_trigger": _scan_state.last_trigger,
+            "total_scans": _scan_state.total_scans,
+            "consecutive_scan_failures": _scan_state.consecutive_failures,
+        }
+        last_result = dict(_scan_state.last_result or {})
+    payload.update(scan_snapshot)
+    payload.update({
+        "auto_scan_enabled": AUTO_SCAN_ENABLED,
+        "auto_scan_interval_seconds": AUTO_SCAN_INTERVAL_SECONDS,
+        "configured_source_directories": len(_document_source_roots()),
+        # Avoid probing offline/network roots in the request path. Availability
+        # comes from the last completed scan, which already handles timeouts
+        # and inaccessible roots as ingestion diagnostics.
+        "available_source_directories": last_result.get(
+            "available_source_directories"
+        ),
+        "last_scan_new_documents": int(last_result.get("new_documents", 0)),
+        "last_scan_unchanged_sources": int(last_result.get("unchanged_sources", 0)),
+        "last_scan_skipped_sources": int(last_result.get("skipped_sources", 0)),
+        "last_scan_unstable_sources": int(last_result.get("unstable_sources", 0)),
+        "last_scan_failed_sources": int(last_result.get("failed_sources", 0)),
+    })
+    with _maintenance_state_lock:
+        payload.update({
+            "maintenance_enabled": MAINTENANCE_ENABLED,
+            "last_maintenance_at": _maintenance_state.last_run_at,
+            "next_maintenance_at": _maintenance_state.next_run_at,
+            "last_integrity_check_at": _maintenance_state.last_integrity_check_at,
+            "last_integrity_result": _maintenance_state.last_integrity_result,
+            "last_compaction_at": _maintenance_state.last_compaction_at,
+            "last_compaction_reclaimed_bytes": _maintenance_state.last_compaction_reclaimed_bytes,
+            "last_checkpoint": dict(_maintenance_state.last_checkpoint or {}),
+            "last_maintenance_error": _maintenance_state.last_error,
+        })
+    payload.update(_database_storage_metrics())
     # Report the process and system separately from the vector-cache estimate.
     payload.update(_get_process_memory_metrics())
     if last_error:
@@ -3021,37 +3596,329 @@ def health() -> dict:
     return payload
 
 
-@app.post("/reindex")
-def reindex(force: bool = False):
-    if not _ingest_lock.acquire(blocking=False):
-        cache_gen, _dirty, _err = get_active_cache()
-        return JSONResponse(
-            status_code=409,
-            content={
-                "status": "busy",
-                "message": "A reindex operation is already running.",
-                "cache_generation": cache_gen.generation if cache_gen else None,
-            },
+def _database_storage_metrics() -> dict:
+    """Return cheap, read-only SQLite file metrics for local diagnostics."""
+    wal_path = Path(f"{DATABASE_FILE}-wal")
+    metrics = {
+        "database_size_bytes": _file_size_or_zero(DATABASE_FILE),
+        "database_wal_size_bytes": _file_size_or_zero(wal_path),
+        "database_journal_mode": "unknown",
+        "database_page_count": None,
+        "database_freelist_pages": None,
+        "database_freelist_ratio": None,
+    }
+    try:
+        with closing(connect_db(read_only=True)) as db:
+            metrics["database_journal_mode"] = str(
+                db.execute("PRAGMA journal_mode").fetchone()[0]
+            ).lower()
+            page_count = int(db.execute("PRAGMA page_count").fetchone()[0])
+            free_pages = int(db.execute("PRAGMA freelist_count").fetchone()[0])
+            metrics["database_page_count"] = page_count
+            metrics["database_freelist_pages"] = free_pages
+            metrics["database_freelist_ratio"] = (
+                free_pages / page_count if page_count else 0.0
+            )
+    except (OSError, sqlite3.Error):
+        log.debug("Could not read SQLite storage metrics", exc_info=True)
+    return metrics
+
+
+def _run_database_maintenance() -> dict:
+    """Checkpoint, check integrity and compact only when substantial space is free.
+
+    Caller must hold _ingest_lock so no import/reindex can mutate the database
+    during VACUUM. Reads from chat requests remain supported by SQLite WAL mode.
+    """
+    if not MAINTENANCE_ENABLED:
+        return {"status": "disabled"}
+
+    now = time.monotonic()
+    with _maintenance_state_lock:
+        last_run = _maintenance_state.last_run_monotonic
+        if last_run is not None and now - last_run < MAINTENANCE_INTERVAL_SECONDS:
+            return {"status": "not_due"}
+        _maintenance_state.last_run_monotonic = now
+        _maintenance_state.last_run_at = _utc_now_iso()
+        _maintenance_state.next_run_at = datetime.fromtimestamp(
+            time.time() + MAINTENANCE_INTERVAL_SECONDS, timezone.utc
+        ).isoformat(timespec="seconds")
+        _maintenance_state.last_error = None
+        last_integrity = _maintenance_state.last_integrity_monotonic
+        integrity_due = (
+            last_integrity is None
+            or now - last_integrity >= INTEGRITY_CHECK_INTERVAL_SECONDS
         )
 
+    result = {"status": "complete", "compacted": False, "reclaimed_bytes": 0}
+    db = None
     try:
-        ingest_result = import_documents(force=force)
+        db = connect_db(read_only=False)
+        wal_path = Path(f"{DATABASE_FILE}-wal")
+        wal_size_before = _file_size_or_zero(wal_path)
+        checkpoint_row = db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        checkpoint = {
+            "busy": int(checkpoint_row[0]),
+            "log_frames": int(checkpoint_row[1]),
+            "checkpointed_frames": int(checkpoint_row[2]),
+            "truncate_attempted": False,
+            "wal_size_before_bytes": wal_size_before,
+            "wal_size_after_bytes": wal_size_before,
+            "wal_truncated_bytes": 0,
+        } if checkpoint_row else None
+        page_count = int(db.execute("PRAGMA page_count").fetchone()[0])
+        free_pages = int(db.execute("PRAGMA freelist_count").fetchone()[0])
+        page_size = int(db.execute("PRAGMA page_size").fetchone()[0])
+        free_bytes = free_pages * page_size
+        free_ratio = free_pages / page_count if page_count else 0.0
+
+        integrity_result = "not_due"
+        if integrity_due:
+            integrity_rows = db.execute("PRAGMA quick_check(1)").fetchall()
+            integrity_result = "ok" if len(integrity_rows) == 1 and integrity_rows[0][0] == "ok" else "failed"
+            with _maintenance_state_lock:
+                _maintenance_state.last_integrity_check_at = _utc_now_iso()
+                _maintenance_state.last_integrity_monotonic = now
+                _maintenance_state.last_integrity_result = integrity_result
+            if integrity_result != "ok":
+                result["status"] = "integrity_failed"
+                result["integrity_result"] = integrity_result
+                result["free_bytes"] = free_bytes
+                with _maintenance_state_lock:
+                    _maintenance_state.last_error = "SQLite quick_check did not return ok."
+                    # Retry a failed integrity check at the next maintenance
+                    # pass instead of suppressing rechecks for a full week.
+                    _maintenance_state.last_integrity_monotonic = None
+                    _maintenance_state.last_run_monotonic = None
+                log.error("SQLite integrity check reported a problem; compaction was skipped.")
+                return result
+
+        with _maintenance_state_lock:
+            prior_integrity_result = _maintenance_state.last_integrity_result
+        if not integrity_due and prior_integrity_result != "ok":
+            result.update({
+                "status": "integrity_recheck_required",
+                "integrity_result": prior_integrity_result,
+                "compaction_reason": "previous_integrity_check_not_successful",
+                "free_bytes": free_bytes,
+            })
+            log.error("SQLite compaction remains disabled until a successful integrity check completes.")
+            return result
+
+        # A passive checkpoint can copy every committed frame into the main
+        # database while leaving a large WAL file allocated on disk. Reclaim
+        # that sidecar space only when SQLite confirms that every frame was
+        # checkpointed and no reader made the checkpoint busy. If a reader is
+        # holding an older snapshot, leave the WAL untouched for a later pass.
+        wal_truncated = False
+        if (
+            checkpoint is not None
+            and checkpoint["busy"] == 0
+            and checkpoint["log_frames"] == checkpoint["checkpointed_frames"]
+        ):
+            checkpoint["truncate_attempted"] = True
+            try:
+                truncate_row = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                truncate_busy = int(truncate_row[0]) if truncate_row else 1
+                truncate_log_frames = int(truncate_row[1]) if truncate_row else -1
+                truncate_checkpointed_frames = int(truncate_row[2]) if truncate_row else -1
+                wal_size_after = _file_size_or_zero(wal_path)
+                wal_truncated = (
+                    truncate_busy == 0
+                    and truncate_log_frames == 0
+                    and truncate_checkpointed_frames == 0
+                    and wal_size_after < wal_size_before
+                )
+                checkpoint.update({
+                    "truncate_busy": truncate_busy,
+                    "truncate_log_frames": truncate_log_frames,
+                    "truncate_checkpointed_frames": truncate_checkpointed_frames,
+                    "wal_size_after_bytes": wal_size_after,
+                    "wal_truncated_bytes": max(0, wal_size_before - wal_size_after),
+                })
+            except sqlite3.OperationalError as exc:
+                # A new reader may appear between the passive and truncate
+                # checkpoints. That is not a maintenance failure; retry later.
+                checkpoint["truncate_error"] = type(exc).__name__
+                checkpoint["wal_size_after_bytes"] = _file_size_or_zero(wal_path)
+                log.debug("WAL truncation was deferred (%s).", type(exc).__name__)
+
+        should_compact = (
+            free_bytes >= COMPACT_MIN_FREE_MB * 1024 * 1024
+            and free_ratio >= COMPACT_MIN_FREE_RATIO
+        )
+        if should_compact:
+            # A TRUNCATE checkpoint may be busy while readers hold snapshots;
+            # never force readers off. Avoid repeating it if the safe pass above
+            # has already reclaimed the WAL sidecar.
+            if not wal_truncated:
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                db.commit()
+            before_size = _file_size_or_zero(DATABASE_FILE)
+            db.execute("VACUUM")
+            after_size = _file_size_or_zero(DATABASE_FILE)
+            reclaimed = max(0, before_size - after_size)
+            result.update({"compacted": True, "reclaimed_bytes": reclaimed})
+            with _maintenance_state_lock:
+                _maintenance_state.last_compaction_at = _utc_now_iso()
+                _maintenance_state.last_compaction_reclaimed_bytes = reclaimed
+            log.info(
+                "SQLite compaction completed; reclaimed %.1f MiB.",
+                reclaimed / (1024 * 1024),
+            )
+        else:
+            result["compaction_reason"] = "below_configured_free_space_threshold"
+            log.debug(
+                "SQLite compaction not needed (free_space=%.1f MiB, free_ratio=%.1f%%).",
+                free_bytes / (1024 * 1024), free_ratio * 100,
+            )
+
+        result.update({
+            "integrity_result": integrity_result,
+            "free_bytes_before_maintenance": free_bytes,
+            "free_ratio_before_maintenance": free_ratio,
+            "checkpoint": checkpoint,
+        })
+        with _maintenance_state_lock:
+            _maintenance_state.last_checkpoint = checkpoint
+        log.info(
+            "SQLite maintenance complete: checkpointed %s/%s WAL frame(s); integrity %s; free pages %.1f MiB (%.1f%%); compaction %s.",
+            checkpoint["checkpointed_frames"] if checkpoint else 0,
+            checkpoint["log_frames"] if checkpoint else 0,
+            integrity_result,
+            free_bytes / (1024 * 1024),
+            free_ratio * 100,
+            "performed" if result.get("compacted") else "not needed",
+        )
+        return result
+    except Exception as exc:
+        with _maintenance_state_lock:
+            _maintenance_state.last_error = type(exc).__name__
+            # Allow the independent scheduler to retry a transient failure.
+            _maintenance_state.last_run_monotonic = None
+        log.warning("SQLite maintenance did not complete (%s).", type(exc).__name__)
+        result.update({"status": "failed", "error": type(exc).__name__})
+        return result
+    finally:
+        if db is not None:
+            db.close()
+
+
+def _execute_scheduled_maintenance() -> dict:
+    """Run one maintenance pass without overlapping ingestion or another pass."""
+    if not _ingest_lock.acquire(blocking=False):
+        return {"status": "busy"}
+    try:
+        result = _run_database_maintenance()
+        if result.get("status") == "complete":
+            result.update(_database_storage_metrics())
+        return result
+    finally:
+        _ingest_lock.release()
+
+
+async def _automatic_maintenance_loop(
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Maintain SQLite independently of corpus scan frequency or enablement."""
+    if not MAINTENANCE_ENABLED:
+        log.info("Scheduled SQLite maintenance is disabled in lantern_kb.json.")
+        return
+
+    log.info(
+        "Scheduled SQLite maintenance enabled; check interval %d second(s).",
+        MAINTENANCE_INTERVAL_SECONDS,
+    )
+    # Give the startup corpus scan first access to the ingestion lock. The
+    # maintenance timer then checks shortly afterwards, independently of the
+    # corpus polling interval and even when automatic scanning is disabled.
+    initial_delay = min(60, MAINTENANCE_INTERVAL_SECONDS)
+    next_due = time.monotonic() + initial_delay
+    initial_next_run_at = datetime.fromtimestamp(
+        time.time() + initial_delay, timezone.utc
+    ).isoformat(timespec="seconds")
+    with _maintenance_state_lock:
+        _maintenance_state.next_run_at = initial_next_run_at
+    while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
+        delay = max(0.0, next_due - time.monotonic())
+        if delay:
+            wait_slice = min(delay, MAX_BACKGROUND_WAIT_SECONDS)
+            if stop_event is None:
+                await asyncio.sleep(wait_slice)
+            else:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_slice)
+                except asyncio.TimeoutError:
+                    pass
+        if _shutdown_event.is_set() or (stop_event and stop_event.is_set()):
+            break
+
+        try:
+            result = await asyncio.to_thread(_execute_scheduled_maintenance)
+        except Exception as exc:
+            log.warning(
+                "Scheduled SQLite maintenance failed (%s); it will retry later.",
+                type(exc).__name__,
+            )
+            delay_after = min(60, MAINTENANCE_INTERVAL_SECONDS)
+        else:
+            if result.get("status") == "busy":
+                delay_after = min(60, MAINTENANCE_INTERVAL_SECONDS)
+                log.debug("Scheduled SQLite maintenance deferred because ingestion is active.")
+            elif result.get("status") in {"failed", "integrity_failed", "integrity_recheck_required"}:
+                delay_after = min(300, MAINTENANCE_INTERVAL_SECONDS)
+            elif result.get("status") == "not_due":
+                with _maintenance_state_lock:
+                    last_run = _maintenance_state.last_run_monotonic
+                elapsed = (
+                    time.monotonic() - last_run
+                    if last_run is not None
+                    else MAINTENANCE_INTERVAL_SECONDS
+                )
+                delay_after = max(0.1, MAINTENANCE_INTERVAL_SECONDS - elapsed)
+            else:
+                delay_after = MAINTENANCE_INTERVAL_SECONDS
+
+        next_due = time.monotonic() + delay_after
+        next_run_at = datetime.fromtimestamp(
+            time.time() + delay_after, timezone.utc
+        ).isoformat(timespec="seconds")
+        with _maintenance_state_lock:
+            _maintenance_state.next_run_at = next_run_at
+
+
+def _execute_reindex(*, force: bool = False, automatic: bool = False) -> dict | None:
+    """Shared manual/automatic ingestion path with one non-overlap guard."""
+    trigger = "automatic" if automatic else "manual"
+    if not _ingest_lock.acquire(blocking=False):
+        return None
+
+    started_at = _utc_now_iso()
+    with _scan_state_lock:
+        _scan_state.started_at = started_at
+        _scan_state.last_trigger = trigger
+        _scan_state.last_status = "running"
+
+    try:
+        if automatic:
+            ingest_result = import_documents(
+                force=force,
+                verify_unchanged_content=False,
+                automatic=True,
+            )
+        else:
+            # Keep the historical call signature for integrations and tests
+            # that wrap import_documents(force=...).
+            ingest_result = import_documents(force=force)
         raise_if_shutting_down()
         published = False
 
         indexing_incomplete = ingest_result.get("indexing_failures", 0) > 0
         if indexing_incomplete:
-            # SQLite contains durable but incompletely indexed knowledge. Keep
-            # the old generation available, but report degraded readiness until
-            # a later reindex repairs the missing embeddings.
             mark_cache_dirty(
                 "Ingestion left one or more documents incompletely indexed."
             )
         else:
-            # Source extraction failures do not invalidate a cache when they
-            # made no corresponding change to SQLite. If other documents were
-            # successfully registered/backfilled, their dirty state still
-            # triggers a rebuild even when an unrelated source failed.
             cache_gen, dirty, _err = get_active_cache()
             needs_rebuild = (
                 force
@@ -3063,38 +3930,148 @@ def reindex(force: bool = False):
                 try:
                     rebuild_and_publish_cache(EMBED_MODEL)
                     published = True
-                except Exception as exc:
+                except Exception:
                     err = "Cache is not ready; see local LanternKB logs for details."
                     record_cache_error(err)
                     log.exception("Cache rebuild failed after ingestion; retaining previous cache.")
                     ingest_result["cache_error"] = err
 
         cache_gen, dirty, last_error = get_active_cache()
-        model_matches = (
-            cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
-        )
-        ingest_result.update(
-            {
-                "cache_published": published,
-                "cache_ready": (
-                    cache_gen is not None and model_matches and not dirty
-                ),
-                "cache_readiness": (
-                    "ready"
-                    if cache_gen is not None and model_matches and not dirty
-                    else "degraded"
-                ),
-                "cache_generation": cache_gen.generation if cache_gen else None,
-                "cache_model": cache_gen.embedding_model if cache_gen else None,
-                "cache_dirty": dirty or (cache_gen is not None and not model_matches),
-            }
-        )
+        model_matches = cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+        cache_ready = cache_gen is not None and model_matches and not dirty
+        ingest_result.update({
+            "cache_published": published,
+            "cache_ready": cache_ready,
+            "cache_readiness": "ready" if cache_ready else "degraded",
+            "cache_generation": cache_gen.generation if cache_gen else None,
+            "cache_model": cache_gen.embedding_model if cache_gen else None,
+            "cache_dirty": dirty or (cache_gen is not None and not model_matches),
+        })
         if last_error and "cache_error" not in ingest_result:
-            ingest_result["cache_error"] = (
-                "Cache is not ready; see local LanternKB logs for details."
-            )
+            ingest_result["cache_error"] = "Cache is not ready; see local LanternKB logs for details."
 
-        return JSONResponse(ingest_result)
+        maintenance_result = _run_database_maintenance()
+        ingest_result["maintenance"] = maintenance_result
+        ingest_result.update(_database_storage_metrics())
+        completed_at = _utc_now_iso()
+        with _scan_state_lock:
+            _scan_state.completed_at = completed_at
+            _scan_state.last_result = dict(ingest_result)
+            _scan_state.total_scans += 1
+            _scan_state.last_status = str(ingest_result.get("status", "unknown"))
+            if ingest_result.get("failed_sources", 0) or not cache_ready:
+                _scan_state.consecutive_failures += 1
+            else:
+                _scan_state.consecutive_failures = 0
+
+        changed = bool(
+            ingest_result.get("new_documents")
+            or ingest_result.get("backfilled_documents")
+            or ingest_result.get("backfilled_chunks")
+            or published
+            or maintenance_result.get("compacted")
+        )
+        if automatic and not changed and ingest_result.get("failed_sources", 0) == 0:
+            log.debug(
+                "Automatic corpus scan complete: %s documents, %s chunks; no changes.",
+                ingest_result.get("documents_in_database", 0),
+                ingest_result.get("searchable_chunks", 0),
+            )
+        else:
+            log.info(
+                "Corpus scan (%s): %s new, %s unchanged, %s skipped, %s unstable, "
+                "%s failed; database has %s documents / %s searchable chunks; cache %s.",
+                trigger,
+                ingest_result.get("new_documents", 0),
+                ingest_result.get("unchanged_sources", 0),
+                ingest_result.get("skipped_sources", 0),
+                ingest_result.get("unstable_sources", 0),
+                ingest_result.get("failed_sources", 0),
+                ingest_result.get("documents_in_database", 0),
+                ingest_result.get("searchable_chunks", 0),
+                "ready" if cache_ready else "degraded",
+            )
+        if maintenance_result.get("status") == "failed":
+            log.warning("Database maintenance reported a recoverable issue; chat service remains available.")
+        return ingest_result
+    except ServiceShuttingDown:
+        with _scan_state_lock:
+            _scan_state.last_status = "stopping"
+        raise
+    except Exception:
+        with _scan_state_lock:
+            _scan_state.completed_at = _utc_now_iso()
+            _scan_state.total_scans += 1
+            _scan_state.last_status = "failed"
+            _scan_state.consecutive_failures += 1
+        raise
+    finally:
+        _ingest_lock.release()
+
+
+async def _automatic_scan_loop(
+    application: FastAPI, stop_event: asyncio.Event | None = None
+) -> None:
+    """Run one scan at a time, scheduling the next interval after completion."""
+    if not AUTO_SCAN_ENABLED:
+        log.info("Automatic corpus scanning is disabled in lantern_kb.json.")
+        return
+
+    interval = AUTO_SCAN_INTERVAL_SECONDS
+    log.info(
+        "Automatic corpus scanning enabled; checking %d configured folder(s) every %d second(s).",
+        len(_document_source_roots()), interval,
+    )
+    next_due = time.monotonic()  # Initial scan happens promptly after service startup.
+    while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
+        delay = max(0.0, next_due - time.monotonic())
+        if delay:
+            wait_slice = min(delay, MAX_BACKGROUND_WAIT_SECONDS)
+            if stop_event is None:
+                await asyncio.sleep(wait_slice)
+            else:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_slice)
+                except asyncio.TimeoutError:
+                    pass
+        if _shutdown_event.is_set() or (stop_event and stop_event.is_set()):
+            break
+
+        try:
+            result = await asyncio.to_thread(_execute_reindex, force=False, automatic=True)
+            if result is None:
+                with _scan_state_lock:
+                    _scan_state.last_status = "busy"
+                log.debug("Automatic corpus scan skipped because another reindex is active.")
+        except ServiceShuttingDown:
+            break
+        except Exception as exc:
+            # _execute_reindex records failures for both manual and scheduled
+            # scans. Do not increment the counters again in this scheduler.
+            log.warning("Automatic corpus scan failed (%s); it will retry at the next interval.", type(exc).__name__)
+        next_due = time.monotonic() + interval
+        next_scan_at = datetime.fromtimestamp(
+            time.time() + interval, timezone.utc
+        ).isoformat(timespec="seconds")
+        with _scan_state_lock:
+            _scan_state.next_scan_at = next_scan_at
+
+
+@app.post("/reindex")
+def reindex(force: bool = False):
+    try:
+        result = _execute_reindex(force=force, automatic=False)
+        if result is None:
+            cache_gen, _dirty, _err = get_active_cache()
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "status": "busy",
+                    "message": "A reindex operation is already running.",
+                    "cache_generation": cache_gen.generation if cache_gen else None,
+                },
+            )
+        return JSONResponse(result)
     except ServiceShuttingDown:
         raise
     except Exception as exc:
@@ -3103,8 +4080,6 @@ def reindex(force: bool = False):
             status_code=502,
             detail="Import failed; see local LanternKB logs for details.",
         ) from exc
-    finally:
-        _ingest_lock.release()
 
 
 @app.get("/v1/models")

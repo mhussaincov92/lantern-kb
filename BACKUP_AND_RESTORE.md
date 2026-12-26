@@ -201,8 +201,9 @@ has passed those checks.
 ## Recovery rules
 
 - If the original documents are still available but the SQLite database is
-  lost, configure `paths.documents_directory` to the source folder, create a
-  fresh database, and run `POST /reindex`.
+  lost, configure `paths.document_directories` to the source folders (or use
+  the legacy `paths.documents_directory` setting), create a fresh database,
+  and run `POST /reindex`.
 - If the original documents have also been lost, restore SQLite from a verified
   backup. The database preserves all knowledge that had been imported.
 - Moving or deleting the documents folder must never be treated as a reason to

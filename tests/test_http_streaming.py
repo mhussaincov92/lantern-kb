@@ -1054,7 +1054,9 @@ class UpstreamStreamingTests(unittest.TestCase):
             application = SimpleNamespace(state=SimpleNamespace())
             with patch.object(kb, "initialise_database"), patch.object(
                 kb, "rebuild_and_publish_cache"
-            ), patch.object(kb, "OLLAMA_READ_TIMEOUT", 0.125):
+            ), patch.object(kb, "OLLAMA_READ_TIMEOUT", 0.125), patch.object(
+                kb, "AUTO_SCAN_ENABLED", False
+            ):
                 async with kb.app_lifespan(application):
                     client = application.state.ollama_client
                     self.assertFalse(client.is_closed)
@@ -1167,7 +1169,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                 kb, "rebuild_and_publish_cache"
             ), patch.object(session, "post", side_effect=blocking_post), patch.object(
                 kb, "get_http_session", return_value=session
-            ):
+            ), patch.object(kb, "AUTO_SCAN_ENABLED", False):
                 async with kb.app_lifespan(application):
                     worker = asyncio.create_task(
                         asyncio.to_thread(kb.embed_text, "active document chunk")

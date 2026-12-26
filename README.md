@@ -9,7 +9,7 @@ This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
 - `lantern_knowledge.sqlite3` — authoritative SQLite knowledge store, created automatically at the configured path.
-- The document source folder — defaults to `docs/`, but can be set to any accessible folder in the JSON configuration.
+- The document source folders — default to `docs/`, with one or more accessible folders configurable in the JSON file.
 
 Development-only files such as tests, `pyproject.toml`, and the retired comparison copy are not part of the three-file runtime.
 
@@ -53,8 +53,9 @@ uv run pyinstaller --noconfirm --clean --onefile --name LanternKB lantern_kb.py
 The executable is written to `dist\\LanternKB.exe`. Run it from the folder
 where you want its external configuration and database to live. On first
 launch it creates `lantern_kb.json` beside the executable; the configured
-SQLite database is created at its independently configured path. The source
-documents remain wherever `paths.documents_directory` points.
+SQLite database is created at its independently configured path. Source
+documents remain in the folders listed by `paths.document_directories` (or the
+legacy `paths.documents_directory` setting).
 
 PyInstaller builds are platform-specific: create the Windows executable on
 Windows. The current `fix/reindex-cache-readiness` branch has passed the
@@ -89,14 +90,17 @@ Put supported documents in `docs/`:
 - `.html`, `.htm` — readable page text, title and headings
 - `.epub` — book metadata and chapter content in the publication's reading order
 
-The service does **not** scan or import documents at startup or during chat.
-Explicit reindex considers regular supported files under the configured source
-folder. Source files default to a 64 MiB maximum, and extracted text from any one
+The service starts a background corpus scan after loading the existing SQLite
+cache. It monitors every configured source folder on the configured interval;
+manual `/reindex` is also available for an immediate verification scan. The
+scanner considers regular supported files under each configured root. Source
+files default to a 64 MiB maximum, and extracted text from any one
 document is separately limited to 64 MiB. The extracted-text budget is enforced
 while processing PDF pages, EPUB chapters, DOCX paragraphs/tables, CSV rows and
 HTML text; configure `ingestion.max_extracted_text_bytes` or
 `LANTERN_KB_MAX_EXTRACTED_TEXT_BYTES` to choose a limit from 1 MiB to 256 MiB. It skips symbolic-link files, linked directories, Windows junctions and
-other reparse points, and refuses paths that resolve outside that folder.
+other reparse points, and refuses paths that resolve outside the folder that
+provided each source path.
 Individual source files are limited to 64 MiB by default; oversized files are
 counted as skipped rather than read or imported. Configure
 `ingestion.max_file_bytes` or `LANTERN_KB_MAX_DOCUMENT_BYTES` to use a limit
@@ -108,7 +112,8 @@ Startup loads the active embedding model's vectors from SQLite into a validated,
 read-only in-memory cache. Ordinary chat embeds only the incoming query and
 scores it against that cache.
 
-New or changed files become searchable only after an explicit reindex:
+New or changed files are picked up automatically by the background scanner.
+Run an immediate manual scan at any time:
 
 ```powershell
 Invoke-RestMethod -Method Post http://127.0.0.1:8080/reindex
@@ -130,7 +135,7 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 
 - Extracted text and embeddings are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
 - SQLite retains the imported extracted text, chunk metadata, and embeddings. After a successful import, the original file is not needed for searching; deleting or moving it does not remove that knowledge.
-- If the SQLite database is lost while the original source documents are still available, point `documents_directory` at those files, initialise a fresh database, and run `/reindex` to rebuild the knowledge store and embeddings.
+- If the SQLite database is lost while the original source documents are still available, point `document_directories` (or legacy `documents_directory`) at those files, initialise a fresh database, and run `/reindex` to rebuild the knowledge store and embeddings.
 - If the original source documents are lost or erased, SQLite remains the source of truth for everything already imported. Do not clear, recreate, or overwrite the database merely because the source folder is missing.
 - Removing a file from `docs/` does **not** delete its imported knowledge.
 - Identical extracted text is stored only once, even if it is imported from
@@ -186,7 +191,8 @@ discovered catalogue during the cache backoff window; if no successful
 catalogue exists, the endpoint returns HTTP 502 rather than inventing models.
 
 Query embeddings now use the same cancellable async client. Synchronous Requests
-sessions remain for document-embedding work during explicit reindexing; those
+sessions remain for document-embedding work during automatic scans and manual
+reindexing; those
 sessions are registered and closed during application shutdown.
 
 Both embedding paths request identity-encoded responses and enforce a 1 MiB
@@ -204,7 +210,10 @@ they do not contact Ollama or the live knowledge database.
 ## Cache and reindex behaviour
 
 - SQLite is the authoritative knowledge store; the in-memory vector cache is disposable and rebuilt from SQLite at startup.
-- `/reindex` is the only route that scans `docs/`, imports changed files, or backfills missing embeddings.
+- The background corpus scanner checks every configured `paths.document_directories` folder; explicit `POST /reindex` remains available for an immediate scan and content-hash verification.
+- Automatic scans use file size and modification time to avoid reopening unchanged files. Changed/new files are checked for stability before extraction and checked again after extraction. An unstable file is deferred to a later scan instead of indexing a partial copy.
+- Automatic scans and manual `/reindex` share the same non-blocking ingestion lock. If another scan is active, the new request is rejected with HTTP 409 or the scheduled scan is skipped until its next interval; overlapping ingestion/cache publication is not allowed.
+- Automatic scans run promptly after startup, then schedule the next check after the prior scan has completed plus the configured interval. The default interval is 300 seconds (five minutes).
 - Concurrent `/reindex` requests are rejected with HTTP 409 rather than waiting behind another ingestion run.
 - Reindex API errors keep their HTTP status and JSON fields but return generic diagnostic text; detailed exception paths and source filenames remain in the local LanternKB server logs, not in the response sent over the network. The `database` field in reindex and health responses contains only the database filename, not its absolute path.
 - A replacement cache is published only after ingestion completes without partial failures and the complete replacement validates. A failed rebuild leaves the previous cache generation in service and reports it as dirty.
@@ -213,18 +222,36 @@ they do not contact Ollama or the live knowledge database.
 
 ## Configuration
 
-Edit `lantern_kb.json`; restart LanternKB after changing it. Document and database paths are independent. For example:
+Edit `lantern_kb.json`; restart LanternKB after changing it. Document and database paths are independent. Multiple source folders can be configured:
 
 ```json
 {
   "paths": {
-    "documents_directory": "C:\\Users\\YourName\\Documents",
+    "document_directories": [
+      "docs",
+      "C:\\Users\\YourName\\Documents",
+      "D:\\Research"
+    ],
     "database_file": "C:\\LanternKB\\lantern_knowledge.sqlite3"
+  },
+  "ingestion": {
+    "auto_scan_enabled": true,
+    "scan_interval_seconds": 300,
+    "file_stability_check_seconds": 0.5
+  },
+  "maintenance": {
+    "enabled": true,
+    "interval_seconds": 86400,
+    "integrity_check_interval_seconds": 604800,
+    "compact_min_free_mb": 128,
+    "compact_min_free_ratio": 0.2
   }
 }
 ```
 
-Absolute Windows paths such as `C:\Docs`, `C:\Documents`, and `C:\Users\YourName\Docs` are supported. Relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a server-side Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file. Set `LANTERN_KB_API_KEY` to require a Bearer token from every client calling the proxy's HTTP API. These are separate credentials: the proxy access key is never sent to an upstream provider, and `UPSTREAM_API_KEY` takes precedence for upstream requests.
+`paths.document_directories` accepts one or more filesystem paths. The legacy `paths.documents_directory` string remains supported when the new array is absent. `DOCS_DIR` remains a single-folder environment override. Absolute Windows paths are supported; relative paths are resolved from the application directory. Environment variables such as `%USERPROFILE%` and `~` are expanded. A folder that is unavailable (for example, an unplugged drive or disconnected share) is skipped and reported while the other configured folders continue to be scanned. LanternKB creates its conventional default `docs` folder when needed, but it does not create missing additional folders: a typo or disconnected drive is reported instead of silently becoming an empty directory. A missing or deleted source folder never deletes already imported SQLite knowledge.
+
+The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a server-side Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file. Set `LANTERN_KB_API_KEY` to require a Bearer token from every client calling the proxy's HTTP API. These are separate credentials: the proxy access key is never sent to an upstream provider, and `UPSTREAM_API_KEY` takes precedence for upstream requests.
 
 Lantern already has an optional API-key field in its server settings. When `LANTERN_KB_API_KEY` is enabled, enter that key there and add the proxy manually; automatic network discovery does not authenticate probes. When proxy authentication is disabled, a client Bearer token may be forwarded to an explicitly configured compatible chat/model-list endpoint if no server-side upstream key is set. Client keys are never forwarded to the default local Ollama endpoints. Model discovery using individual client keys bypasses the shared model-list cache so one provider account's catalogue is not served to another. With neither key configured, the proxy remains open as before.
 
@@ -234,14 +261,32 @@ Incoming `POST /v1/chat/completions` bodies are limited to 32 MiB by default. Th
 
 The proxy allows two concurrent chat requests by default. A slot is acquired before the request body is read and remains held until the non-streaming response finishes or the SSE stream completes/is cancelled. Additional chats wait without buffering their request bodies. Configure `server.max_concurrent_chats` or `LANTERN_KB_MAX_CONCURRENT_CHATS` to select 1–16 simultaneous chats. This is a proxy-side limit; it does not change the Lantern request format or the upstream streaming protocol. When an upstream chat request fails, both streaming and non-streaming paths return the HTTP status without downloading the upstream error body. Successful streaming and successful non-streaming JSON responses retain their existing behaviour. Model discovery reads at most 4 MiB of uncompressed upstream JSON; successful non-streaming chat responses read at most 16 MiB. Both request identity encoding and check actual streamed bytes as well as declared length before JSON parsing. The SSE streaming chat path remains streamed.
 
-Changing the document source directory never deletes previously imported SQLite records. SQLite remains authoritative even when the configured source directory is empty, moved, or erased. If the database itself is lost but the original documents still exist, point `documents_directory` at them and run `/reindex` to rebuild the database. Changing `database_file` points the service at a different database; it does not move or copy the old database. Treat that as selecting a different knowledge store, not as a routine path change.
+Changing the document source directories never deletes previously imported SQLite records. SQLite remains authoritative even when a configured folder is empty, moved, disconnected, or erased. If the database itself is lost but the original documents still exist, point `document_directories` at them and run `/reindex` to rebuild the database. Changing `database_file` points the service at a different database; it does not move or copy the old database. Treat that as selecting a different knowledge store, not as a routine path change.
+
+### Automatic corpus scanning and maintenance
+
+- `ingestion.auto_scan_enabled` enables the background scanner (default `true`). Set it to `false` to return to manual-only ingestion.
+- `ingestion.scan_interval_seconds` is the delay after a completed scan before the next scheduled scan (default `300`; minimum `1`; maximum `2147483647`). A one-second setting is accepted but does not interrupt an active scan; the next scan starts only after the previous one completes.
+- `ingestion.file_stability_check_seconds` is the one-time sampling window used to detect files that are still being copied (default `0.5`; range `0` to `30`). The scanner samples all discovered source files, waits once, then compares their size and modification time. It also checks each file again after extraction. Unstable files are deferred.
+- Automatic scans use metadata to skip unchanged files quickly. Manual `/reindex` continues to extract and hash content even when size and modification time are unchanged, so it can detect a rewrite that preserved filesystem metadata.
+- The console prints a startup summary and meaningful scan/cache/maintenance changes. Unchanged scheduled scans are logged at DEBUG level rather than filling the command window. Warnings and failures remain visible.
+- `/health` reports scan start/completion/next-run times, source-folder availability from the last completed scan, last scan counters, cache readiness/generation, SQLite and WAL sizes, journal mode, free-page ratio, last and next maintenance times, last integrity check, checkpoint information, and compaction history. It does not expose configured absolute source-folder paths or probe potentially disconnected shares while answering health requests.
+- `maintenance.enabled` toggles SQLite maintenance (default `true`). `maintenance.interval_seconds` defaults to one day and has a minimum of 60 seconds. Maintenance has its own background schedule, independent of corpus scanning, so it still runs when automatic scanning is disabled or configured for a long interval. Each pass attempts a passive WAL checkpoint and runs `PRAGMA quick_check(1)` at the configured integrity interval (default seven days). If every WAL frame has been checkpointed and no reader is blocking it, the maintenance pass also truncates the now-redundant WAL sidecar to reclaim disk space; an active reader defers truncation until a later pass.
+- SQLite `VACUUM` is only attempted when the free-page list contains at least `maintenance.compact_min_free_mb` MiB (default `128`) and at least `maintenance.compact_min_free_ratio` of the database pages (default `0.2`, or 20%). Maintenance runs while the ingestion lock is held, never during another ingestion/cache build. It is not run after every scan, and it is skipped if the integrity check fails. A checkpoint or compaction failure is reported but does not take the chat service offline.
+
+At startup the command window reports the current corpus size, configured folder count, database and WAL sizes, embedding-cache readiness, scan interval, and maintenance policy. Folder availability is reported after the first scan. Each successful scan reports a single summary rather than emitting one INFO line per unchanged document. Scheduled maintenance reports checkpoint, integrity, free-page and compaction results only when a maintenance pass actually runs.
 
 The first run creates `lantern_kb.json` if it is missing. The complete starter
 file is prepared before being published, and the final create-if-absent step is
 atomic: simultaneous first launches cannot overwrite one another's completed
-configuration. An existing configuration is never overwritten. A malformed
-configuration produces a clear startup error instead of silently resetting
-settings. Upstream URLs must be absolute HTTP(S) URLs with a hostname; embedded
+configuration. When a later version introduces new settings, the service merges
+only missing defaults into the existing JSON, preserving custom values and
+unknown extension keys. Before that migration write, it saves the exact previous
+file as `lantern_kb.json.pre-migration-<timestamp>.bak`; it never resets a
+malformed file or guesses at an ambiguous repair. The historical
+`paths.documents_directory` value is migrated into a one-item
+`paths.document_directories` list while preserving the original property.
+Upstream URLs must be absolute HTTP(S) URLs with a hostname; embedded
 URL credentials and fragments are rejected. Empty optional chat/model-list URLs
 select the Ollama defaults. Invalid setting types, non-finite timeout values,
 empty model names, and out-of-range retrieval settings fail at startup rather
@@ -265,13 +310,15 @@ store.
 
 Important configuration fields:
 
-- `paths.documents_directory` — folder scanned by explicit `/reindex`.
+- `paths.document_directories` — one or more folders scanned automatically and by `/reindex`; legacy `paths.documents_directory` remains supported.
 - `paths.database_file` — permanent SQLite database path.
 - `server.host` and `server.port` — listener address and port (defaults `0.0.0.0:8080`).
 - `server.max_chat_request_bytes` — maximum incoming chat request body size in bytes (default `33554432`, or 32 MiB; range 1 MiB to 256 MiB).
 - `server.max_concurrent_chats` — maximum concurrent chat requests (default `2`; range 1–16).
 - `ingestion.max_file_bytes` — maximum size of an individual source document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
 - `ingestion.max_extracted_text_bytes` — maximum UTF-8 text retained from one document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
+- `ingestion.auto_scan_enabled`, `ingestion.scan_interval_seconds`, and `ingestion.file_stability_check_seconds` — automatic scan toggle, interval in seconds, and copy-stability sampling window.
+- `maintenance.enabled`, `maintenance.interval_seconds`, `maintenance.integrity_check_interval_seconds`, `maintenance.compact_min_free_mb`, and `maintenance.compact_min_free_ratio` — guarded WAL/integrity/compaction policy.
 - `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
@@ -306,10 +353,11 @@ These tests use temporary SQLite databases and do not touch the live `C:\\Lanter
 Keep the SQLite database safe: it is the authoritative source of truth for imported knowledge. Keep original source documents as an additional recovery route where possible. If the database is lost but source documents remain, it can be rebuilt by reindexing; if source documents are lost, the SQLite database (and its backups) preserve the imported knowledge. For a clean rebuild, stop the proxy, preserve the existing database under a different filename if you want rollback, initialise a fresh database, and run an explicit `/reindex` against the configured source directory. Check `/health` and test representative questions before switching clients to the rebuilt instance.
 
 
-### Synchronous reindex I/O and shutdown
+### Synchronous ingestion I/O and shutdown
 
-Document-chunk embedding remains synchronous so explicit reindex preserves its
-incremental SQLite transaction and batch-commit behaviour. Its Ollama request
+Document-chunk embedding remains synchronous so automatic and explicit
+reindex operations preserve incremental SQLite transactions and batch-commit
+behaviour. Its Ollama request
 uses a separate connect timeout and the configurable
 `DOCUMENT_EMBED_READ_TIMEOUT` (default 120 seconds). Retry backoff is
 interruptible. During application shutdown, the lifespan handler signals

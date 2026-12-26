@@ -23,6 +23,51 @@ def _hold_database_lock_in_child(database_path, acquired, release):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_scan_interval_accepts_wide_seconds_range_and_rejects_invalid_values(self):
+        for value in (1, 300, 86_400, 2_147_483_647):
+            with self.subTest(value=value):
+                self.assertEqual(kb._validated_scan_interval_seconds(value), value)
+        for value in (True, 0, -1, 1.5, 2_147_483_648):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "ingestion.scan_interval_seconds"):
+                    kb._validated_scan_interval_seconds(value)
+
+    def test_file_stability_window_is_bounded(self):
+        self.assertEqual(kb._validated_stability_check_seconds(0), 0.0)
+        self.assertEqual(kb._validated_stability_check_seconds(0.5), 0.5)
+        self.assertEqual(kb._validated_stability_check_seconds(30), 30.0)
+        for value in (True, -0.1, 30.1, float("inf")):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(RuntimeError, "ingestion.file_stability_check_seconds"):
+                    kb._validated_stability_check_seconds(value)
+
+    def test_maintenance_thresholds_are_bounded(self):
+        self.assertEqual(kb._validated_compaction_thresholds(128, 0.2), (128, 0.2))
+        for values in ((True, 0.2), (15, 0.2), (1_048_577, 0.2), (128, 0.01), (128, 1.0)):
+            with self.subTest(values=values):
+                with self.assertRaises(RuntimeError):
+                    kb._validated_compaction_thresholds(*values)
+
+    def test_boolean_environment_values_are_parsed_explicitly(self):
+        with patch.dict(os.environ, {"TEST_AUTO": "false"}, clear=True):
+            self.assertFalse(kb._boolean_setting("ingestion", "auto_scan_enabled", "TEST_AUTO", True))
+        with patch.dict(os.environ, {"TEST_AUTO": "yes"}, clear=True):
+            self.assertTrue(kb._boolean_setting("ingestion", "auto_scan_enabled", "TEST_AUTO", False))
+        with patch.dict(os.environ, {"TEST_AUTO": "maybe"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "must be a boolean"):
+                kb._boolean_setting("ingestion", "auto_scan_enabled", "TEST_AUTO", True)
+
+    def test_configuration_key_diagnostics_suggest_typos_and_case_without_mutating(self):
+        supplied = {
+            "ingestion": {"scann_interval_seconds": 60, "Auto_Scan_Enabled": False},
+            "paths": {"documents_directory": "docs", "customer_extension": "keep"},
+        }
+        original = json.loads(json.dumps(supplied))
+        warnings = kb._configuration_key_warnings(supplied)
+        self.assertTrue(any("scann_interval_seconds" in item and "scan_interval_seconds" in item for item in warnings))
+        self.assertTrue(any("Auto_Scan_Enabled" in item and "auto_scan_enabled" in item for item in warnings))
+        self.assertEqual(supplied, original)
+
     def test_numeric_settings_reject_boolean_json_values(self):
         with patch.dict(kb.CONFIG, {"server": {"port": True}}, clear=True), patch.dict(
             os.environ, {}, clear=True
@@ -150,6 +195,53 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 )
             self.assertEqual(result, base / "My Documents")
 
+    def test_multiple_document_directories_resolve_and_deduplicate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary) / "application"
+            external = Path(temporary) / "external-documents"
+            with patch.dict(
+                kb.CONFIG,
+                {
+                    "paths": {
+                        "document_directories": [
+                            "local-documents",
+                            str(external),
+                            "local-documents",
+                        ]
+                    }
+                },
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                result = kb._configured_document_directories(base)
+
+            self.assertEqual(
+                result,
+                (base / "local-documents", external),
+            )
+
+    def test_legacy_documents_directory_remains_supported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            with patch.dict(
+                kb.CONFIG,
+                {"paths": {"documents_directory": "legacy-documents"}},
+                clear=True,
+            ), patch.dict(os.environ, {}, clear=True):
+                result = kb._configured_document_directories(base)
+            self.assertEqual(result, (base / "legacy-documents",))
+
+    def test_empty_or_invalid_document_directory_lists_are_rejected(self):
+        invalid_values = ([], ["docs", ""], ["docs", None], 123)
+        for invalid in invalid_values:
+            with self.subTest(invalid=invalid):
+                with patch.dict(
+                    kb.CONFIG,
+                    {"paths": {"document_directories": invalid}},
+                    clear=True,
+                ), patch.dict(os.environ, {}, clear=True):
+                    with self.assertRaisesRegex(RuntimeError, "document_directories"):
+                        kb._configured_document_directories(Path("/tmp"))
+
     def test_environment_document_path_overrides_json(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -183,16 +275,19 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 kb.ensure_config_file()
             self.assertTrue(config_path.is_file())
             created = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(
-                created["paths"]["documents_directory"],
-                "docs",
-            )
+            self.assertEqual(created["paths"]["document_directories"], ["docs"])
             self.assertEqual(created["server"]["port"], 8080)
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
             self.assertEqual(created["server"]["max_concurrent_chats"], 2)
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["ingestion"]["max_extracted_text_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["retrieval"]["max_cache_mb"], 512)
+            self.assertTrue(created["ingestion"]["auto_scan_enabled"])
+            self.assertEqual(created["ingestion"]["scan_interval_seconds"], 300)
+            self.assertEqual(created["ingestion"]["file_stability_check_seconds"], 0.5)
+            self.assertTrue(created["maintenance"]["enabled"])
+            self.assertEqual(created["maintenance"]["interval_seconds"], 86400)
+            self.assertEqual(created["maintenance"]["compact_min_free_mb"], 128)
 
 
     def test_concurrent_first_run_creates_one_complete_config_without_overwrite(self):
@@ -267,14 +362,42 @@ class RuntimeConfigurationTests(unittest.TestCase):
             after_exit.acquire()
             after_exit.release()
 
-    def test_existing_config_is_never_overwritten(self):
+    def test_existing_config_is_migrated_without_overwriting_user_settings(self):
         with tempfile.TemporaryDirectory() as temporary:
             config_path = Path(temporary) / "lantern_kb.json"
-            original = '{"paths": {"documents_directory": "C:/Docs"}}'
+            original = '{"paths": {"documents_directory": "C:/Docs", "database_file": "custom.sqlite3"}, "server": {"port": 9090}}'
             config_path.write_text(original, encoding="utf-8")
             with patch.object(kb, "CONFIG_FILE", config_path):
                 kb.ensure_config_file()
-            self.assertEqual(config_path.read_text(encoding="utf-8"), original)
+                migrated = json.loads(config_path.read_text(encoding="utf-8"))
+                backups = list(Path(temporary).glob("lantern_kb.json.pre-migration-*.bak"))
+                kb.ensure_config_file()
+
+            self.assertEqual(migrated["paths"]["documents_directory"], "C:/Docs")
+            self.assertEqual(migrated["paths"]["document_directories"], ["C:/Docs"])
+            self.assertEqual(migrated["paths"]["database_file"], "custom.sqlite3")
+            self.assertEqual(migrated["server"]["port"], 9090)
+            self.assertTrue(migrated["ingestion"]["auto_scan_enabled"])
+            self.assertEqual(migrated["ingestion"]["scan_interval_seconds"], 300)
+            self.assertTrue(migrated["maintenance"]["enabled"])
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(encoding="utf-8"), original)
+            # A second startup sees a complete config and makes no extra backup.
+            self.assertEqual(len(list(Path(temporary).glob("lantern_kb.json.pre-migration-*.bak"))), 1)
+
+    def test_config_migration_preserves_custom_multi_folder_list_and_unknown_values(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            original = {
+                "paths": {"document_directories": ["docs", "D:/Research"]},
+                "custom_extension": {"keep": "exactly"},
+            }
+            config_path.write_text(json.dumps(original), encoding="utf-8")
+            with patch.object(kb, "CONFIG_FILE", config_path):
+                kb.ensure_config_file()
+            migrated = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(migrated["paths"]["document_directories"], ["docs", "D:/Research"])
+            self.assertEqual(migrated["custom_extension"], {"keep": "exactly"})
 
     def test_absolute_document_path_is_not_rebased(self):
         with tempfile.TemporaryDirectory() as temporary:

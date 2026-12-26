@@ -236,3 +236,4 @@ lantern_knowledge.sqlite3-*
 
 # Local service logs
 *.log
+*.sqlite3.lantern-kb.lock

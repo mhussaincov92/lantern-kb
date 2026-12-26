@@ -91,6 +91,68 @@ class DocumentIngestionTests(unittest.TestCase):
         self.assertIn(docx_text, stored["reference.docx"])
         self.assertIn("Table content | also extracted", stored["reference.docx"])
 
+    def test_multiple_document_roots_are_recursively_imported(self):
+        second_root = self.root / "second-source"
+        nested = second_root / "nested" / "reference"
+        nested.mkdir(parents=True)
+        first_file = self.docs_dir / "first.txt"
+        second_file = nested / "second.md"
+        first_file.write_text("Knowledge from the first configured folder.", encoding="utf-8")
+        second_file.write_text("Knowledge from a nested second configured folder.", encoding="utf-8")
+
+        with patch.object(kb, "DOCS_DIRS", (self.docs_dir, second_root)), patch.object(
+            kb, "DOCS_DIR", self.docs_dir
+        ), patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
+            kb, "embed_text", return_value=self.vector
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["new_documents"], 2)
+        self.assertEqual(result["documents_in_database"], 2)
+        self.assertEqual(result["searchable_chunks"], 2)
+        with kb.database() as db:
+            source_paths = {
+                row["path"]
+                for row in db.execute("SELECT path FROM source_files")
+            }
+        self.assertEqual(source_paths, {str(first_file.resolve()), str(second_file.resolve())})
+
+    def test_unavailable_source_root_does_not_block_other_roots(self):
+        available_file = self.docs_dir / "available.txt"
+        available_file.write_text("This source remains available.", encoding="utf-8")
+        unavailable_root = self.root / "not-a-directory"
+        unavailable_root.write_text("A file occupies this path.", encoding="utf-8")
+
+        with patch.object(kb, "DOCS_DIRS", (self.docs_dir, unavailable_root)), patch.object(
+            kb, "DOCS_DIR", self.docs_dir
+        ), patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
+            kb, "embed_text", return_value=self.vector
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["new_documents"], 1)
+        self.assertEqual(result["documents_in_database"], 1)
+        self.assertEqual(result["failed_sources"], 0)
+        self.assertGreaterEqual(result["skipped_sources"], 1)
+
+    def test_missing_additional_source_is_not_created_and_healthy_roots_still_import(self):
+        available_file = self.docs_dir / "available.txt"
+        available_file.write_text("Healthy source data must still be imported.", encoding="utf-8")
+        missing_root = self.root / "typo-or-disconnected-source"
+
+        with patch.object(kb, "DOCS_DIRS", (self.docs_dir, missing_root)), patch.object(
+            kb, "DOCS_DIR", self.docs_dir
+        ), patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
+            kb, "embed_text", return_value=self.vector
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["new_documents"], 1)
+        self.assertEqual(result["available_source_directories"], 1)
+        self.assertEqual(result["configured_source_directories"], 2)
+        self.assertGreaterEqual(result["skipped_sources"], 1)
+        self.assertFalse(missing_root.exists())
+
     def test_deleted_sources_do_not_prevent_cache_rebuild_or_retrieval(self):
         source = self.docs_dir / "durable.txt"
         expected = "SQLite retains this imported knowledge after the original file is deleted."
@@ -132,7 +194,7 @@ class DocumentIngestionTests(unittest.TestCase):
             kb.DOCS_DIR = missing_dir
             second = kb.import_documents()
 
-            self.assertTrue(missing_dir.is_dir())
+            self.assertFalse(missing_dir.exists())
             self.assertEqual(second["documents_in_database"], 1)
             self.assertEqual(second["searchable_chunks"], 1)
             generation = kb.rebuild_and_publish_cache("offline-test-embedding")

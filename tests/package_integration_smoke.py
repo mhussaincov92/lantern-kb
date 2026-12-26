@@ -248,7 +248,7 @@ def main() -> int:
             )
             default_health = wait_for_health(default_port, default_process, default_log)
             expected_default_db = default_app_dir / "lantern_knowledge.sqlite3"
-            if Path(default_health.get("database", "")) != expected_default_db:
+            if default_health.get("database") != expected_default_db.name:
                 raise AssertionError(f"Default database path was not beside the EXE: {default_health}")
             if not (default_app_dir / "lantern_kb.json").is_file() or not expected_default_db.is_file():
                 raise AssertionError("First launch did not create its default config and SQLite files.")
@@ -452,7 +452,7 @@ def main() -> int:
             )
             restarted_health = wait_for_health(app_port, process, restarted_log)
 
-        if Path(restarted_health.get("database", "")) != backup_path:
+        if restarted_health.get("database") != backup_path.name:
             raise AssertionError(
                 f"Restart did not use the separate SQLite backup copy: {restarted_health}"
             )
