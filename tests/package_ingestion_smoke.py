@@ -287,6 +287,7 @@ def main() -> int:
 
     process = None
     log_handle = None
+    structural_snapshot: list[tuple[str, str, str, int]] | None = None
     try:
         for launch_number in (1, 2):
             log_path = root / f"lanternkb-{launch_number}.log"
@@ -372,6 +373,50 @@ def main() -> int:
                         ORDER BY io.id
                         """
                     ).fetchall()
+                    source_extractions = db.execute(
+                        """
+                        SELECT source_path, source_sha256, extraction_profile,
+                               block_schema_version, serializer_version, document_id
+                        FROM source_extractions ORDER BY source_path
+                        """
+                    ).fetchall()
+                    source_block_counts = db.execute(
+                        """
+                        SELECT source_path, COUNT(*) FROM source_blocks
+                        GROUP BY source_path ORDER BY source_path
+                        """
+                    ).fetchall()
+                    source_block_rows = db.execute(
+                        """
+                        SELECT sb.source_path, sb.block_index, sb.block_type,
+                               sb.start_offset, sb.end_offset, d.extracted_text
+                        FROM source_blocks AS sb
+                        JOIN source_files AS sf ON sf.path = sb.source_path
+                        JOIN documents AS d ON d.id = sf.document_id
+                        ORDER BY sb.source_path, sb.block_index
+                        """
+                    ).fetchall()
+                if len(source_extractions) != 7 or len(source_block_counts) != 7:
+                    raise AssertionError(
+                        "Expected seven source-specific extraction records and block collections: "
+                        f"records={len(source_extractions)}, block_collections={len(source_block_counts)}"
+                    )
+                if not source_block_rows:
+                    raise AssertionError("No general document structure was persisted for the packaged import.")
+                for source_path, source_hash, profile, block_version, serializer_version, _document_id in source_extractions:
+                    if len(source_hash) != 64 or len(profile) != 64:
+                        raise AssertionError(f"Missing source or profile SHA-256 for {source_path}")
+                    if block_version < 1 or serializer_version < 1:
+                        raise AssertionError(f"Invalid extraction contract versions for {source_path}")
+                for source_path, block_index, block_type, start_offset, end_offset, extracted_text in source_block_rows:
+                    if block_index < 0 or start_offset < 0 or end_offset <= start_offset:
+                        raise AssertionError(f"Invalid block ordering/offsets for {source_path}")
+                    if end_offset > len(extracted_text) or block_type not in {"text", "table", "image"}:
+                        raise AssertionError(f"Block span/type is invalid for {source_path}")
+                structural_snapshot = [
+                    (row[0], row[1], row[2], int(count[1]))
+                    for row, count in zip(source_extractions, source_block_counts)
+                ]
                 if len(image_assets) != 2 or len(image_occurrences) != 4:
                     raise AssertionError(
                         f"Expected durable shared and PDF image records: "
@@ -426,6 +471,18 @@ def main() -> int:
                     count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
                     image_assets = db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
                     image_occurrences = db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0]
+                    source_extraction_count = db.execute("SELECT COUNT(*) FROM source_extractions").fetchone()[0]
+                    source_block_counts = db.execute(
+                        "SELECT source_path, COUNT(*) FROM source_blocks GROUP BY source_path ORDER BY source_path"
+                    ).fetchall()
+                    source_hash_rows = db.execute(
+                        """
+                        SELECT source_path, source_sha256, extraction_profile,
+                               (SELECT COUNT(*) FROM source_blocks AS sb
+                                WHERE sb.source_path = source_extractions.source_path)
+                        FROM source_extractions ORDER BY source_path
+                        """
+                    ).fetchall()
                     hash_rows = db.execute(
                         "SELECT content_hash, byte_size, data FROM image_assets"
                     ).fetchall()
@@ -434,6 +491,17 @@ def main() -> int:
                         f"Expected seven documents, durable image assets and four occurrences; "
                         f"found documents={count}, assets={image_assets}, occurrences={image_occurrences}"
                     )
+                if source_extraction_count != 7 or len(source_block_counts) != 7:
+                    raise AssertionError(
+                        "Source-specific structure did not survive packaged restart: "
+                        f"extractions={source_extraction_count}, block_collections={len(source_block_counts)}"
+                    )
+                restarted_snapshot = [
+                    (row[0], row[1], row[2], int(row[3]))
+                    for row in source_hash_rows
+                ]
+                if restarted_snapshot != structural_snapshot:
+                    raise AssertionError("Source hashes, extraction profiles or block counts changed across restart.")
                 for content_hash, byte_size, data in hash_rows:
                     if len(data) != byte_size or hashlib.sha256(data).hexdigest() != content_hash:
                         raise AssertionError(f"Image BLOB did not survive restart intact: {content_hash}")
