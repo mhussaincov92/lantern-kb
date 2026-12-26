@@ -4712,6 +4712,7 @@ def import_documents(
     unstable_sources = 0
     new_image_assets = 0
     new_image_occurrences = 0
+    reprocessed_sources = 0
     image_extraction_warnings = 0
     filename_warning_files = 0
     filename_warning_samples: list[tuple[int, str, tuple[str, ...]]] = []
@@ -4974,6 +4975,7 @@ def import_documents(
                         db.commit()
                     new_image_assets += stored_assets
                     new_image_occurrences += stored_occurrences
+                    reprocessed_sources += 1
                     if document_created:
                         imported += 1
                     elif duplicate_content:
@@ -5065,6 +5067,7 @@ def import_documents(
         or backfilled_chunks
         or new_image_assets
         or new_image_occurrences
+        or reprocessed_sources
     )
     if failures > 0:
         status = "partial" if did_any_work else "error"
@@ -5080,6 +5083,7 @@ def import_documents(
         "backfilled_chunks": backfilled_chunks,
         "new_image_assets": new_image_assets,
         "new_image_occurrences": new_image_occurrences,
+        "reprocessed_sources": reprocessed_sources,
         "image_extraction_warnings": image_extraction_warnings,
         "duplicate_contents": duplicates,
         "unchanged_sources": unchanged,
