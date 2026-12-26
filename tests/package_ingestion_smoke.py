@@ -192,6 +192,15 @@ def main() -> int:
             "database_file": str(database_path),
         },
         "server": {"host": "127.0.0.1", "port": app_port},
+        # This smoke test exercises explicit manual reindex and restart
+        # persistence. Keep it deterministic by disabling scheduled scans.
+        "ingestion": {
+            "auto_scan": {
+                "enabled": False,
+                "interval_seconds": 300,
+                "scan_on_startup": False,
+            }
+        },
         "upstream": {
             "ollama_url": f"http://127.0.0.1:{embedding_server.server_port}",
             "embedding_model": "ci-test-embedding",

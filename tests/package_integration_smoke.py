@@ -292,6 +292,16 @@ def main() -> int:
             "database_file": str(database_path),
         },
         "server": {"host": "127.0.0.1", "port": app_port},
+        # This smoke test exercises explicit manual reindex and graceful
+        # shutdown. Disable the independent startup scanner so the manual
+        # request cannot race it for the shared ingestion lock.
+        "ingestion": {
+            "auto_scan": {
+                "enabled": False,
+                "interval_seconds": 300,
+                "scan_on_startup": False,
+            }
+        },
         "upstream": {
             "ollama_url": f"http://127.0.0.1:{mock_port}",
             "embedding_model": "lanternkb-package-smoke",
