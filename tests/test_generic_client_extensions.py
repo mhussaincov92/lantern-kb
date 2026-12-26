@@ -99,6 +99,15 @@ class GenericClientExtensionTests(unittest.TestCase):
         self.assertTrue(payload["core"]["knowledge_retrieval"]["available"])
         self.assertFalse(payload["extensions"]["assets"]["available"])
         self.assertFalse(payload["extensions"]["multimodal_retrieval"]["available"])
+        self.assertIn("ollama", payload["provider_adapters"]["available_adapters"])
+        self.assertIn(
+            "openai_compatible",
+            payload["provider_adapters"]["available_adapters"],
+        )
+        self.assertEqual(
+            payload["provider_adapters"]["configured_adapter"],
+            kb.PROVIDER_ADAPTER_ID,
+        )
 
     def test_asset_api_is_disabled_by_default_setting_and_returns_404(self):
         with patch.object(kb, "ASSET_API_ENABLED", False):
@@ -197,6 +206,24 @@ class GenericClientExtensionTests(unittest.TestCase):
         self.assertEqual(
             base64.b64decode(data_url.split(",", 1)[1]),
             PNG_BYTES,
+        )
+
+
+    def test_disabling_multimodal_provider_module_preserves_text_only_client(self):
+        context = f"Image asset SHA-256: {self.asset_hash}"
+        messages = [{"role": "user", "content": "Describe the figure."}]
+        with (
+            patch.object(kb, "IMAGE_RETRIEVAL_ENABLED", True),
+            patch.object(kb, "PROVIDER_MULTIMODAL_ENABLED", False),
+            patch.object(kb, "VISION_CAPABLE_MODELS", ("vision-model",)),
+        ):
+            count = kb._append_retrieved_images(
+                messages, 0, "vision-model", context
+            )
+        self.assertEqual(count, 0)
+        self.assertEqual(
+            messages,
+            [{"role": "user", "content": "Describe the figure."}],
         )
 
     def test_unlisted_text_model_and_disabled_setting_receive_no_images(self):
