@@ -6503,6 +6503,23 @@ async def stream_upstream_chat(
             + "\n\n"
         )
         yield "data: [DONE]\n\n"
+    except Exception as exc:
+        # A faulty optional provider adapter must not leak a traceback into an
+        # SSE stream or strand the client waiting for a completion terminator.
+        log.warning(
+            "Provider streaming translation failed (%s)",
+            type(exc).__name__,
+        )
+        yield (
+            "data: "
+            + json.dumps({
+                "error": {
+                    "message": "The upstream response could not be translated."
+                }
+            })
+            + "\n\n"
+        )
+        yield "data: [DONE]\n\n"
 
 
 # Compatibility alias for offline callers that imported the historical name.
