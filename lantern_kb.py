@@ -5447,7 +5447,14 @@ def health() -> dict:
         # Keep status as process liveness for existing probes; readiness is
         # reported separately so an alive API with a broken cache is visible.
         "status": "ok",
-        "readiness": "ready" if cache_ready else "degraded",
+        "readiness": (
+            "ready" if cache_ready or not RETRIEVAL_ENABLED else "degraded"
+        ),
+        "retrieval_enabled": RETRIEVAL_ENABLED,
+        "embeddings_enabled": EMBEDDINGS_ENABLED,
+        "embedding_indexing_enabled": EMBEDDING_INDEXING_ENABLED,
+        "embedding_query_enabled": EMBEDDING_QUERY_ENABLED,
+        "embedding_adapter": EMBEDDING_ADAPTER_ID,
         "documents": documents,
         "chunks": chunks,
         # Keep the diagnostic field but never disclose the configured absolute path.
@@ -5467,7 +5474,7 @@ def health() -> dict:
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
         "cache_built_at": cache_gen.built_at if cache_gen else None,
     }
-    if HYBRID_RETRIEVAL_ENABLED:
+    if HYBRID_RETRIEVAL_ENABLED and RETRIEVAL_ENABLED:
         index_status = retrieval_index.get_status(database) or {
             "status": "not_built",
             "indexed_rows": 0,
@@ -5477,6 +5484,11 @@ def health() -> dict:
         payload.update({
             "hybrid_retrieval_enabled": True,
             "hybrid_retrieval_index_status": index_status.get("status", "unknown"),
+            "readiness": (
+                "ready"
+                if cache_ready or index_status.get("status") == "ready"
+                else "degraded"
+            ),
             "hybrid_retrieval_indexed_rows": int(index_status.get("indexed_rows", 0) or 0),
             "hybrid_retrieval_expected_rows": int(index_status.get("expected_rows", 0) or 0),
             "hybrid_retrieval_index_error": index_status.get("error_category"),
