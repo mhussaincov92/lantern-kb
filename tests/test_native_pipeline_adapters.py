@@ -682,6 +682,24 @@ class EmbeddingDisabledIngestionTests(unittest.TestCase):
         self.temporary.cleanup()
 
 
+    def test_health_reports_selected_pipeline_adapters(self):
+        chat_adapter = provider_adapters.get_adapter("ollama_native")
+        discovery_adapter = model_discovery_adapters.get_adapter("openai_compatible")
+        with (
+            patch.object(kb, "ACTIVE_CHAT_ADAPTER", chat_adapter),
+            patch.object(kb, "ACTIVE_MODEL_ADAPTER", discovery_adapter),
+            patch.object(kb, "PROVIDER_MODEL_DISCOVERY_ENABLED", True),
+            patch.object(kb, "MODEL_DISCOVERY_ADAPTER_ID", "openai_compatible"),
+        ):
+            payload = kb.health()
+
+        self.assertEqual(payload["chat_adapter"], "ollama_native")
+        self.assertTrue(payload["model_discovery_enabled"])
+        self.assertEqual(payload["model_discovery_adapter"], "openai_compatible")
+        self.assertEqual(
+            payload["configured_model_discovery_adapter"], "openai_compatible"
+        )
+
     def test_health_reports_ready_when_retrieval_is_intentionally_disabled(self):
         with (
             patch.object(kb, "RETRIEVAL_ENABLED", False),

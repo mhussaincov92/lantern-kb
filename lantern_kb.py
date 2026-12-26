@@ -1191,6 +1191,9 @@ MODEL_LIST_URL = _validated_http_url(
     "upstream.model_list_url",
     allow_empty=True,
 )
+_provider_settings = CONFIG.get("providers", {})
+if not isinstance(_provider_settings, dict):
+    raise RuntimeError("providers must be a configuration object.")
 _raw_model_discovery_base_url = _setting(
     "providers",
     "model_discovery_base_url",
@@ -1204,9 +1207,6 @@ MODEL_DISCOVERY_BASE_URL = _validated_http_url(
     "providers.model_discovery_base_url",
 )
 
-_provider_settings = CONFIG.get("providers", {})
-if not isinstance(_provider_settings, dict):
-    raise RuntimeError("providers must be a configuration object.")
 PROVIDER_ADAPTER_ID = str(
     os.getenv(
         "LANTERN_KB_PROVIDER_ADAPTER",
@@ -5518,6 +5518,10 @@ def health() -> dict:
             else "degraded"
         ),
         "retrieval_enabled": RETRIEVAL_ENABLED,
+        "chat_adapter": ACTIVE_CHAT_ADAPTER.adapter_id,
+        "model_discovery_enabled": PROVIDER_MODEL_DISCOVERY_ENABLED,
+        "model_discovery_adapter": ACTIVE_MODEL_ADAPTER.adapter_id,
+        "configured_model_discovery_adapter": MODEL_DISCOVERY_ADAPTER_ID,
         "embeddings_enabled": EMBEDDINGS_ENABLED,
         "embedding_indexing_enabled": EMBEDDING_INDEXING_ENABLED,
         "embedding_query_enabled": EMBEDDING_QUERY_ENABLED,
