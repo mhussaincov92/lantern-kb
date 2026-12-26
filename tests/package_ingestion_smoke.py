@@ -316,8 +316,10 @@ def main() -> int:
                     raise AssertionError(f"Reindex did not import documents: {result}")
                 if result.get("new_documents") != 7:
                     raise AssertionError(f"Expected seven PDF/DOCX/HTML/CSV/Markdown/EPUB/PNG imports: {result}")
-                if result.get("new_image_assets", 0) < 2:
-                    raise AssertionError(f"Expected embedded PDF and shared PNG image assets: {result}")
+                if result.get("new_image_assets") != 2:
+                    raise AssertionError(
+                        f"Expected one PDF asset plus one globally deduplicated PNG asset: {result}"
+                    )
                 if result.get("new_image_occurrences", 0) != 4:
                     raise AssertionError(f"Expected four source-linked image occurrences: {result}")
                 if result.get("searchable_chunks", 0) < 2:
@@ -366,7 +368,7 @@ def main() -> int:
                         ORDER BY io.id
                         """
                     ).fetchall()
-                if len(image_assets) < 2 or len(image_occurrences) != 4:
+                if len(image_assets) != 2 or len(image_occurrences) != 4:
                     raise AssertionError(
                         f"Expected durable shared and PDF image records: "
                         f"assets={len(image_assets)}, occurrences={len(image_occurrences)}"
@@ -382,6 +384,16 @@ def main() -> int:
                 standalone_images = [row for row in image_occurrences if row[0].startswith("standalone image")]
                 if not (docx_images and epub_images and pdf_images and standalone_images):
                     raise AssertionError(f"Missing format-specific image provenance: {image_occurrences}")
+                shared_hashes = {
+                    row[5] for row in [*docx_images, *epub_images, *standalone_images]
+                }
+                if len(shared_hashes) != 1:
+                    raise AssertionError(
+                        f"Identical DOCX/EPUB/standalone image bytes were not deduplicated: {shared_hashes}"
+                    )
+                pdf_hashes = {row[5] for row in pdf_images}
+                if not pdf_hashes or shared_hashes.intersection(pdf_hashes):
+                    raise AssertionError(f"PDF image asset did not remain independently identified: {pdf_hashes}")
                 if not any("Packaged DOCX illustration" in row[1] or row[1] == "Packaged DOCX illustration" for row in docx_images):
                     # DOCX image section is recorded as its nearest heading.
                     raise AssertionError(f"DOCX image section was not preserved: {docx_images}")
@@ -413,7 +425,7 @@ def main() -> int:
                     hash_rows = db.execute(
                         "SELECT content_hash, byte_size, data FROM image_assets"
                     ).fetchall()
-                if count != 7 or image_assets < 2 or image_occurrences != 4:
+                if count != 7 or image_assets != 2 or image_occurrences != 4:
                     raise AssertionError(
                         f"Expected seven documents, durable image assets and four occurrences; "
                         f"found documents={count}, assets={image_assets}, occurrences={image_occurrences}"
