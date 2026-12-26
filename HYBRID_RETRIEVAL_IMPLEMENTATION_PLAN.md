@@ -433,3 +433,36 @@ Only after Step 5:
 - Work remains on `feature/hybrid-retrieval`; do not merge `main`, open/merge a PR, publish a release or replace the user's installed executable without explicit approval.
 
 **Immediate next action:** complete Step 0's deterministic fixture and baseline test, review its metrics, then audit every chunk write path before implementing the FTS5 migration.
+
+
+---
+
+## 12. Implementation progress — 2026-12-26
+
+### Phase 0 baseline — implemented and Windows CI verified
+
+- Added `tools/retrieval_eval.py` and `tests/test_retrieval_evaluation.py`.
+- The runner creates a fresh temporary SQLite database and uses six synthetic documents with fixed four-dimensional vectors. It calls the current production `_search_cache()` ranking function directly.
+- It does not read `DATABASE_FILE` from the user's installation, does not contact Ollama, and restores the module globals it temporarily substitutes.
+- The six labelled queries cover one conceptual retention question and the five exact identifiers `17cb:1107`, `qcvss8380_pa.mbn`, `qcom_q6v5_pas`, `X1P42100` and `/v1/chat/completions`.
+- Metric helper tests cover Recall@K, reciprocal rank and binary nDCG@K.
+- The benchmark intentionally fixes vectors so the conceptual case ranks first and the five exact-identifier cases rank sixth. This is a controlled baseline fixture, not a prediction of real Ollama retrieval behaviour.
+
+**Expected and asserted baseline:**
+
+| Metric | Semantic-only result |
+|---|---:|
+| Recall@5 | 0.1667 (1/6) |
+| Recall@10 | 1.0000 |
+| MRR | 0.3056 (11/36) |
+| nDCG@5 | 0.1667 |
+| Exact-identifier Recall@5 | 0.0000 |
+
+Windows GitHub Actions run **#214**, run ID `51942779803`, completed successfully on commit `bbf37462b8950fe5f89a87d866d4f75468fba545`. The Windows Python 3.11 job ran **215 tests and passed** in 18.821 seconds. The package-build job was skipped by the workflow's branch filter; no hybrid/FTS package test has run yet.
+
+- Detailed plan commit: `0ed947f2669f8b1b009df0d08c19fe1b96062f17`.
+- Baseline harness commit: `bbf37462b8950fe5f89a87d866d4f75468fba545`.
+- No production retrieval code has changed. No FTS5, BM25, RRF or reranker is implemented yet.
+- Source audit of the current `lantern_kb.py` found two production SQL chunk-mutation paths: `_flush_chunk_batch()` performs the UPSERT; `_prune_obsolete_chunks_if_complete()` performs guarded deletion. Step 1 must update/mark dirty the derived index in both paths and preserve their existing transaction semantics.
+
+**Next:** complete the transaction/index-state design and FTS5 tokenizer capability probes, then implement Step 1 as its own commit with migration, failure-injection and no-reembedding tests. Keep the package workflow disabled for this branch until the FTS5 package checks are ready; then enable it and verify the bundled Windows SQLite runtime.
