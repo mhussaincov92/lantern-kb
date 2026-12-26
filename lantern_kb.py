@@ -6033,6 +6033,21 @@ def service_capabilities() -> dict:
                 "client_changes_required": False,
             },
         },
+        "provider_adapters": {
+            "configured_adapter": PROVIDER_ADAPTER_ID,
+            "available_adapters": list(provider_adapters.available_adapters()),
+            "modules": {
+                "chat_requests": PROVIDER_CHAT_REQUESTS_ENABLED,
+                "model_discovery": PROVIDER_MODEL_DISCOVERY_ENABLED,
+                "multimodal": PROVIDER_MULTIMODAL_ENABLED,
+            },
+            "active": {
+                "chat_requests": ACTIVE_CHAT_ADAPTER.adapter_id,
+                "model_discovery": ACTIVE_MODEL_ADAPTER.adapter_id,
+                "multimodal": ACTIVE_MULTIMODAL_ADAPTER.adapter_id,
+            },
+            "chat_protocol": PROVIDER_ADAPTER.capabilities.chat_protocol,
+        },
         "extensions": {
             "assets": {
                 "available": ASSET_API_ENABLED,
@@ -6050,13 +6065,20 @@ def service_capabilities() -> dict:
                 "requires_explicit_enablement": True,
             },
             "multimodal_retrieval": {
-                "available": IMAGE_RETRIEVAL_ENABLED,
-                "wire_format": "openai-chat-completions-image-url-data-uri",
+                "available": (
+                    IMAGE_RETRIEVAL_ENABLED
+                    and PROVIDER_MULTIMODAL_ENABLED
+                    and bool(ACTIVE_MULTIMODAL_ADAPTER.multimodal_image_formats)
+                ),
+                "adapter": ACTIVE_MULTIMODAL_ADAPTER.adapter_id,
+                "wire_format": "provider-adapter-defined",
                 "model_selection": "explicit-model-allowlist",
                 "configured_model_count": len(VISION_CAPABLE_MODELS),
                 "max_images_per_request": IMAGE_MAX_PER_REQUEST,
                 "max_total_image_bytes": IMAGE_MAX_TOTAL_BYTES,
-                "accepted_image_media_types": sorted(VISION_IMAGE_MEDIA_TYPES),
+                "accepted_image_media_types": sorted(
+                    ACTIVE_MULTIMODAL_ADAPTER.multimodal_image_formats
+                ),
             },
         },
     }
@@ -6261,7 +6283,10 @@ async def list_models(request: Request) -> dict:
         else:
             try:
                 client: httpx.AsyncClient = request.app.state.ollama_client
-                model_list_url = MODEL_LIST_URL or f"{OLLAMA_URL}/api/tags"
+                model_list_url = (
+                    MODEL_LIST_URL
+                    or ACTIVE_MODEL_ADAPTER.model_catalogue_url(OLLAMA_URL)
+                )
                 model_headers = dict(_upstream_auth_headers(request, "models") or {})
                 model_headers["Accept-Encoding"] = "identity"
                 async with client.stream(
@@ -6278,32 +6303,7 @@ async def list_models(request: Request) -> dict:
                     )
                 if not isinstance(payload, dict):
                     raise ValueError("Model-list response must be a JSON object.")
-                entries = payload.get("data")
-                if not isinstance(entries, list):
-                    entries = payload.get("models")
-                if not isinstance(entries, list):
-                    raise ValueError(
-                        "Model-list response must contain a 'data' or 'models' array."
-                    )
-                models = []
-                seen = set()
-                for item in entries:
-                    if not isinstance(item, dict):
-                        continue
-                    name = (
-                        item.get("id")
-                        or item.get("name")
-                        or item.get("model")
-                        or ""
-                    )
-                    name = str(name).strip()
-                    if (
-                        name
-                        and "embed" not in name.lower()
-                        and name not in seen
-                    ):
-                        models.append(name)
-                        seen.add(name)
+                models = ACTIVE_MODEL_ADAPTER.extract_model_ids(payload)
                 # Cache successful results, including an empty catalogue. An
                 # empty list is meaningful and must not trigger fabricated models.
                 if not client_scoped:
@@ -6345,34 +6345,35 @@ _RETRIEVED_IMAGE_HASH_RE = re.compile(
 )
 
 
-def _retrieved_image_content_parts(context: str) -> list[dict]:
-    """Load bounded image parts only for assets named by retrieved passages."""
+def _retrieved_image_assets(context: str) -> list[tuple[str, bytes]]:
+    """Load bounded binary assets named by the retrieved text markers."""
     if not context:
         return []
+    supported_types = frozenset(
+        ACTIVE_MULTIMODAL_ADAPTER.multimodal_image_formats
+    )
+    if not supported_types:
+        return []
+
     hashes = list(dict.fromkeys(_RETRIEVED_IMAGE_HASH_RE.findall(context)))
-    parts: list[dict] = []
+    assets: list[tuple[str, bytes]] = []
     total_bytes = 0
     for digest in hashes:
-        if len(parts) >= IMAGE_MAX_PER_REQUEST:
+        if len(assets) >= IMAGE_MAX_PER_REQUEST:
             break
         asset = load_image_asset(digest)
         if asset is None:
             continue
         data = asset["data"]
+        media_type = str(asset["media_type"])
         if (
-            asset["media_type"] not in VISION_IMAGE_MEDIA_TYPES
+            media_type not in supported_types
             or total_bytes + len(data) > IMAGE_MAX_TOTAL_BYTES
         ):
             continue
-        encoded = base64.b64encode(data).decode("ascii")
-        parts.append({
-            "type": "image_url",
-            "image_url": {
-                "url": f"data:{asset['media_type']};base64,{encoded}"
-            },
-        })
+        assets.append((media_type, data))
         total_bytes += len(data)
-    return parts
+    return assets
 
 
 def _append_retrieved_images(
@@ -6381,38 +6382,28 @@ def _append_retrieved_images(
     model: str,
     context: str,
 ) -> int:
-    """Append retrieved images using the standard OpenAI multimodal message shape."""
+    """Append retrieval-linked images using the selected provider adapter."""
     if (
         not IMAGE_RETRIEVAL_ENABLED
+        or not PROVIDER_MULTIMODAL_ENABLED
         or model not in VISION_CAPABLE_MODELS
         or user_message_index is None
         or not 0 <= user_message_index < len(messages)
     ):
         return 0
-    message = messages[user_message_index]
-    if not isinstance(message, dict) or message.get("role") != "user":
+
+    image_assets = _retrieved_image_assets(context)
+    if not image_assets:
         return 0
 
-    image_parts = _retrieved_image_content_parts(context)
-    if not image_parts:
-        return 0
-
-    original_content = message.get("content", "")
-    if isinstance(original_content, str):
-        content_parts = (
-            [{"type": "text", "text": original_content}]
-            if original_content
-            else []
-        )
-    elif isinstance(original_content, list):
-        content_parts = copy.deepcopy(original_content)
-    else:
-        return 0
-
-    updated_message = copy.deepcopy(message)
-    updated_message["content"] = content_parts + image_parts
-    messages[user_message_index] = updated_message
-    return len(image_parts)
+    updated_messages, attached_count = ACTIVE_MULTIMODAL_ADAPTER.append_images_to_message(
+        messages,
+        user_message_index,
+        image_assets,
+    )
+    if attached_count:
+        messages[:] = updated_messages
+    return attached_count
 
 
 def extract_user_text(messages: list) -> tuple[int | None, str]:
@@ -6648,8 +6639,13 @@ async def _chat_completions_response(request: Request):
     payload["model"] = actual_model
     payload["messages"] = outgoing_messages
     payload.setdefault("stream", True)
+    if PROVIDER_CHAT_REQUESTS_ENABLED:
+        payload = ACTIVE_CHAT_ADAPTER.prepare_chat_payload(payload)
 
-    upstream_url = CHAT_COMPLETIONS_URL or f"{OLLAMA_URL}/v1/chat/completions"
+    upstream_url = (
+        CHAT_COMPLETIONS_URL
+        or ACTIVE_CHAT_ADAPTER.chat_completions_url(OLLAMA_URL)
+    )
 
     if not payload["stream"]:
         try:
