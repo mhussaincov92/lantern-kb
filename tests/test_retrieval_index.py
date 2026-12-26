@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import retrieval_index as ri
+import lantern_kb as kb
 
 
 class RetrievalIndexTests(unittest.TestCase):
@@ -245,6 +246,39 @@ class RetrievalIndexTests(unittest.TestCase):
         self.assertEqual(result["error_category"], "RuntimeError")
         self.assertEqual(self._authoritative_counts(), original_counts)
         self.assertEqual(ri.get_status(self.connection_factory)["status"], "degraded")
+
+
+    def test_lanternkb_initialises_state_and_chunk_upsert_marks_index_dirty(self):
+        self.require_fts5()
+        original_database = kb.DATABASE_FILE
+        try:
+            kb.DATABASE_FILE = self.database_path
+            kb.initialise_database()
+            with kb.database() as db:
+                cursor = db.execute(
+                    "INSERT INTO documents(content_hash, filename, extracted_text) VALUES (?, ?, ?)",
+                    ("proxy-integration-hash", "proxy-integration.txt", "A fresh source passage."),
+                )
+                document_id = int(cursor.lastrowid)
+
+            built = ri.ensure_index(kb.database, "model-a")
+            self.assertEqual(built["status"], "ready")
+            with kb.database() as db:
+                kb._flush_chunk_batch(
+                    db,
+                    [(
+                        document_id,
+                        1,
+                        0,
+                        len("A fresh source passage."),
+                        b"fake-vector",
+                        "model-a",
+                    )],
+                )
+            self.assertEqual(ri.get_status(kb.database)["status"], "dirty")
+        finally:
+            kb.DATABASE_FILE = original_database
+
 
     def _authoritative_counts(self):
         with self.connection() as db:

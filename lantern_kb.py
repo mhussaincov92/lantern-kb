@@ -51,6 +51,7 @@ from typing import Iterator
 import httpx
 import numpy as np
 import requests
+import retrieval_index
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -119,6 +120,15 @@ DEFAULT_CONFIG = {
         "embedding_retries": 3,
         "retry_backoff_seconds": 1.0,
         "embedding_commit_batch_size": 4,
+        "hybrid": {
+            "enabled": False,
+            "semantic_candidate_k": 30,
+            "lexical_candidate_k": 30,
+            "fused_candidate_k": 20,
+            "rrf_constant": 60,
+            "lexical_max_query_chars": 512,
+            "lexical_max_tokens": 32,
+        },
     },
     "timeouts": {
         "connect_seconds": 10,
@@ -1231,6 +1241,13 @@ if EMBED_RETRY_BACKOFF < 0:
     raise RuntimeError("retrieval.retry_backoff_seconds must not be negative.")
 if not -1.0 <= MIN_SIMILARITY_SCORE <= 1.0:
     raise RuntimeError("retrieval.minimum_similarity must be between -1.0 and 1.0.")
+_hybrid_settings = CONFIG.get("retrieval", {}).get("hybrid", {})
+if not isinstance(_hybrid_settings, dict):
+    raise RuntimeError("retrieval.hybrid must be a configuration object.")
+HYBRID_RETRIEVAL_ENABLED = _parse_boolean_value(
+    _hybrid_settings.get("enabled", False),
+    "retrieval.hybrid.enabled",
+)
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
@@ -1871,6 +1888,21 @@ async def app_lifespan(application: FastAPI):
                 log.exception(
                     "Initial cache load failed; retrieval unavailable until valid cache is built."
                 )
+            if HYBRID_RETRIEVAL_ENABLED:
+                try:
+                    index_result = await asyncio.to_thread(
+                        retrieval_index.ensure_index, database, EMBED_MODEL
+                    )
+                    if index_result.get("status") != "ready":
+                        log.warning(
+                            "Hybrid lexical index is unavailable (%s); semantic retrieval remains enabled.",
+                            index_result.get("error_category") or index_result.get("status"),
+                        )
+                except Exception as exc:
+                    log.warning(
+                        "Hybrid lexical index startup build failed (%s); semantic retrieval remains enabled.",
+                        type(exc).__name__,
+                    )
             _log_startup_status()
             scanner_stop_event = asyncio.Event()
             application.state.scanner_stop_event = scanner_stop_event
@@ -2184,6 +2216,7 @@ def initialise_database() -> None:
                 ON chunks(embedding_model);
             """
         )
+        retrieval_index.initialise_schema(db)
     log.info("Knowledge database ready: %s", DATABASE_FILE)
 
 
@@ -3407,6 +3440,8 @@ def _flush_chunk_batch(
             """,
             batch,
         )
+        for model_name in {str(item[5]) for item in batch}:
+            retrieval_index.mark_dirty(db, model_name)
         commit_database_change(db)
     except Exception:
         db.rollback()
@@ -3471,6 +3506,7 @@ def _prune_obsolete_chunks_if_complete(
 
     db.execute("BEGIN IMMEDIATE")
     try:
+        retrieval_index.mark_dirty(db, model_name)
         db.executemany(
             "DELETE FROM chunks WHERE id = ?",
             [(row_id,) for row_id in obsolete_ids],
@@ -4904,6 +4940,35 @@ def _execute_reindex(
         })
         if last_error and "cache_error" not in ingest_result:
             ingest_result["cache_error"] = "Cache is not ready; see local LanternKB logs for details."
+
+        if HYBRID_RETRIEVAL_ENABLED:
+            try:
+                if indexing_incomplete:
+                    index_result = retrieval_index.get_status(database) or {
+                        "status": "not_built"
+                    }
+                else:
+                    index_result = retrieval_index.ensure_index(database, EMBED_MODEL)
+                ingest_result["retrieval_index"] = {
+                    "status": index_result.get("status", "unknown"),
+                    "indexed_rows": index_result.get("indexed_rows"),
+                    "expected_rows": index_result.get("expected_rows"),
+                    "error_category": index_result.get("error_category"),
+                }
+                if index_result.get("status") != "ready":
+                    log.warning(
+                        "Hybrid lexical index is unavailable (%s); semantic retrieval remains enabled.",
+                        index_result.get("error_category") or index_result.get("status"),
+                    )
+            except Exception as exc:
+                ingest_result["retrieval_index"] = {
+                    "status": "degraded",
+                    "error_category": type(exc).__name__,
+                }
+                log.warning(
+                    "Hybrid lexical index refresh failed (%s); semantic retrieval remains enabled.",
+                    type(exc).__name__,
+                )
 
         maintenance_result = _run_database_maintenance()
         ingest_result["maintenance"] = maintenance_result
