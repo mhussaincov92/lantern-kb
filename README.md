@@ -9,7 +9,8 @@ SQLite is the authoritative knowledge store. Once documents have been imported, 
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
-- `provider_adapters/` — modular upstream provider registry, shared adapter contract, and individual provider implementations.
+- `provider_adapters/` — modular chat/model provider registry, shared contract, and individual provider implementations.
+- `embedding_adapters/` — independent vector-embedding provider registry and implementations.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
 - `lantern_knowledge.sqlite3` — authoritative SQLite knowledge store, created automatically at the configured path.
 - The document source folders — default to `docs/`, with one or more accessible folders configurable in the JSON file.
@@ -82,7 +83,8 @@ Provider-specific behavior is kept in the `provider_adapters/` package, separate
 
 The built-in adapters are:
 
-- `ollama` — the existing default. It uses Ollama's `/api/tags` model catalogue and its OpenAI-compatible `/v1/chat/completions` endpoint. This preserves the current default behavior.
+- `ollama` — the existing default. It uses Ollama's `/api/tags` model catalogue and its OpenAI-compatible `/v1/chat/completions` endpoint. This preserves the current chat behavior.
+- `ollama_native` — uses Ollama's native `/api/chat` endpoint and native `/api/tags` model catalogue. Its NDJSON stream is translated into downstream OpenAI-compatible SSE.
 - `openai_compatible` — uses the standard `/v1/models` catalogue and `/v1/chat/completions` request contract.
 
 Set the provider and its modules in `lantern_kb.json`:
@@ -115,11 +117,50 @@ Each switch defaults to `true`. The independent environment overrides are `LANTE
 
 The provider registry is intentionally small and explicit. Adapter implementations can be registered from an extension module with `provider_adapters.register_adapter()`. An adapter for a different provider protocol must translate the full chat request, provider authentication headers, non-stream response, and streaming events; changing only the image field is not sufficient. The proxy's own `LANTERN_KB_API_KEY` is never handed to an adapter or forwarded upstream. Unknown adapter IDs fail at startup rather than silently selecting the wrong wire format. The active adapter and module switches are reported by `GET /v1/capabilities`.
 
-**Current boundary:** the provider adapter currently covers chat completions, model discovery, and multimodal request formatting. Document/query embeddings still use the existing Ollama `/api/embeddings` backend configured by `upstream.ollama_url`. A separate embedding-provider interface is a follow-on step before the whole retrieval engine can be moved between embedding vendors independently.
+## Independent embedding and retrieval pipelines
+
+Embeddings have their own adapter registry in `embedding_adapters/`. They are not tied to the chat provider, model, URL, or authentication key. Built-in embedding adapters are:
+
+- `ollama_legacy` — preserves the existing `/api/embeddings` request shape (the compatibility default).
+- `ollama_native` — uses Ollama's current `/api/embed` endpoint and its `input`/`embeddings` request/response shape.
+- `openai_compatible` — uses `/v1/embeddings`.
+
+Configure the embedding pipeline independently:
+
+```json
+{
+  "embeddings": {
+    "enabled": true,
+    "adapter": "ollama_native",
+    "base_url": "",
+    "model": "nomic-embed-text",
+    "indexing_enabled": true,
+    "query_enabled": true
+  },
+  "retrieval": {
+    "enabled": true
+  }
+}
+```
+
+An empty `embeddings.base_url` falls back to `upstream.ollama_url`, not the chat provider's `upstream.base_url`. This permits chat and embeddings to use separate services. The optional `embeddings.model` overrides the legacy `upstream.embedding_model`; existing `EMBED_MODEL` configuration remains supported. Set `EMBEDDING_API_KEY` in the process environment when the embedding provider needs a key. It is separate from `UPSTREAM_API_KEY` and the client-to-proxy `LANTERN_KB_API_KEY`.
+
+The embedding switches are independent:
+
+- `embeddings.enabled` — master switch for the embedding pipeline.
+- `embeddings.indexing_enabled` — when off, source documents and extracted content are still imported into SQLite, but no new document vectors are generated. Existing vectors are retained.
+- `embeddings.query_enabled` — when off, semantic query embeddings are not requested. If hybrid lexical retrieval is enabled, it can still supply text-only search results.
+- `retrieval.enabled` — when off, the chat service bypasses knowledge retrieval entirely. Document ingestion and the ordinary chat API remain available.
+
+Environment overrides are `LANTERN_KB_EMBEDDINGS_ENABLED`, `LANTERN_KB_EMBEDDING_INDEXING_ENABLED`, `LANTERN_KB_EMBEDDING_QUERY_ENABLED`, `LANTERN_KB_EMBEDDING_ADAPTER`, `LANTERN_KB_EMBEDDING_BASE_URL`, `LANTERN_KB_EMBEDDING_MODEL`, and `LANTERN_KB_RETRIEVAL_ENABLED`. The `retrieval.hybrid.enabled` setting continues to control the separate lexical/hybrid index. Changes require a service restart.
+
+These switches do not delete imported documents, image assets, existing embeddings, or SQLite knowledge. Turning a pipeline off pauses that work; turning it back on lets the normal scan/reindex process resume. Changing embedding models still creates a separate model-keyed vector set, preserving older vectors.
+
+
 
 ### Optional multimodal retrieval
 
-A client does not need to request images itself. When this feature is enabled, Lantern-KB can attach images belonging to retrieved passages to the last user message, using the standard OpenAI Chat Completions `image_url` data-URI content part.
+A client does not need to request images itself. When this feature is enabled, Lantern-KB can attach images belonging to retrieved passages to the last user message. The selected chat adapter chooses the upstream representation: OpenAI-compatible providers receive standard `image_url` data-URI parts; native Ollama receives base64 image strings in its message `images` array.
 
 The setting is off by default. Enable it only when the upstream model is known to accept OpenAI-compatible image content, and list the exact upstream model IDs. The proxy does not infer vision support from model names:
 
@@ -143,8 +184,8 @@ These are generic service capabilities, not per-application switches. A client t
 ## Optional Windows executable build (PyInstaller)
 
 The source-based runtime uses `lantern_kb.py` and the adjacent
-`provider_adapters/` package, plus the external `lantern_kb.json`
-configuration and `lantern_knowledge.sqlite3` database. A one-file Windows
+`provider_adapters/` and `embedding_adapters/` packages, plus the external
+`lantern_kb.json` configuration and `lantern_knowledge.sqlite3` database. A one-file Windows
 executable bundles the Python modules, while keeping configuration and data
 external.
 For a Windows one-file executable, build on Windows using the optional
