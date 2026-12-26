@@ -6,8 +6,12 @@ an Ollama installation or network access.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import os
+import zlib
 import signal
 import socket
 import sqlite3
@@ -23,7 +27,17 @@ from pathlib import Path
 
 from docx import Document
 from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+)
+
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmN8AAAAASUVORK5CYII="
+)
 
 
 class EmbeddingHandler(BaseHTTPRequestHandler):
@@ -66,9 +80,23 @@ def create_searchable_pdf(path: Path, text: str) -> None:
     fonts[NameObject("/F1")] = writer._add_object(font)
     resources = DictionaryObject()
     resources[NameObject("/Font")] = fonts
+    image = DecodedStreamObject()
+    image.set_data(zlib.compress(b"\\x00\\x00\\xff"))
+    image.update({
+        NameObject("/Type"): NameObject("/XObject"),
+        NameObject("/Subtype"): NameObject("/Image"),
+        NameObject("/Width"): NumberObject(1),
+        NameObject("/Height"): NumberObject(1),
+        NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
+        NameObject("/BitsPerComponent"): NumberObject(8),
+        NameObject("/Filter"): NameObject("/FlateDecode"),
+    })
+    xobjects = DictionaryObject()
+    xobjects[NameObject("/Im0")] = writer._add_object(image)
+    resources[NameObject("/XObject")] = xobjects
     page[NameObject("/Resources")] = resources
 
-    commands = []
+    commands = ["q 80 0 0 80 200 180 cm /Im0 Do Q"]
     for value, x, y, size in (
         (text, 30, 240, 12),
         ("Apples", 30, 190, 10), ("12", 240, 190, 10),
@@ -159,7 +187,12 @@ def main() -> int:
     epub_text = "Frozen executable EPUB ingestion retained this sentence."
     create_searchable_pdf(docs / "packaged-reference.pdf", pdf_text)
     docx = Document()
+    docx.add_heading("Packaged DOCX illustration", level=1)
     docx.add_paragraph(docx_text)
+    picture_paragraph = docx.add_paragraph()
+    picture = picture_paragraph.add_run().add_picture(io.BytesIO(PNG_BYTES))
+    picture._inline.docPr.set("descr", "Packaged document illustration")
+    docx.add_paragraph("Packaged figure caption.", style="Caption")
     table = docx.add_table(rows=1, cols=2)
     table.cell(0, 0).text = "Packaged table cell"
     table.cell(0, 1).text = "also retained"
@@ -195,10 +228,15 @@ def main() -> int:
             '<spine><itemref idref="c1"/></spine></package>',
         )
         book.writestr(
-            "OPS/chapter.xhtml",
+            "OPS/text/chapter.xhtml",
             f'<html xmlns="http://www.w3.org/1999/xhtml"><body>'
-            f'<h1>EPUB chapter</h1><p>{epub_text}</p></body></html>',
+            f'<h1>EPUB illustration chapter</h1><p>{epub_text}</p>'
+            f'<figure><img src="../images/heart.png" alt="EPUB heart diagram"/>'
+            f'<figcaption>Packaged EPUB heart illustration.</figcaption></figure>'
+            f'</body></html>',
         )
+        book.writestr("OPS/images/heart.png", PNG_BYTES)
+    (docs / "packaged-standalone.png").write_bytes(PNG_BYTES)
 
     embedding_server = ThreadingHTTPServer(("127.0.0.1", 0), EmbeddingHandler)
     embedding_thread = threading.Thread(
@@ -276,8 +314,12 @@ def main() -> int:
                 )
                 if result.get("status") != "imported":
                     raise AssertionError(f"Reindex did not import documents: {result}")
-                if result.get("new_documents") != 6:
-                    raise AssertionError(f"Expected six PDF/DOCX/HTML/CSV/Markdown/EPUB imports: {result}")
+                if result.get("new_documents") != 7:
+                    raise AssertionError(f"Expected seven PDF/DOCX/HTML/CSV/Markdown/EPUB/PNG imports: {result}")
+                if result.get("new_image_assets", 0) < 2:
+                    raise AssertionError(f"Expected embedded PDF and shared PNG image assets: {result}")
+                if result.get("new_image_occurrences", 0) != 4:
+                    raise AssertionError(f"Expected four source-linked image occurrences: {result}")
                 if result.get("searchable_chunks", 0) < 2:
                     raise AssertionError(f"Expected searchable chunks: {result}")
                 if not result.get("cache_ready"):
@@ -311,6 +353,41 @@ def main() -> int:
                 if epub_text not in epub_stored or "Title: Packaged EPUB" not in epub_stored:
                     raise AssertionError("EPUB chapter/metadata was not stored in SQLite")
 
+                with sqlite3.connect(database_path) as db:
+                    image_assets = db.execute(
+                        "SELECT content_hash, media_type, byte_size, data FROM image_assets ORDER BY content_hash"
+                    ).fetchall()
+                    image_occurrences = db.execute(
+                        """
+                        SELECT io.location, io.section, io.alt_text, io.caption,
+                               io.context_text, ia.content_hash
+                        FROM image_occurrences AS io
+                        JOIN image_assets AS ia ON ia.id = io.asset_id
+                        ORDER BY io.id
+                        """
+                    ).fetchall()
+                if len(image_assets) < 2 or len(image_occurrences) != 4:
+                    raise AssertionError(
+                        f"Expected durable shared and PDF image records: "
+                        f"assets={len(image_assets)}, occurrences={len(image_occurrences)}"
+                    )
+                for content_hash, media_type, byte_size, data in image_assets:
+                    if len(data) != byte_size or hashlib.sha256(data).hexdigest() != content_hash:
+                        raise AssertionError(f"Image asset failed its content hash: {content_hash}")
+                    if not media_type.startswith("image/"):
+                        raise AssertionError(f"Invalid image media type: {media_type}")
+                docx_images = [row for row in image_occurrences if row[0].startswith("paragraph")]
+                epub_images = [row for row in image_occurrences if row[0].startswith("EPUB chapter")]
+                pdf_images = [row for row in image_occurrences if row[0].startswith("PDF page")]
+                standalone_images = [row for row in image_occurrences if row[0].startswith("standalone image")]
+                if not (docx_images and epub_images and pdf_images and standalone_images):
+                    raise AssertionError(f"Missing format-specific image provenance: {image_occurrences}")
+                if not any("Packaged DOCX illustration" in row[1] or row[1] == "Packaged DOCX illustration" for row in docx_images):
+                    # DOCX image section is recorded as its nearest heading.
+                    raise AssertionError(f"DOCX image section was not preserved: {docx_images}")
+                if not any(row[1] == "EPUB illustration chapter" and row[3] == "Packaged EPUB heart illustration." for row in epub_images):
+                    raise AssertionError(f"EPUB chapter/caption association was not preserved: {epub_images}")
+
                 # Deliberately remove every original source before restarting.
                 for source in docs.iterdir():
                     source.unlink()
@@ -323,7 +400,7 @@ def main() -> int:
                     "verified extracted text and table content in SQLite."
                 )
             else:
-                if health.get("documents") != 6:
+                if health.get("documents") != 7:
                     raise AssertionError(f"Documents did not survive restart: {health}")
                 if health.get("chunks", 0) < 2 or health.get("cached_rows", 0) < 2:
                     raise AssertionError(f"Stored embeddings/cache did not survive restart: {health}")
@@ -331,8 +408,19 @@ def main() -> int:
                     raise AssertionError(f"Cache was not rebuilt from SQLite: {health}")
                 with sqlite3.connect(database_path) as db:
                     count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-                if count != 6:
-                    raise AssertionError(f"Expected six durable documents, found {count}")
+                    image_assets = db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
+                    image_occurrences = db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0]
+                    hash_rows = db.execute(
+                        "SELECT content_hash, byte_size, data FROM image_assets"
+                    ).fetchall()
+                if count != 7 or image_assets < 2 or image_occurrences != 4:
+                    raise AssertionError(
+                        f"Expected seven documents, durable image assets and four occurrences; "
+                        f"found documents={count}, assets={image_assets}, occurrences={image_occurrences}"
+                    )
+                for content_hash, byte_size, data in hash_rows:
+                    if len(data) != byte_size or hashlib.sha256(data).hexdigest() != content_hash:
+                        raise AssertionError(f"Image BLOB did not survive restart intact: {content_hash}")
                 print(
                     "Restart loaded all six documents and their searchable vectors "
                     "from SQLite after the original PDF/DOCX/HTML/CSV/Markdown/EPUB files were deleted."
