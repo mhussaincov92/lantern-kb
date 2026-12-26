@@ -529,3 +529,79 @@ The updated `setup-uv` action's default cache dependency patterns include `pypro
 - Push regression workflow: https://github.com/mhussaincov92/lantern-kb/actions/runs/50894516692
 
 Draft PR #1 remains open and unmerged. No live Acer database was accessed. The outstanding release gates remain historical privacy cleanup by explicit approval, a versioning decision, and controlled Acer acceptance with a verified backup; Windows battery behaviour and real Ollama workload performance remain unverified.
+
+
+## 18. Current multi-folder scanning, configuration recovery and Windows update milestone — 2026-12-26
+
+This section is the current verification snapshot for
+`feature/automatic-corpus-maintenance`; older historical counts and branch
+names above describe earlier milestones.
+
+### Implemented on the feature branch
+
+- Multiple recursively scanned source roots through
+  `paths.document_directories`, with legacy
+  `paths.documents_directory` compatibility, per-root availability reporting,
+  overlapping-root de-duplication and protection against linked/out-of-root
+  paths. Missing additional roots do not prevent healthy roots from scanning
+  and are not silently created.
+- Nested automatic-scan settings:
+  `ingestion.auto_scan.enabled`, `interval_seconds` (1 through
+  2,147,483,647 seconds; default 300), and `scan_on_startup`. Existing flat
+  scan settings remain accepted and migrate into the nested defaults.
+- One lifespan-owned scheduler shares the existing ingestion lock and cache
+  publication path with manual `POST /reindex`. Startup behaviour, dynamic
+  folder/interval/enablement changes, stability checks, skipped-busy scans,
+  shutdown coordination and scanner health state have regression coverage.
+- Safe, bounded JSON recovery for the supported unambiguous cases, key casing
+  and explicit aliases, unique configuration-filename variants, backups,
+  atomic writes and unresolved-ambiguity handling.
+- Non-destructive filename diagnostics. Source files are warned about rather
+  than renamed or rewritten.
+- Independent SQLite maintenance with WAL checkpoint/truncation safeguards,
+  integrity checks and threshold-based compaction. It does not treat missing
+  source files as deletion instructions.
+- A Windows updater that replaces only `LanternKB.exe`, retains the active
+  JSON byte-for-byte during the swap, backs up the previous executable and
+  exact configuration, and hashes protected installation/source/database
+  files before and after replacement. The update smoke test verifies
+  `-WhatIf` and preservation of the database, backup, configuration, source
+  roots, logs and user-created files.
+
+### Latest automated verification
+
+- Feature-branch commit:
+  `95854830dd87d1297b7a754d5fe4dad9a6be4a93`
+  (26 December 2026).
+- GitHub Actions run `51940715274` completed successfully.
+- Windows Python 3.11 offline regression suite: 209 tests passed.
+- Windows PyInstaller one-file build succeeded.
+- Packaged ingestion/restart smoke tests passed for PDF/DOCX, SQLite
+  persistence, graceful shutdown, integrity checks and backup recovery.
+- Windows updater smoke test passed: only the executable changed; the active
+  configuration, database, SQLite backup, source folders, logs and other
+  sentinel user files remained unchanged.
+- The CI artifact is named `LanternKB-windows-smoke-build`. It is a smoke-test
+  executable, not a signed installer or a release certification.
+
+### Remaining acceptance gates
+
+1. Test the new executable against a **disposable copy** of the existing
+   installation first. Verify its health/readiness, selected database path,
+   document/chunk counts, representative retrieval and shutdown behaviour.
+2. Exercise automatic scanning against the intended additional folders:
+   add a harmless test document, verify discovery after the configured
+   interval, modify it, verify the update, test an unavailable extra root,
+   and confirm previously imported SQLite knowledge remains searchable.
+3. Check the real database's WAL/SHM sidecar sizes before and after the
+   scheduled maintenance pass. Do not infer that a large sidecar is WAL
+   without checking its exact suffix; a busy reader must prevent truncation.
+4. Run the Acer acceptance probe against the disposable installation, then
+   review its report before considering the user's normal installation.
+5. Only after those checks should the updater be used against the user's
+   installed folder. Stop LanternKB cleanly and retain the timestamped
+   executable/configuration backups until the updated service is accepted.
+
+The automated tests use temporary databases and controlled local embedding
+endpoints. They do not modify or validate the user's live imported knowledge
+database, and they do not replace host-specific acceptance.
