@@ -223,7 +223,7 @@ def main() -> int:
             '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
             '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
             '<dc:title>Packaged EPUB</dc:title><dc:creator>CI Author</dc:creator>'
-            '</metadata><manifest><item id="c1" href="chapter.xhtml" '
+            '</metadata><manifest><item id="c1" href="text/chapter.xhtml" '
             'media-type="application/xhtml+xml"/></manifest>'
             '<spine><itemref idref="c1"/></spine></package>',
         )
