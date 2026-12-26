@@ -27,29 +27,17 @@ class NativeOllamaChatAdapterTests(unittest.TestCase):
     def setUp(self):
         self.adapter = provider_adapters.get_adapter("ollama_native")
 
-    def test_native_adapter_uses_native_chat_and_model_catalogue_routes(self):
+    def test_native_adapter_uses_native_chat_route_without_discovery_hooks(self):
         self.assertEqual(
             self.adapter.chat_completions_url("http://127.0.0.1:11434/"),
             "http://127.0.0.1:11434/api/chat",
         )
         self.assertEqual(
-            self.adapter.model_catalogue_url("http://127.0.0.1:11434/"),
-            "http://127.0.0.1:11434/api/tags",
-        )
-        self.assertEqual(
             self.adapter.chat_completions_url("http://127.0.0.1:11434/v1/"),
             "http://127.0.0.1:11434/api/chat",
         )
-        self.assertEqual(
-            self.adapter.extract_model_ids({
-                "models": [
-                    {"name": "qwen3-vl:8b"},
-                    {"name": "nomic-embed-text"},
-                    {"name": "qwen3-vl:8b"},
-                ]
-            }),
-            ["qwen3-vl:8b"],
-        )
+        self.assertFalse(hasattr(self.adapter, "model_catalogue_url"))
+        self.assertFalse(hasattr(self.adapter, "extract_model_ids"))
         self.assertEqual(
             self.adapter.capabilities.chat_protocol,
             "ollama-native-chat",

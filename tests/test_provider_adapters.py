@@ -67,59 +67,32 @@ class ProviderAdapterTests(unittest.TestCase):
             "https://api.example/v1/chat/completions",
         )
 
-    def test_ollama_adapter_preserves_legacy_routes_and_catalogue_format(self):
+    def test_ollama_adapter_exposes_chat_route_without_catalogue_responsibilities(self):
         adapter = provider_adapters.get_adapter("ollama")
-        self.assertEqual(
-            adapter.model_catalogue_url("http://127.0.0.1:11434/"),
-            "http://127.0.0.1:11434/api/tags",
-        )
-        self.assertEqual(
-            adapter.model_catalogue_url("http://127.0.0.1:11434/v1/"),
-            "http://127.0.0.1:11434/api/tags",
-        )
         self.assertEqual(
             adapter.chat_completions_url("http://127.0.0.1:11434/"),
             "http://127.0.0.1:11434/v1/chat/completions",
         )
         self.assertEqual(
-            adapter.extract_model_ids({
-                "models": [
-                    {"name": "qwen3-vl:8b"},
-                    {"name": "nomic-embed-text"},
-                    {"name": "qwen3-vl:8b"},
-                    {"model": "llama3.2"},
-                    None,
-                ]
-            }),
-            ["qwen3-vl:8b", "llama3.2"],
+            adapter.chat_completions_url("http://127.0.0.1:11434/v1/"),
+            "http://127.0.0.1:11434/v1/chat/completions",
         )
+        self.assertFalse(hasattr(adapter, "model_catalogue_url"))
+        self.assertFalse(hasattr(adapter, "extract_model_ids"))
+        self.assertNotIn("model_catalogue", adapter.capabilities.__dataclass_fields__)
 
-    def test_openai_adapter_uses_standard_model_catalogue_and_parser(self):
+    def test_openai_adapter_exposes_chat_completions_route_only(self):
         adapter = provider_adapters.get_adapter("openai_compatible")
-        self.assertEqual(
-            adapter.model_catalogue_url("https://api.example/"),
-            "https://api.example/v1/models",
-        )
-        self.assertEqual(
-            adapter.model_catalogue_url("https://api.example/v1/"),
-            "https://api.example/v1/models",
-        )
         self.assertEqual(
             adapter.chat_completions_url("https://api.example/"),
             "https://api.example/v1/chat/completions",
         )
         self.assertEqual(
-            adapter.extract_model_ids({
-                "object": "list",
-                "data": [
-                    {"id": "gpt-example"},
-                    {"id": "text-embedding-example"},
-                    {"id": "gpt-example"},
-                    {"name": "missing-id"},
-                ],
-            }),
-            ["gpt-example"],
+            adapter.chat_completions_url("https://api.example/v1/"),
+            "https://api.example/v1/chat/completions",
         )
+        self.assertFalse(hasattr(adapter, "model_catalogue_url"))
+        self.assertFalse(hasattr(adapter, "extract_model_ids"))
 
     def test_generic_adapter_formats_image_content_without_mutating_original_messages(self):
         adapter = provider_adapters.get_adapter("openai_compatible")

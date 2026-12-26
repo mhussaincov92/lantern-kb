@@ -9,7 +9,7 @@ SQLite is the authoritative knowledge store. Once documents have been imported, 
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
-- `provider_adapters/` — modular chat/model provider registry, shared contract, and individual provider implementations.
+- `provider_adapters/` — modular chat-only provider registry, shared contract, and individual provider implementations.
 - `embedding_adapters/` — independent vector-embedding provider registry and implementations.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
 - `lantern_knowledge.sqlite3` — authoritative SQLite knowledge store, created automatically at the configured path.
@@ -79,7 +79,7 @@ Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the 
 
 ## Modular provider adapters
 
-Chat transport behavior is kept in the `provider_adapters/` package, separate from the generic API and retrieval engine. A chat adapter owns the chat endpoint, provider-specific authentication headers, request preparation, non-stream response normalization, stream translation, and multimodal image encoding. Model discovery has a separate registry and can select its own adapter, base URL, and credential.
+Chat transport behavior is kept in the `provider_adapters/` package, separate from the generic API and retrieval engine. A chat adapter owns only the chat endpoint, provider-specific authentication headers, request preparation, non-stream response normalization, stream translation, and multimodal image encoding. It does not parse model catalogues or construct model-list URLs. Model discovery has a separate registry and owns its parser, catalogue endpoint, base URL, and credential.
 
 Built-in chat adapters are:
 

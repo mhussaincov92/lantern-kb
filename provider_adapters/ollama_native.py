@@ -25,7 +25,6 @@ class OllamaNativeAdapter(ProviderAdapter):
     display_name = "Ollama native REST API"
     upstream_chat_protocol = "ollama-native-chat"
     chat_completions_path = "/api/chat"
-    model_catalogue_path = "/api/tags"
     multimodal_image_formats = ("image/png", "image/jpeg")
     stream_format = "ndjson"
 
@@ -39,12 +38,6 @@ class OllamaNativeAdapter(ProviderAdapter):
 
     def build_auth_headers(self, api_key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {api_key}"} if api_key else {}
-
-    def extract_model_ids(self, payload: Mapping[str, Any]) -> list[str]:
-        entries = payload.get("models")
-        if not isinstance(entries, list):
-            raise ValueError("Ollama model catalogue must contain a 'models' array.")
-        return self._clean_model_ids(entries, ("name", "model"))
 
     @staticmethod
     def _decode_data_image(url: str) -> tuple[str, str]:

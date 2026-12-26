@@ -14,16 +14,16 @@ class AdapterCapabilities:
     adapter_id: str
     display_name: str
     chat_protocol: str
-    model_catalogue: bool
     multimodal_image_formats: tuple[str, ...]
 
 
 class ProviderAdapter:
     """Base contract for an upstream service exposed through OpenAI Chat Completions.
 
-    Adapters own the provider-facing details: endpoint defaults, authentication,
-    request preparation, model discovery, response normalization, streaming
-    event translation, and multimodal content encoding. A different wire
+    Adapters own only the chat-protocol details: chat endpoint defaults,
+    authentication, request preparation, response normalization, streaming
+    event translation, and multimodal content encoding. Model discovery is a
+    separate pipeline with its own registry and endpoint contract. A different wire
     protocol must translate the complete chat request and its responses;
     changing only the image JSON is not sufficient.
     """
@@ -32,7 +32,6 @@ class ProviderAdapter:
     display_name = "Base adapter"
     upstream_chat_protocol = "openai-chat-completions"
     chat_completions_path = "/v1/chat/completions"
-    model_catalogue_path = "/v1/models"
     multimodal_image_formats: tuple[str, ...] = ()
     # Built-in chat adapters normally consume SSE. Native protocol adapters may
     # set "ndjson" and translate one raw line at a time.
@@ -44,7 +43,6 @@ class ProviderAdapter:
             adapter_id=self.adapter_id,
             display_name=self.display_name,
             chat_protocol=self.upstream_chat_protocol,
-            model_catalogue=True,
             multimodal_image_formats=self.multimodal_image_formats,
         )
 
@@ -59,38 +57,8 @@ class ProviderAdapter:
             base = base[:-3]
         return base + path
 
-    def model_catalogue_url(self, base_url: str) -> str:
-        return self._endpoint_url(base_url, self.model_catalogue_path)
-
     def chat_completions_url(self, base_url: str) -> str:
         return self._endpoint_url(base_url, self.chat_completions_path)
-
-    def extract_model_ids(self, payload: Mapping[str, Any]) -> list[str]:
-        """Decode the standard OpenAI model-list response."""
-        entries = payload.get("data")
-        if not isinstance(entries, list):
-            raise ValueError("Provider model catalogue must contain a 'data' array.")
-        return self._clean_model_ids(entries, ("id",))
-
-    @staticmethod
-    def _clean_model_ids(entries: list[Any], fields: tuple[str, ...]) -> list[str]:
-        models: list[str] = []
-        seen: set[str] = set()
-        for item in entries:
-            if not isinstance(item, Mapping):
-                continue
-            name = next(
-                (
-                    str(item.get(field)).strip()
-                    for field in fields
-                    if item.get(field) is not None and str(item.get(field)).strip()
-                ),
-                "",
-            )
-            if name and "embed" not in name.casefold() and name not in seen:
-                models.append(name)
-                seen.add(name)
-        return models
 
     def build_auth_headers(self, api_key: str) -> dict[str, str]:
         """Build provider-specific upstream authentication headers."""

@@ -63,7 +63,7 @@ def _validate_provider_contract(adapter: ProviderAdapter) -> None:
 _CONTRACT = AdapterContract(
     pipeline="provider",
     base_class=ProviderAdapter,
-    path_attributes=("chat_completions_path", "model_catalogue_path"),
+    path_attributes=("chat_completions_path",)
     validator=_validate_provider_contract,
 )
 _ADAPTERS: dict[str, ProviderAdapter] = initialise_registry(
