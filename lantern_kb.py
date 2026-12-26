@@ -43,7 +43,7 @@ import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urldefrag, urlsplit
 import time
 from contextlib import asynccontextmanager, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
@@ -2253,11 +2253,12 @@ def initialise_database() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS source_files (
-                path            TEXT PRIMARY KEY,
-                document_id     INTEGER NOT NULL,
-                file_mtime_ns   INTEGER NOT NULL,
-                file_size       INTEGER NOT NULL,
-                imported_at     TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                path               TEXT PRIMARY KEY,
+                document_id        INTEGER NOT NULL,
+                file_mtime_ns      INTEGER NOT NULL,
+                file_size          INTEGER NOT NULL,
+                imported_at        TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                extraction_version INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(document_id) REFERENCES documents(id)
             );
 
@@ -2274,12 +2275,66 @@ def initialise_database() -> None:
                 UNIQUE(document_id, chunk_number, embedding_model)
             );
 
+            CREATE TABLE IF NOT EXISTS image_assets (
+                id           INTEGER PRIMARY KEY,
+                content_hash TEXT NOT NULL UNIQUE,
+                media_type   TEXT NOT NULL,
+                byte_size    INTEGER NOT NULL CHECK(byte_size > 0),
+                data         BLOB NOT NULL,
+                imported_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CHECK(length(content_hash) = 64)
+            );
+
+            CREATE TABLE IF NOT EXISTS image_occurrences (
+                id                INTEGER PRIMARY KEY,
+                document_id       INTEGER NOT NULL,
+                asset_id          INTEGER NOT NULL,
+                source_path       TEXT NOT NULL,
+                source_member     TEXT NOT NULL DEFAULT '',
+                block_index       INTEGER NOT NULL,
+                text_start_offset INTEGER NOT NULL,
+                text_end_offset   INTEGER NOT NULL,
+                location          TEXT NOT NULL DEFAULT '',
+                section           TEXT NOT NULL DEFAULT '',
+                alt_text          TEXT NOT NULL DEFAULT '',
+                caption           TEXT NOT NULL DEFAULT '',
+                context_text      TEXT NOT NULL DEFAULT '',
+                association_method TEXT NOT NULL DEFAULT 'source-order',
+                imported_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE,
+                FOREIGN KEY(asset_id) REFERENCES image_assets(id) ON DELETE RESTRICT,
+                UNIQUE(document_id, source_path, block_index, asset_id),
+                CHECK(text_start_offset >= 0),
+                CHECK(text_end_offset >= text_start_offset)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_chunks_document
                 ON chunks(document_id);
             CREATE INDEX IF NOT EXISTS idx_chunks_embedding_model
                 ON chunks(embedding_model);
+            CREATE INDEX IF NOT EXISTS idx_image_occurrences_document
+                ON image_occurrences(document_id);
+            CREATE INDEX IF NOT EXISTS idx_image_occurrences_asset
+                ON image_occurrences(asset_id);
             """
         )
+
+        # Existing installations receive an additive, idempotent migration.
+        # Version 0 identifies sources imported before image extraction existed;
+        # their unchanged-file shortcut must not skip the one-time re-import.
+        source_columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(source_files)")
+        }
+        if "extraction_version" not in source_columns:
+            db.execute(
+                "ALTER TABLE source_files ADD COLUMN "
+                "extraction_version INTEGER NOT NULL DEFAULT 0"
+            )
+
+        schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
+        if schema_version < 2:
+            db.execute("PRAGMA user_version = 2")
+
         retrieval_index.initialise_schema(db)
     log.info("Knowledge database ready: %s", DATABASE_FILE)
 
@@ -2609,9 +2664,7 @@ def _limit_image_extraction(
                 warnings.append("Document exceeded the image occurrence limit; later occurrences were skipped.")
                 continue
             if block.asset_id and block.asset_id not in allowed:
-                block = structured_extraction.replace(
-                    block, asset_id="", media_type=""
-                ) if hasattr(structured_extraction, "replace") else block
+                block = replace(block, asset_id="", media_type="")
         blocks.append(block)
 
     return structured_extraction.ExtractionResult(
