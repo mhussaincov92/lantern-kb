@@ -1,8 +1,9 @@
 """Native Ollama REST adapter.
 
-This is deliberately distinct from Ollama's OpenAI-compatible endpoints:
-chat uses /api/chat (NDJSON streaming), embeddings use /api/embed via the
-separate embedding-adapter package, and model discovery uses /api/tags.
+This is deliberately distinct from Ollama's OpenAI-compatible chat endpoint.
+Chat uses /api/chat (NDJSON streaming); the companion embedding and
+model-discovery pipelines own their respective endpoints through their own
+adapter registries.
 """
 
 from __future__ import annotations
