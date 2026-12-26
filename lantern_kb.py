@@ -198,7 +198,7 @@ def _strip_json_comments(text: str) -> tuple[str, int, int]:
             if following == "/":
                 line_comments += 1
                 index += 2
-                while index < len(text) and text[index] not in "\\r\\n":
+                while index < len(text) and text[index] not in "\r\n":
                     output.append(" ")
                     index += 1
                 continue
@@ -208,7 +208,7 @@ def _strip_json_comments(text: str) -> tuple[str, int, int]:
                     raise ValueError("unterminated /* */ comment")
                 block_comments += 1
                 comment = text[index : end + 2]
-                output.extend("\\n" if item in "\\r\\n" else " " for item in comment)
+                output.extend("\n" if item in "\r\n" else " " for item in comment)
                 index = end + 2
                 continue
 
