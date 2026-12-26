@@ -41,8 +41,35 @@ try {
     $userFile = Join-Path $install 'user-created-data.bin'
 
     [IO.File]::WriteAllText($installedExe, 'OLD-EXECUTABLE-SENTINEL')
-    [IO.File]::WriteAllText($databasePath, 'SQLITE-DATABASE-SENTINEL')
-    [IO.File]::WriteAllText($databaseBackup, 'SQLITE-BACKUP-SENTINEL')
+
+    # Use a real SQLite database with an imported-knowledge row, not a byte
+    # sentinel. The updater must preserve both the database and its backup.
+    $env:LANTERNKB_UPGRADE_SMOKE_DB = $databasePath
+    $databaseSetup = @'
+import os
+import sqlite3
+
+path = os.environ["LANTERNKB_UPGRADE_SMOKE_DB"]
+connection = sqlite3.connect(path)
+try:
+    connection.execute(
+        "CREATE TABLE documents (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"
+    )
+    connection.execute(
+        "INSERT INTO documents(body) VALUES (?)",
+        ("existing imported knowledge remains searchable",),
+    )
+    connection.commit()
+    assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+finally:
+    connection.close()
+'@
+    & python -c $databaseSetup
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not create the valid SQLite database fixture.'
+    }
+    [IO.File]::Copy($databasePath, $databaseBackup, $false)
+
     [IO.File]::WriteAllText($docsFile, 'Imported document source must remain unchanged.')
     [IO.File]::WriteAllText($researchFile, 'External source folder must remain unchanged.')
     [IO.File]::WriteAllText($logFile, 'Existing log must remain untouched by this updater.')
@@ -93,6 +120,27 @@ try {
     Assert-Equal 'External source document' $expected.Research (Get-Hash $researchFile)
     Assert-Equal 'Log' $expected.Log (Get-Hash $logFile)
     Assert-Equal 'User-created file' $expected.UserFile (Get-Hash $userFile)
+
+    $env:LANTERNKB_UPGRADE_SMOKE_DB_BACKUP = $databaseBackup
+    $databaseVerify = @'
+import os
+import sqlite3
+
+for key in ("LANTERNKB_UPGRADE_SMOKE_DB", "LANTERNKB_UPGRADE_SMOKE_DB_BACKUP"):
+    connection = sqlite3.connect(os.environ[key])
+    try:
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        row = connection.execute("SELECT body FROM documents WHERE id = 1").fetchone()
+        assert row == ("existing imported knowledge remains searchable",)
+    finally:
+        connection.close()
+'@
+    & python -c $databaseVerify
+    if ($LASTEXITCODE -ne 0) {
+        throw 'SQLite integrity or knowledge-row preservation failed after the executable update.'
+    }
+    Remove-Item Env:LANTERNKB_UPGRADE_SMOKE_DB -ErrorAction SilentlyContinue
+    Remove-Item Env:LANTERNKB_UPGRADE_SMOKE_DB_BACKUP -ErrorAction SilentlyContinue
 
     $exeBackups = @(Get-ChildItem -LiteralPath $install -Filter 'LanternKB.exe.pre-update-*.bak' -File)
     $configBackups = @(Get-ChildItem -LiteralPath $install -Filter 'lantern_kb.json.pre-update-*.bak' -File)
