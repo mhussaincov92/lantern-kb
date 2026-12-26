@@ -6428,12 +6428,15 @@ def extract_user_text(messages: list) -> tuple[int | None, str]:
     return None, ""
 
 
-async def stream_ollama_chat(
+async def stream_upstream_chat(
     client: httpx.AsyncClient,
     upstream_url: str,
     payload: dict,
     headers: dict | None = None,
+    adapter: provider_adapters.ProviderAdapter | None = None,
 ):
+    """Stream provider output after adapter-level SSE event translation."""
+    selected_adapter = adapter or ACTIVE_CHAT_ADAPTER
     try:
         async with client.stream(
             "POST", upstream_url, json=payload, headers=headers
@@ -6456,10 +6459,23 @@ async def stream_ollama_chat(
                 yield "data: [DONE]\n\n"
                 return
 
+            event_lines: list[str] = []
             async for line in response.aiter_lines():
-                # Preserve SSE event boundaries: an empty upstream line
-                # must remain an empty line in the downstream stream.
-                yield line + "\n"
+                event_lines.append(line)
+                if line == "":
+                    translated_lines = selected_adapter.translate_stream_event(
+                        event_lines
+                    )
+                    for translated_line in translated_lines:
+                        yield translated_line + "\n"
+                    event_lines = []
+
+            # Some upstreams close the stream without a final blank line.
+            if event_lines:
+                for translated_line in selected_adapter.translate_stream_event(
+                    event_lines
+                ):
+                    yield translated_line + "\n"
     except asyncio.CancelledError:
         log.info("Downstream chat stream cancelled; upstream request closed")
         raise
@@ -6474,6 +6490,10 @@ async def stream_ollama_chat(
             + "\n\n"
         )
         yield "data: [DONE]\n\n"
+
+
+# Compatibility alias for offline callers that imported the historical name.
+stream_ollama_chat = stream_upstream_chat
 
 async def _read_chat_request_body(request: Request, max_bytes: int) -> bytes:
     """Read a chat body incrementally and reject it before unbounded buffering."""
@@ -6669,6 +6689,9 @@ async def _chat_completions_response(request: Request):
                     MAX_NONSTREAM_CHAT_RESPONSE_BYTES,
                     "Upstream chat response",
                 )
+                response_payload = ACTIVE_CHAT_ADAPTER.normalise_chat_response(
+                    response_payload
+                )
                 return JSONResponse(response_payload)
         except HTTPException:
             raise
@@ -6682,11 +6705,12 @@ async def _chat_completions_response(request: Request):
             raise HTTPException(status_code=502, detail=f"Chat failed: {exc}") from exc
 
     return StreamingResponse(
-        stream_ollama_chat(
+        stream_upstream_chat(
             client,
             upstream_url,
             payload,
             headers=_upstream_auth_headers(request, "chat"),
+            adapter=ACTIVE_CHAT_ADAPTER,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
