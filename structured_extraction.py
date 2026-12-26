@@ -1264,7 +1264,11 @@ def extract_pdf(
     extracted_bytes = 0
     found_table = False
 
+    total_image_bytes = 0
+    total_image_occurrences = 0
+
     for page_index, page in enumerate(reader.pages, start=1):
+        page_image_blocks: list[ImageBlock] = []
         remaining = None if max_bytes is None else max(0, max_bytes - extracted_bytes)
 
         # Keep the legacy no-argument call for lightweight test doubles and
@@ -1320,8 +1324,15 @@ def extract_pdf(
                 asset = make_image_asset(image_data, media_hint)
                 if len(asset.data) > 16 * 1024 * 1024:
                     raise ValueError("PDF image exceeds the 16 MiB per-image limit.")
-                assets.setdefault(asset.asset_id, asset)
-                blocks.append(
+                if total_image_occurrences >= 5000:
+                    raise ValueError("PDF exceeds the 5,000 image occurrence limit.")
+                total_image_occurrences += 1
+                if asset.asset_id not in assets:
+                    if total_image_bytes + len(asset.data) > 64 * 1024 * 1024:
+                        raise ValueError("PDF exceeds the 64 MiB durable image storage budget.")
+                    assets[asset.asset_id] = asset
+                    total_image_bytes += len(asset.data)
+                page_image_blocks.append(
                     ImageBlock(
                         asset_id=asset.asset_id,
                         media_type=asset.media_type,
@@ -1340,6 +1351,7 @@ def extract_pdf(
                 )
 
         if not lines:
+            blocks.extend(page_image_blocks)
             continue
 
         index = 0
@@ -1371,6 +1383,10 @@ def extract_pdf(
                 ).strip()
                 if text:
                     blocks.append(TextBlock(text, location=f"PDF page {page_index}"))
+
+        # Page text/table blocks precede its image occurrences. The image's
+        # own page/resource coordinates remain authoritative provenance.
+        blocks.extend(page_image_blocks)
 
     if not found_table:
         # Preserve the prior text-only PDF format: exactly one newline between
