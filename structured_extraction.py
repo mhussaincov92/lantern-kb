@@ -20,18 +20,40 @@ from statistics import median
 from typing import Callable, TypeAlias
 
 
+def _normalise_section_path(value: tuple[str, ...] | list[str] | str) -> tuple[str, ...]:
+    """Return a clean, immutable section path without splitting a single title."""
+    if isinstance(value, str):
+        values = (value,)
+    else:
+        values = tuple(value or ())
+    return tuple(str(item).strip() for item in values if str(item).strip())
+
+
+def _validate_page_number(value: int | None) -> None:
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, int) or value < 1
+    ):
+        raise ValueError("Page numbers must be positive, one-based integers.")
+
+
 @dataclass(frozen=True)
 class TextBlock:
-    """A paragraph-like item in source reading order."""
+    """Text in source reading order with common source-location metadata."""
 
     text: str
     kind: str = "paragraph"
     location: str = ""
+    page_number: int | None = None
+    section_path: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_page_number(self.page_number)
+        object.__setattr__(self, "section_path", _normalise_section_path(self.section_path))
 
 
 @dataclass(frozen=True)
 class TableBlock:
-    """A table with positional cells and optional source-confirmed headers."""
+    """A table retaining row/column positions and only source-confirmed headers."""
 
     rows: tuple[tuple[str, ...], ...]
     headers: tuple[str, ...] = ()
@@ -41,6 +63,18 @@ class TableBlock:
     header_rows: tuple[tuple[str, ...], ...] = ()
     merged_cells: tuple[tuple[int, int, int, int], ...] = ()
     alignments: tuple[str, ...] = ()
+    page_number: int | None = None
+    section_path: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_page_number(self.page_number)
+        object.__setattr__(self, "rows", tuple(tuple("" if cell is None else str(cell) for cell in row) for row in self.rows))
+        object.__setattr__(self, "headers", tuple("" if cell is None else str(cell) for cell in self.headers))
+        object.__setattr__(
+            self, "header_rows",
+            tuple(tuple("" if cell is None else str(cell) for cell in row) for row in self.header_rows),
+        )
+        object.__setattr__(self, "section_path", _normalise_section_path(self.section_path))
 
 
 @dataclass(frozen=True)
@@ -54,7 +88,7 @@ class ImageAsset:
 
 @dataclass(frozen=True)
 class ImageBlock:
-    """One occurrence of an image in its source reading order."""
+    """One image occurrence in source reading order, separate from its asset."""
 
     alt_text: str = ""
     caption: str = ""
@@ -67,18 +101,99 @@ class ImageBlock:
     source_member: str = ""
     section: str = ""
     context_text: str = ""
+    page_number: int | None = None
+    section_path: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _validate_page_number(self.page_number)
+        section_path = _normalise_section_path(self.section_path)
+        if not section_path and self.section.strip():
+            section_path = (self.section.strip(),)
+        if section_path and not self.section:
+            object.__setattr__(self, "section", section_path[-1])
+        object.__setattr__(self, "section_path", section_path)
 
 
 ExtractionBlock: TypeAlias = TextBlock | TableBlock | ImageBlock
 
 
 @dataclass(frozen=True)
+class ExtractionWarning:
+    """A stable diagnostic code paired with a human-readable message."""
+
+    code: str
+    message: str
+    severity: str = "warning"
+    location: str = ""
+
+    def __post_init__(self) -> None:
+        code = str(self.code).strip().lower()
+        message = str(self.message).strip()
+        severity = str(self.severity).strip().lower()
+        if not code or not message:
+            raise ValueError("Extraction warnings require a stable code and message.")
+        if severity not in {"warning", "error"}:
+            raise ValueError("Extraction warning severity must be 'warning' or 'error'.")
+        object.__setattr__(self, "code", code)
+        object.__setattr__(self, "message", message)
+        object.__setattr__(self, "severity", severity)
+        object.__setattr__(self, "location", str(self.location or "").strip())
+
+    def __str__(self) -> str:
+        return self.message
+
+
+@dataclass(frozen=True)
+class PageSpan:
+    """Character offsets for one source page inside canonical extracted text."""
+
+    page_number: int
+    start_offset: int
+    end_offset: int
+    location: str = ""
+
+    def __post_init__(self) -> None:
+        _validate_page_number(self.page_number)
+        if self.start_offset < 0 or self.end_offset < self.start_offset:
+            raise ValueError("Page spans require non-negative, ordered character offsets.")
+
+
+@dataclass(frozen=True)
 class ExtractionResult:
-    """Ordered extraction blocks, diagnostics, and unique original image assets."""
+    """Immutable output ordered exactly as it should be read.
+
+    Warnings have stable codes. Assets are unique originals; image occurrences
+    live in blocks. Page spans are in-memory provenance only.
+    """
 
     blocks: tuple[ExtractionBlock, ...]
-    warnings: tuple[str, ...] = ()
+    warnings: tuple[ExtractionWarning, ...] = ()
     assets: tuple[ImageAsset, ...] = ()
+    page_spans: tuple[PageSpan, ...] = ()
+
+    def __post_init__(self) -> None:
+        blocks = tuple(self.blocks)
+        if any(not isinstance(block, (TextBlock, TableBlock, ImageBlock)) for block in blocks):
+            raise TypeError("ExtractionResult blocks must be TextBlock, TableBlock, or ImageBlock values.")
+        normalized_warnings = tuple(
+            warning if isinstance(warning, ExtractionWarning)
+            else ExtractionWarning("extraction.general_warning", str(warning))
+            for warning in self.warnings
+        )
+        unique_assets: dict[str, ImageAsset] = {}
+        for asset in self.assets:
+            if not isinstance(asset, ImageAsset):
+                raise TypeError("ExtractionResult assets must be ImageAsset values.")
+            unique_assets.setdefault(asset.asset_id, asset)
+        page_spans = tuple(self.page_spans)
+        if any(not isinstance(span, PageSpan) for span in page_spans):
+            raise TypeError("ExtractionResult page_spans must contain PageSpan values.")
+        if tuple(sorted(page_spans, key=lambda span: span.page_number)) != page_spans:
+            raise ValueError("ExtractionResult page spans must be in source page order.")
+        object.__setattr__(self, "blocks", blocks)
+        object.__setattr__(self, "warnings", normalized_warnings)
+        object.__setattr__(self, "assets", tuple(unique_assets.values()))
+        object.__setattr__(self, "page_spans", page_spans)
 
 
 @dataclass(frozen=True)
@@ -316,24 +431,48 @@ def _docx_paragraph_images(
     location_prefix: str,
     section: str,
     context_text: str,
-) -> tuple[list[ImageBlock], dict[str, ImageAsset]]:
+    section_path: tuple[str, ...] = (),
+) -> tuple[list[ImageBlock], dict[str, ImageAsset], list[ExtractionWarning]]:
     """Extract image relationship bytes and alt text from a DOCX paragraph."""
     from docx.oxml.ns import qn
 
     blocks: list[ImageBlock] = []
     assets: dict[str, ImageAsset] = {}
+    warnings: list[ExtractionWarning] = []
     relationships = paragraph.part.related_parts
 
     for image_number, blip in enumerate(paragraph._p.iter(qn("a:blip")), start=1):
         relationship_id = blip.get(qn("r:embed")) or blip.get(qn("r:link"))
+        image_location = f"{location_prefix}, image {image_number}"
         if not relationship_id:
+            warnings.append(
+                ExtractionWarning(
+                    "docx.image_relationship_missing",
+                    "An embedded image has no usable relationship identifier and was skipped.",
+                    location=image_location,
+                )
+            )
             continue
         part = relationships.get(relationship_id)
         if part is None:
+            warnings.append(
+                ExtractionWarning(
+                    "docx.image_part_missing",
+                    "An embedded image relationship points to a missing document part.",
+                    location=image_location,
+                )
+            )
             continue
         try:
             asset = make_image_asset(part.blob, getattr(part, "content_type", ""))
-        except (ValueError, OSError):
+        except (ValueError, OSError) as exc:
+            warnings.append(
+                ExtractionWarning(
+                    "docx.image_unreadable",
+                    f"An embedded image could not be retained ({type(exc).__name__}).",
+                    location=image_location,
+                )
+            )
             continue
 
         alt_text = ""
@@ -358,12 +497,63 @@ def _docx_paragraph_images(
                 location=f"{location_prefix}, image {image_number}",
                 source_member=part_name,
                 section=section,
+                section_path=section_path,
                 context_text=context_text,
             )
         )
         assets.setdefault(asset.asset_id, asset)
 
-    return blocks, assets
+    return blocks, assets, warnings
+
+
+def _docx_table_grid(table) -> tuple[
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[int, int, int, int], ...],
+    dict[int, tuple[int, int]],
+]:
+    """Return a positional DOCX grid without repeating merged-cell values.
+
+    python-docx exposes the same underlying cell object for grid positions
+    covered by a horizontal or vertical merge. The first position keeps the
+    source text; covered positions remain empty and the merge geometry is
+    reported separately.
+    """
+    rows: list[tuple[str, ...]] = []
+    positions: dict[int, list[tuple[int, int]]] = {}
+    first_positions: dict[int, tuple[int, int]] = {}
+
+    for row_index, row in enumerate(table.rows):
+        values: list[str] = []
+        for column_index, cell in enumerate(row.cells):
+            cell_id = id(cell._tc)
+            positions.setdefault(cell_id, []).append((row_index, column_index))
+            if cell_id in first_positions:
+                values.append("")
+            else:
+                first_positions[cell_id] = (row_index, column_index)
+                values.append(cell.text.strip())
+        rows.append(tuple(values))
+
+    merged: list[tuple[int, int, int, int]] = []
+    for coordinates in positions.values():
+        if len(coordinates) < 2:
+            continue
+        min_row = min(row for row, _column in coordinates)
+        max_row = max(row for row, _column in coordinates)
+        min_column = min(column for _row, column in coordinates)
+        max_column = max(column for _row, column in coordinates)
+        expected = {
+            (row, column)
+            for row in range(min_row, max_row + 1)
+            for column in range(min_column, max_column + 1)
+        }
+        if expected.issubset(set(coordinates)):
+            merged.append(
+                (min_row, min_column, max_row - min_row + 1, max_column - min_column + 1)
+            )
+
+    merged.sort()
+    return tuple(rows), tuple(merged), first_positions
 
 
 def extract_docx(path: Path) -> ExtractionResult:
@@ -378,8 +568,10 @@ def extract_docx(path: Path) -> ExtractionResult:
     assets: dict[str, ImageAsset] = {}
     paragraph_number = 0
     table_number = 0
-    current_section = ""
+    section_stack: list[tuple[int, str]] = []
+    current_section_path: tuple[str, ...] = ()
     last_context = ""
+    warnings: list[ExtractionWarning] = []
 
     for child in document.element.body.iterchildren():
         if child.tag == qn("w:p"):
@@ -387,22 +579,33 @@ def extract_docx(path: Path) -> ExtractionResult:
             paragraph = Paragraph(child, document)
             text = paragraph.text.strip()
             style_name = getattr(paragraph.style, "name", "") or ""
-            kind = "heading" if style_name.casefold().startswith("heading") else "paragraph"
+            heading_match = re.match(r"^heading\s+(\d+)", style_name.casefold())
+            kind = "heading" if heading_match else "paragraph"
+
+            if text and kind == "heading":
+                level = int(heading_match.group(1))
+                section_stack = [item for item in section_stack if item[0] < level]
+                section_stack.append((level, text))
+                current_section_path = tuple(title for _level, title in section_stack)
 
             if text:
                 blocks.append(
-                    TextBlock(text=text, kind=kind, location=f"paragraph {paragraph_number}")
+                    TextBlock(
+                        text=text,
+                        kind=kind,
+                        location=f"paragraph {paragraph_number}",
+                        section_path=current_section_path,
+                    )
                 )
-                if kind == "heading":
-                    current_section = text
-                elif style_name.casefold() != "caption":
+                if kind != "heading" and style_name.casefold() != "caption":
                     last_context = text
 
-            images, paragraph_assets = _docx_paragraph_images(
+            images, paragraph_assets, paragraph_warnings = _docx_paragraph_images(
                 paragraph,
                 location_prefix=f"paragraph {paragraph_number}",
-                section=current_section,
+                section=current_section_path[-1] if current_section_path else "",
                 context_text=last_context,
+                section_path=current_section_path,
             )
 
             if style_name.casefold() == "caption" and text:
@@ -413,16 +616,14 @@ def extract_docx(path: Path) -> ExtractionResult:
 
             blocks.extend(images)
             assets.update(paragraph_assets)
+            warnings.extend(paragraph_warnings)
             if text and style_name.casefold() == "caption":
                 last_context = text
 
         elif child.tag == qn("w:tbl"):
             table_number += 1
             table = Table(child, document)
-            source_rows = [
-                tuple(cell.text.strip() for cell in row.cells)
-                for row in table.rows
-            ]
+            source_rows, merged_cells, first_cell_positions = _docx_table_grid(table)
             if source_rows:
                 has_header = _docx_row_is_header(table.rows[0])
                 headers = source_rows[0] if has_header else ()
@@ -433,24 +634,38 @@ def extract_docx(path: Path) -> ExtractionResult:
                         headers=tuple(headers),
                         header_source="source-marked" if has_header else "",
                         location=f"table {table_number}",
+                        merged_cells=merged_cells,
+                        section_path=current_section_path,
                     )
                 )
 
             # Pictures inside table cells keep their original cell coordinates.
+            # A merged cell appears at several grid positions; visit its source
+            # cell once so an image is not duplicated for every covered slot.
+            seen_cells: set[int] = set()
             for row_index, row in enumerate(table.rows, start=1):
                 for column_index, cell in enumerate(row.cells, start=1):
+                    cell_id = id(cell._tc)
+                    if cell_id in seen_cells:
+                        continue
+                    seen_cells.add(cell_id)
+                    first_row, first_column = first_cell_positions[cell_id]
+                    row_label = first_row + 1
+                    column_label = first_column + 1
                     for paragraph_index, paragraph in enumerate(cell.paragraphs, start=1):
-                        images, paragraph_assets = _docx_paragraph_images(
+                        images, paragraph_assets, paragraph_warnings = _docx_paragraph_images(
                             paragraph,
                             location_prefix=(
-                                f"table {table_number}, row {row_index}, "
-                                f"column {column_index}, paragraph {paragraph_index}"
+                                f"table {table_number}, row {row_label}, "
+                                f"column {column_label}, paragraph {paragraph_index}"
                             ),
-                            section=current_section,
+                            section=current_section_path[-1] if current_section_path else "",
                             context_text=cell.text.strip() or last_context,
+                            section_path=current_section_path,
                         )
                         blocks.extend(images)
                         assets.update(paragraph_assets)
+                        warnings.extend(paragraph_warnings)
 
     # Headers and footers have their own package parts and relationships.
     seen_header_parts: set[str] = set()
@@ -467,16 +682,22 @@ def extract_docx(path: Path) -> ExtractionResult:
                 continue
             seen_header_parts.add(part_name)
             for paragraph_index, paragraph in enumerate(part_container.paragraphs, start=1):
-                images, paragraph_assets = _docx_paragraph_images(
+                images, paragraph_assets, paragraph_warnings = _docx_paragraph_images(
                     paragraph,
                     location_prefix=f"section {section_index} {label}, paragraph {paragraph_index}",
                     section="Document header/footer",
                     context_text=paragraph.text.strip(),
+                    section_path=("Document header/footer",),
                 )
                 blocks.extend(images)
                 assets.update(paragraph_assets)
+                warnings.extend(paragraph_warnings)
 
-    return ExtractionResult(tuple(blocks), assets=tuple(assets.values()))
+    return ExtractionResult(
+        tuple(blocks),
+        tuple(warnings),
+        tuple(assets.values()),
+    )
 
 
 def _positive_span(value: str | None, default: int = 1, maximum: int = 256) -> int:
@@ -576,9 +797,11 @@ class _StructuredHTMLParser(HTMLParser):
         self.image_resolver = image_resolver
         self.location_prefix = location_prefix.strip()
         self.assets: dict[str, ImageAsset] = {}
-        self.warnings: list[str] = []
+        self.warnings: list[ExtractionWarning] = []
         self.image_number = 0
+        self.text_block_number = 0
         self.current_section = ""
+        self.section_stack: list[tuple[int, str]] = []
         self.heading_tag = ""
         self.heading_parts: list[str] = []
         self.figure_depth = 0
@@ -591,13 +814,25 @@ class _StructuredHTMLParser(HTMLParser):
     def _collapse(value: str) -> str:
         return re.sub(r"\s+", " ", value).strip()
 
+    def _section_path(self) -> tuple[str, ...]:
+        return tuple(title for _level, title in self.section_stack)
+
+    def _source_location(self, label: str) -> str:
+        return f"{self.location_prefix}, {label}" if self.location_prefix else label
+
     def _flush_normal(self) -> None:
         value = self._collapse("".join(self.normal_parts))
         self.normal_parts.clear()
         if value:
-            self.blocks.append(TextBlock(value))
+            self.text_block_number += 1
+            self.blocks.append(
+                TextBlock(
+                    value,
+                    location=self._source_location(f"HTML text block {self.text_block_number}"),
+                    section_path=self._section_path(),
+                )
+            )
             self.last_context = value
-
     def _flush_cell(self) -> None:
         if self.current_row is None or self.current_cell is None:
             return
@@ -638,7 +873,8 @@ class _StructuredHTMLParser(HTMLParser):
                     header_source="html-thead-or-th" if header_rows else "",
                     caption=self._collapse("".join(self.table["caption"])),
                     merged_cells=merged,
-                    location=f"HTML table {self.table['number']}",
+                    location=self._source_location(f"HTML table {self.table['number']}"),
+                    section_path=self._section_path(),
                 )
             )
             self.blocks.extend(self.table.get("images", ()))
@@ -658,7 +894,11 @@ class _StructuredHTMLParser(HTMLParser):
                 asset = self.image_resolver(source)
             except Exception as exc:
                 self.warnings.append(
-                    f"Could not extract embedded image {source!r} ({type(exc).__name__})."
+                    ExtractionWarning(
+                        "html.image_resolution_failed",
+                        f"Could not extract embedded image {source!r} ({type(exc).__name__}).",
+                        location=self._source_location(f"image {self.image_number}"),
+                    )
                 )
         if asset is not None:
             self.assets.setdefault(asset.asset_id, asset)
@@ -683,7 +923,8 @@ class _StructuredHTMLParser(HTMLParser):
                     media_type=asset.media_type if asset else "",
                     source_member=source,
                     location=location,
-                    section=self.current_section,
+                    section=self._section_path()[-1] if self._section_path() else "",
+                    section_path=self._section_path(),
                     context_text=(
                         self._collapse("".join(self.current_cell["parts"]))
                         if self.current_cell is not None else self.last_context
@@ -702,7 +943,8 @@ class _StructuredHTMLParser(HTMLParser):
                 f"{self.location_prefix}, image {self.image_number}"
                 if self.location_prefix else f"image {self.image_number}"
             ),
-            section=self.current_section,
+            section=self._section_path()[-1] if self._section_path() else "",
+            section_path=self._section_path(),
             context_text=self.last_context,
         )
         self.blocks.append(block)
@@ -798,10 +1040,12 @@ class _StructuredHTMLParser(HTMLParser):
             elif tag == self.heading_tag and self.heading_tag:
                 heading = self._collapse("".join(self.heading_parts))
                 if heading:
+                    level = int(self.heading_tag[1])
+                    self.section_stack = [item for item in self.section_stack if item[0] < level]
+                    self.section_stack.append((level, heading))
                     self.current_section = heading
                 self.heading_tag = ""
                 self.heading_parts = []
-                self._flush_normal()
             if tag in self._block_tags:
                 self.normal_parts.append(" ")
                 if tag in {"p", "div", "section", "article", "li"}:
@@ -844,6 +1088,14 @@ class _StructuredHTMLParser(HTMLParser):
 
     def close(self):
         super().close()
+        if self.table is not None:
+            self.warnings.append(
+                ExtractionWarning(
+                    "html.unclosed_table",
+                    "An HTML table was not closed; rows collected before end of file were retained.",
+                    location=self._source_location(f"HTML table {self.table['number']}"),
+                )
+            )
         self._finish_table()
         self._flush_normal()
 
@@ -884,6 +1136,15 @@ def extract_csv(path: Path, header_mode: str = "none") -> ExtractionResult:
         tuple(row) + ("",) * (column_count - len(row))
         for row in source_rows
     )
+    warnings: tuple[ExtractionWarning, ...] = ()
+    if any(len(row) != column_count for row in source_rows):
+        warnings = (
+            ExtractionWarning(
+                "csv.ragged_rows",
+                "CSV records have different field counts; missing cells were padded so column positions remain aligned.",
+                location=f"CSV records 1-{len(source_rows)}",
+            ),
+        )
 
     headers: tuple[str, ...] = ()
     rows = padded_rows
@@ -899,9 +1160,10 @@ def extract_csv(path: Path, header_mode: str = "none") -> ExtractionResult:
                 rows=rows,
                 headers=headers,
                 header_source=header_source,
-                location="CSV records",
+                location=f"CSV records 1-{len(source_rows)}",
             ),
-        )
+        ),
+        warnings=warnings,
     )
 
 
@@ -969,6 +1231,9 @@ def extract_markdown(source: str) -> ExtractionResult:
     lines = source.splitlines()
     blocks: list[ExtractionBlock] = []
     text_lines: list[str] = []
+    text_line_numbers: list[int] = []
+    text_line_sections: list[tuple[str, ...]] = []
+    section_stack: list[tuple[int, str]] = []
     index = 0
     fence_character: str | None = None
     fence_length = 0
@@ -976,18 +1241,36 @@ def extract_markdown(source: str) -> ExtractionResult:
         r"^\s{0,3}(" + re.escape(chr(96)) + r"{3,}|~{3,})"
     )
 
+    def current_section_path() -> tuple[str, ...]:
+        return tuple(title for _level, title in section_stack)
+
+    def append_text_line(value: str, line_number: int) -> None:
+        text_lines.append(value)
+        text_line_numbers.append(line_number)
+        text_line_sections.append(current_section_path())
+
     def flush_text() -> None:
         if text_lines:
             value = "\n".join(text_lines).strip()
             if value:
-                blocks.append(TextBlock(value))
+                distinct_paths = set(text_line_sections)
+                section_path = next(iter(distinct_paths)) if len(distinct_paths) == 1 else ()
+                blocks.append(
+                    TextBlock(
+                        value,
+                        location=f"Markdown lines {text_line_numbers[0]}-{text_line_numbers[-1]}",
+                        section_path=section_path,
+                    )
+                )
             text_lines.clear()
+            text_line_numbers.clear()
+            text_line_sections.clear()
 
     while index < len(lines):
         line = lines[index]
         fence_match = fence_pattern.match(line)
         if fence_character is not None:
-            text_lines.append(line)
+            append_text_line(line, index + 1)
             if fence_match:
                 marker = fence_match.group(1)
                 if marker[0] == fence_character and len(marker) >= fence_length:
@@ -999,7 +1282,7 @@ def extract_markdown(source: str) -> ExtractionResult:
             marker = fence_match.group(1)
             fence_character = marker[0]
             fence_length = len(marker)
-            text_lines.append(line)
+            append_text_line(line, index + 1)
             index += 1
             continue
 
@@ -1020,11 +1303,19 @@ def extract_markdown(source: str) -> ExtractionResult:
             )
         )
         if not is_table:
-            text_lines.append(line)
+            heading_match = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", line)
+            if heading_match:
+                level = len(heading_match.group(1))
+                title = heading_match.group(2).strip()
+                section_stack = [item for item in section_stack if item[0] < level]
+                section_stack.append((level, title))
+            append_text_line(line, index + 1)
             index += 1
             continue
 
         flush_text()
+        table_start_line = index + 1
+        section_path = current_section_path()
         alignments = tuple(
             _markdown_alignment(cell.replace(" ", ""))
             for cell in separator_cells
@@ -1039,6 +1330,7 @@ def extract_markdown(source: str) -> ExtractionResult:
             body_rows.append(tuple(cells))
             index += 1
 
+        table_end_line = index
         column_count = max(
             len(header_cells),
             len(separator_cells),
@@ -1055,7 +1347,8 @@ def extract_markdown(source: str) -> ExtractionResult:
                 headers=padded_headers,
                 header_source="markdown-table-syntax",
                 alignments=alignments,
-                location="Markdown pipe table",
+                location=f"Markdown lines {table_start_line}-{table_end_line}",
+                section_path=section_path,
             )
         )
 
@@ -1176,7 +1469,13 @@ def extract_standalone_image(
                     context_text=f"Standalone image file: {path.name}",
                 ),
             ),
-            warnings=(f"Standalone image is empty and was not stored: {path.name}",),
+            warnings=(
+                ExtractionWarning(
+                    "image.empty_source",
+                    f"Standalone image is empty and was not stored: {path.name}",
+                    location=f"standalone image {path.name}",
+                ),
+            ),
         )
     if size > max_bytes:
         return ExtractionResult(
@@ -1189,8 +1488,11 @@ def extract_standalone_image(
                 ),
             ),
             warnings=(
-                f"Standalone image exceeds the {max_bytes}-byte asset limit "
-                f"and its binary was not stored: {path.name}",
+                ExtractionWarning(
+                    "image.asset_size_limit",
+                    f"Standalone image exceeds the {max_bytes}-byte asset limit and its binary was not stored: {path.name}",
+                    location=f"standalone image {path.name}",
+                ),
             ),
         )
     with path.open("rb") as handle:
@@ -1206,11 +1508,32 @@ def extract_standalone_image(
                 ),
             ),
             warnings=(
-                f"Standalone image grew above the {max_bytes}-byte asset limit "
-                f"and its binary was not stored: {path.name}",
+                ExtractionWarning(
+                    "image.asset_grew_during_read",
+                    f"Standalone image grew above the {max_bytes}-byte asset limit and its binary was not stored: {path.name}",
+                    location=f"standalone image {path.name}",
+                ),
             ),
         )
-    asset = make_image_asset(data)
+    try:
+        asset = make_image_asset(data)
+    except ValueError as exc:
+        block = ImageBlock(
+            alt_text=alt_text,
+            source_member=path.name,
+            location=f"standalone image {path.name}",
+            context_text=f"Standalone image file: {path.name}",
+        )
+        return ExtractionResult(
+            (block,),
+            warnings=(
+                ExtractionWarning(
+                    "image.unsupported_format",
+                    f"Standalone image was not stored: {exc}",
+                    location=f"standalone image {path.name}",
+                ),
+            ),
+        )
     block = ImageBlock(
         alt_text=alt_text,
         asset_id=asset.asset_id,
@@ -1272,6 +1595,7 @@ def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | N
         rows=tuple(tuple(row) for row in aligned_rows),
         header_source="",
         location=f"PDF page {page_number}",
+        page_number=page_number,
     )
 
 
@@ -1302,7 +1626,7 @@ def extract_pdf(
     blocks: list[ExtractionBlock] = []
     fallback_pages: list[str] = []
     assets: dict[str, ImageAsset] = {}
-    warnings: list[str] = []
+    warnings: list[ExtractionWarning] = []
     extracted_bytes = 0
     found_table = False
 
@@ -1351,7 +1675,11 @@ def extract_pdf(
         except Exception as exc:
             image_items = ()
             warnings.append(
-                f"Could not enumerate PDF images on page {page_index} ({type(exc).__name__})."
+                ExtractionWarning(
+                    "pdf.image_enumeration_failed",
+                    f"Could not enumerate PDF images on page {page_index} ({type(exc).__name__}).",
+                    location=f"PDF page {page_index}",
+                )
             )
         for image_index, (resource_name, image_file) in enumerate(image_items, start=1):
             try:
@@ -1384,12 +1712,16 @@ def extract_pdf(
                             f"(resource occurrence {image_index})"
                         ),
                         context_text=page_text[:4000].strip(),
+                        page_number=page_index,
                     )
                 )
             except Exception as exc:
                 warnings.append(
-                    f"Could not extract PDF image {resource_name!r} on page "
-                    f"{page_index} ({type(exc).__name__})."
+                    ExtractionWarning(
+                        "pdf.image_extraction_failed",
+                        f"Could not extract PDF image {resource_name!r} on page {page_index} ({type(exc).__name__}).",
+                        location=f"PDF page {page_index}",
+                    )
                 )
 
         if not lines:
@@ -1406,7 +1738,7 @@ def extract_pdf(
                     index += 1
                 text = "\n".join(part for part in text_lines if part).strip()
                 if text:
-                    blocks.append(TextBlock(text, location=f"PDF page {page_index}"))
+                    blocks.append(TextBlock(text, location=f"PDF page {page_index}", page_number=page_index))
                 continue
 
             run = [lines[index]]
@@ -1424,7 +1756,7 @@ def extract_pdf(
                     line.plain_text for line in run if line.plain_text
                 ).strip()
                 if text:
-                    blocks.append(TextBlock(text, location=f"PDF page {page_index}"))
+                    blocks.append(TextBlock(text, location=f"PDF page {page_index}", page_number=page_index))
 
         # Page text/table blocks precede its image occurrences. The image's
         # own page/resource coordinates remain authoritative provenance.
@@ -1433,14 +1765,38 @@ def extract_pdf(
     if not found_table:
         # Preserve the prior text-only PDF format: exactly one newline between
         # pages, and no synthetic blank line introduced by block serialization.
-        combined = "\n".join(page for page in fallback_pages if page).strip()
+        # PageSpan maps each page within the one legacy text block so canonical
+        # text and its character-offset behaviour remain unchanged.
+        fallback_text_parts: list[str] = []
+        page_spans: list[PageSpan] = []
+        cursor = 0
+        for page_number, page_text in enumerate(fallback_pages, start=1):
+            value = page_text.strip()
+            if not value:
+                continue
+            if fallback_text_parts:
+                cursor += 1
+            start_offset = cursor
+            fallback_text_parts.append(value)
+            cursor += len(value)
+            page_spans.append(
+                PageSpan(
+                    page_number=page_number,
+                    start_offset=start_offset,
+                    end_offset=cursor,
+                    location=f"PDF page {page_number}",
+                )
+            )
+        combined = "\n".join(fallback_text_parts).strip()
         fallback_blocks: list[ExtractionBlock] = []
         if combined:
             fallback_blocks.append(TextBlock(combined))
         fallback_blocks.extend(block for block in blocks if isinstance(block, ImageBlock))
         return ExtractionResult(
-            tuple(fallback_blocks), tuple(warnings), tuple(assets.values())
-        ) if fallback_blocks else ExtractionResult((), tuple(warnings), tuple(assets.values()))
+            tuple(fallback_blocks), tuple(warnings), tuple(assets.values()), tuple(page_spans)
+        ) if fallback_blocks else ExtractionResult(
+            (), tuple(warnings), tuple(assets.values()), tuple(page_spans)
+        )
 
     return ExtractionResult(tuple(blocks), tuple(warnings), tuple(assets.values()))
 
@@ -1448,8 +1804,10 @@ def extract_pdf(
 
 __all__ = [
     "ExtractionResult",
+    "ExtractionWarning",
     "ImageAsset",
     "ImageBlock",
+    "PageSpan",
     "SerializedImageOccurrence",
     "TableBlock",
     "TextBlock",

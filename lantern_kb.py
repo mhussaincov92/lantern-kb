@@ -2886,7 +2886,7 @@ def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
             for item in metadata
         ]
         assets: dict[str, structured_extraction.ImageAsset] = {}
-        warnings: list[str] = []
+        warnings: list[structured_extraction.ExtractionWarning] = []
         chapters_found = False
         unique_image_bytes = 0
 
@@ -2951,6 +2951,7 @@ def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
                         f"Chapter {index}: {member}",
                         kind="chapter",
                         location=member,
+                        section_path=(f"Chapter {index}",),
                     )
                 )
                 blocks.extend(chapter_result.blocks)
@@ -3047,12 +3048,20 @@ def _limit_image_extraction(
     for asset in result.assets:
         if len(asset.data) > MAX_IMAGE_ASSET_BYTES:
             warnings.append(
-                f"Image asset {asset.asset_id} exceeds the {MAX_IMAGE_ASSET_BYTES}-byte limit."
+                structured_extraction.ExtractionWarning(
+                    "image.asset_size_limit",
+                    f"Image asset {asset.asset_id} exceeds the {MAX_IMAGE_ASSET_BYTES}-byte limit.",
+                )
             )
             continue
         if asset.asset_id not in allowed:
             if total_bytes + len(asset.data) > MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT:
-                warnings.append("Document exceeded the durable image storage budget; later images were skipped.")
+                warnings.append(
+                    structured_extraction.ExtractionWarning(
+                        "image.document_storage_limit",
+                        "Document exceeded the durable image storage budget; later images were skipped.",
+                    )
+                )
                 continue
             allowed[asset.asset_id] = asset
             total_bytes += len(asset.data)
@@ -3063,7 +3072,12 @@ def _limit_image_extraction(
         if isinstance(block, structured_extraction.ImageBlock):
             occurrence_count += 1
             if occurrence_count > MAX_IMAGE_OCCURRENCES_PER_DOCUMENT:
-                warnings.append("Document exceeded the image occurrence limit; later occurrences were skipped.")
+                warnings.append(
+                    structured_extraction.ExtractionWarning(
+                        "image.occurrence_limit",
+                        "Document exceeded the image occurrence limit; later occurrences were skipped.",
+                    )
+                )
                 continue
             if block.asset_id and block.asset_id not in allowed:
                 block = replace(block, asset_id="", media_type="")
@@ -3082,6 +3096,7 @@ def _limit_image_extraction(
         tuple(blocks),
         tuple(warnings),
         retained_assets,
+        result.page_spans,
     )
 
 

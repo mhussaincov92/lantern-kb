@@ -129,6 +129,7 @@ class DurableImageIngestionTests(unittest.TestCase):
         self.assertEqual(image.media_type, "image/png")
         self.assertEqual(image.alt_text, "A labelled heart diagram")
         self.assertEqual(image.section, "Anatomy")
+        self.assertEqual(image.section_path, ("Anatomy",))
         self.assertEqual(image.context_text, "The heart contains four chambers.")
         self.assertEqual(image.caption, "Figure 1. The heart chambers.")
         self.assertEqual(len(result.assets), 1)
@@ -148,6 +149,8 @@ class DurableImageIngestionTests(unittest.TestCase):
         self.assertEqual({image.asset_id for image in images}, {result.assets[0].asset_id})
         self.assertEqual(images[0].section, "The Heart")
         self.assertEqual(images[1].section, "Blood Flow")
+        self.assertEqual(images[0].section_path, ("The Heart",))
+        self.assertEqual(images[1].section_path, ("Blood Flow",))
         self.assertEqual(images[0].caption, "Four chambers of the human heart.")
         self.assertEqual(images[1].caption, "The same heart illustration is reused here.")
         self.assertIn("The heart moves blood", images[0].context_text)
@@ -183,6 +186,7 @@ class DurableImageIngestionTests(unittest.TestCase):
         self.assertEqual(len(images), 1)
         self.assertEqual(images[0].media_type, "image/png")
         self.assertIn("PDF page 1", images[0].location)
+        self.assertEqual(images[0].page_number, 1)
         self.assertIn("heart and its chambers", images[0].context_text)
         self.assertEqual(result.assets[0].data, PNG_BYTES)
 
@@ -196,13 +200,31 @@ class DurableImageIngestionTests(unittest.TestCase):
         self.assertIsInstance(result.blocks[0], structured_extraction.ImageBlock)
         self.assertEqual(result.blocks[0].alt_text, "oversized")
         self.assertEqual(result.blocks[0].source_member, path.name)
-        self.assertTrue(any("asset limit" in warning for warning in result.warnings))
+        self.assertTrue(any("asset limit" in warning.message for warning in result.warnings))
 
         with patch.object(kb, "MAX_IMAGE_ASSET_BYTES", 8):
             imported = kb.extract_file_result(path)
         self.assertEqual(imported.assets, ())
         self.assertEqual(len(imported.blocks), 1)
         self.assertTrue(imported.warnings)
+
+
+    def test_page_spans_survive_the_importer_image_limit_pass(self):
+        result = structured_extraction.ExtractionResult(
+            blocks=(structured_extraction.TextBlock("Page content"),),
+            page_spans=(
+                structured_extraction.PageSpan(
+                    page_number=1,
+                    start_offset=0,
+                    end_offset=len("Page content"),
+                    location="PDF page 1",
+                ),
+            ),
+        )
+
+        limited = kb._limit_image_extraction(result)
+        self.assertEqual(limited.page_spans, result.page_spans)
+
 
     def test_standalone_image_survives_source_deletion_and_database_reopen(self):
         path = self.docs / "heart_diagram.png"

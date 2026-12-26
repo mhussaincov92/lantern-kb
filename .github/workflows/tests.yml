@@ -46,6 +46,15 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      - name: Run focused document extraction tests
+        run: |
+          uv run python -m unittest discover -s tests -p "test_structured_extraction.py" -v
+          uv run python -m unittest discover -s tests -p "test_html_epub_ingestion.py" -v
+          uv run python -m unittest discover -s tests -p "test_docx_archive_safety.py" -v
+          uv run python -m unittest discover -s tests -p "test_pdf_safety.py" -v
+          uv run python -m unittest discover -s tests -p "test_image_ingestion.py" -v
+          uv run python -m unittest discover -s tests -p "test_document_ingestion.py" -v
+
       - name: Run offline regression tests
         run: uv run python -m unittest discover -s tests -v
 
