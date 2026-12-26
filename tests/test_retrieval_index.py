@@ -303,7 +303,7 @@ class RetrievalIndexTests(unittest.TestCase):
                     f"SELECT COUNT(*) FROM {ri.FTS_TABLE} WHERE {ri.FTS_TABLE} MATCH ?",
                     (f'"{identifier}"',),
                 ).fetchone()[0]
-                self.assertEqual(
+                        self.assertEqual(
                     match_count,
                     1,
                     f"Tokenizer did not preserve exact identifier {identifier!r}",

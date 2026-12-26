@@ -190,7 +190,7 @@ def _create_fts_table(db: sqlite3.Connection) -> None:
             chunk_number UNINDEXED,
             start_offset UNINDEXED,
             end_offset UNINDEXED,
-            tokenize = 'unicode61 remove_diacritics 2 tokenchars ''._:/-'''
+            tokenize = 'unicode61 remove_diacritics 2 tokenchars ''_:/-'''
         )
         """
     )
