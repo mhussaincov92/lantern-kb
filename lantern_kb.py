@@ -2809,7 +2809,18 @@ def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
 
 
 def extract_file_text(path: Path) -> str:
-    """Backward-compatible text serializer for existing callers and tests."""
+    """Backward-compatible text-only extraction entry point.
+
+    Plain text and JSON retain their original byte-decoded representation,
+    including a trailing newline. Structured formats use the serializer.
+    The importer uses extract_file_result directly so image bytes are retained.
+    """
+    extension = path.suffix.lower()
+    if extension in {".txt", ".log"}:
+        return _read_bounded_text_file(path, "utf-8")
+    if extension == ".json":
+        return _read_bounded_text_file(path, "utf-8-sig")
+
     result = extract_file_result(path)
     return structured_extraction.serialize_extraction(
         result,
