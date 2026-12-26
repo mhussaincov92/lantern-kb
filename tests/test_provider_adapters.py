@@ -1,9 +1,12 @@
 """Unit tests for the provider adapter registry and module switches."""
 
+import asyncio
 import base64
 import os
 import unittest
 from unittest.mock import patch
+
+import httpx
 
 import lantern_kb as kb
 import provider_adapters
@@ -148,6 +151,44 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(adapter.normalise_chat_response({"choices": []}), {"choices": []})
         event = ["data: {\"choices\":[]}"]
         self.assertEqual(adapter.translate_stream_event(event), event)
+
+
+    def test_streaming_sse_events_are_delegated_to_selected_adapter(self):
+        class RewritingAdapter(provider_adapters.OpenAICompatibleAdapter):
+            def __init__(self):
+                self.seen_events = []
+
+            def translate_stream_event(self, event_lines):
+                self.seen_events.append(tuple(event_lines))
+                return ["data: rewritten", ""]
+
+        adapter = RewritingAdapter()
+
+        async def run():
+            async def handler(_request):
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=b"data: original\\n\\n",
+                )
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            ) as client:
+                chunks = [
+                    chunk
+                    async for chunk in kb.stream_upstream_chat(
+                        client,
+                        "https://provider.example/v1/chat/completions",
+                        {"model": "test", "messages": [], "stream": True},
+                        adapter=adapter,
+                    )
+                ]
+            return "".join(chunks)
+
+        streamed = asyncio.run(run())
+        self.assertEqual(streamed, "data: rewritten\\n\\n")
+        self.assertEqual(adapter.seen_events, [("data: original", "")])
 
     def test_module_json_values_can_be_disabled_independently(self):
         values = {
