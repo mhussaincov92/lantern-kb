@@ -237,7 +237,8 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             prior_end = end
 
         table = next(item for item in stored["blocks"] if item["block_type"] == "table")
-        self.assertEqual(table["data"]["rows"][0], ["Animal", "Count"])
+        self.assertEqual(table["data"]["headers"], ["Animal", "Count"])
+        self.assertEqual(table["data"]["rows"][0], ["Cats", "2"])
         self.assertTrue(table["section_path"] == ["Animals"] or table["data"]["section_path"] == ["Animals"])
 
         path.unlink()
