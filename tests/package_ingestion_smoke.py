@@ -55,7 +55,7 @@ def free_port() -> int:
 
 def create_searchable_pdf(path: Path, text: str) -> None:
     writer = PdfWriter()
-    page = writer.add_blank_page(width=300, height=300)
+    page = writer.add_blank_page(width=400, height=300)
     font = DictionaryObject()
     font.update({
         NameObject("/Type"): NameObject("/Font"),
@@ -67,9 +67,18 @@ def create_searchable_pdf(path: Path, text: str) -> None:
     resources = DictionaryObject()
     resources[NameObject("/Font")] = fonts
     page[NameObject("/Resources")] = resources
+
+    commands = []
+    for value, x, y, size in (
+        (text, 30, 240, 12),
+        ("Apples", 30, 190, 10), ("12", 240, 190, 10),
+        ("Pears", 30, 170, 10), ("8", 240, 170, 10),
+        ("Plums", 30, 150, 10), ("5", 240, 150, 10),
+    ):
+        escaped = value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        commands.append(f"BT /F1 {size} Tf {x} {y} Td ({escaped}) Tj ET")
     stream = DecodedStreamObject()
-    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-    stream.set_data(f"BT /F1 12 Tf 30 200 Td ({escaped}) Tj ET".encode("ascii"))
+    stream.set_data("\\n".join(commands).encode("ascii"))
     page[NameObject("/Contents")] = writer._add_object(stream)
     with path.open("wb") as handle:
         writer.write(handle)
@@ -142,8 +151,11 @@ def main() -> int:
     shutil.copy2(executable, staged_executable)
 
     pdf_text = "Frozen executable PDF ingestion retained this sentence."
+    pdf_table_text = '"Column 1"="Apples" | "Column 2"="12"'
     docx_text = "Frozen executable DOCX ingestion retained this sentence."
     html_text = "Frozen executable HTML ingestion retained this sentence."
+    csv_table_text = '"Column 1"="Apples" | "Column 2"="12"'
+    markdown_table_text = '"Product"="Apples" | "Quantity"="12"'
     epub_text = "Frozen executable EPUB ingestion retained this sentence."
     create_searchable_pdf(docs / "packaged-reference.pdf", pdf_text)
     docx = Document()
@@ -154,7 +166,17 @@ def main() -> int:
     docx.save(docs / "packaged-reference.docx")
     (docs / "packaged-reference.html").write_text(
         f"<html><head><title>Packaged HTML</title></head><body>"
-        f"<main><h1>HTML reference</h1><p>{html_text}</p></main></body></html>",
+        f"<main><h1>HTML reference</h1><p>{html_text}</p>"
+        "<table><thead><tr><th>Product</th><th>Quantity</th></tr></thead>"
+        "<tbody><tr><td>Apples</td><td>12</td></tr></tbody></table>"
+        "</main></body></html>",
+        encoding="utf-8",
+    )
+    (docs / "packaged-reference.csv").write_text(
+        "Product,Quantity\\nApples,12\\n", encoding="utf-8", newline=""
+    )
+    (docs / "packaged-reference.md").write_text(
+        "# Inventory\\n\\n| Product | Quantity |\\n| --- | ---: |\\n| Apples | 12 |\\n",
         encoding="utf-8",
     )
     with zipfile.ZipFile(docs / "packaged-reference.epub", "w", zipfile.ZIP_DEFLATED) as book:
@@ -195,6 +217,7 @@ def main() -> int:
         # This smoke test exercises explicit manual reindex and restart
         # persistence. Keep it deterministic by disabling scheduled scans.
         "ingestion": {
+            "csv_header_mode": "none",
             "auto_scan": {
                 "enabled": False,
                 "interval_seconds": 300,
@@ -253,8 +276,8 @@ def main() -> int:
                 )
                 if result.get("status") != "imported":
                     raise AssertionError(f"Reindex did not import documents: {result}")
-                if result.get("new_documents") != 4:
-                    raise AssertionError(f"Expected PDF, DOCX, HTML and EPUB imports: {result}")
+                if result.get("new_documents") != 6:
+                    raise AssertionError(f"Expected six PDF/DOCX/HTML/CSV/Markdown/EPUB imports: {result}")
                 if result.get("searchable_chunks", 0) < 2:
                     raise AssertionError(f"Expected searchable chunks: {result}")
                 if not result.get("cache_ready"):
@@ -265,14 +288,25 @@ def main() -> int:
                         "SELECT filename, extracted_text FROM documents ORDER BY filename"
                     ).fetchall()
                 stored = {filename: text for filename, text in rows}
-                if pdf_text not in stored.get("packaged-reference.pdf", ""):
+                pdf_stored = stored.get("packaged-reference.pdf", "")
+                if pdf_text not in pdf_stored:
                     raise AssertionError("PDF text was not stored in SQLite")
+                if pdf_table_text not in pdf_stored:
+                    raise AssertionError(f"Native PDF table rows were not extracted: {pdf_stored}")
                 docx_stored = stored.get("packaged-reference.docx", "")
                 if docx_text not in docx_stored or '"Column 1"="Packaged table cell" | "Column 2"="also retained"' not in docx_stored:
                     raise AssertionError("DOCX paragraph/table text was not stored in SQLite")
                 html_stored = stored.get("packaged-reference.html", "")
                 if html_text not in html_stored or "Packaged HTML" not in html_stored:
                     raise AssertionError("HTML content/title was not stored in SQLite")
+                if '"Product"="Apples" | "Quantity"="12"' not in html_stored:
+                    raise AssertionError(f"HTML table headers/values were not retained: {html_stored}")
+                csv_stored = stored.get("packaged-reference.csv", "")
+                if csv_table_text not in csv_stored or "No source-confirmed header row" not in csv_stored:
+                    raise AssertionError(f"CSV positional table was not retained: {csv_stored}")
+                markdown_stored = stored.get("packaged-reference.md", "")
+                if markdown_table_text not in markdown_stored:
+                    raise AssertionError(f"Markdown table was not retained: {markdown_stored}")
                 epub_stored = stored.get("packaged-reference.epub", "")
                 if epub_text not in epub_stored or "Title: Packaged EPUB" not in epub_stored:
                     raise AssertionError("EPUB chapter/metadata was not stored in SQLite")
@@ -289,7 +323,7 @@ def main() -> int:
                     "verified extracted text and table content in SQLite."
                 )
             else:
-                if health.get("documents") != 4:
+                if health.get("documents") != 6:
                     raise AssertionError(f"Documents did not survive restart: {health}")
                 if health.get("chunks", 0) < 2 or health.get("cached_rows", 0) < 2:
                     raise AssertionError(f"Stored embeddings/cache did not survive restart: {health}")
@@ -297,11 +331,11 @@ def main() -> int:
                     raise AssertionError(f"Cache was not rebuilt from SQLite: {health}")
                 with sqlite3.connect(database_path) as db:
                     count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-                if count != 4:
-                    raise AssertionError(f"Expected four durable documents, found {count}")
+                if count != 6:
+                    raise AssertionError(f"Expected six durable documents, found {count}")
                 print(
-                    "Restart loaded all four documents and their searchable vectors "
-                    "from SQLite after the original PDF/DOCX/HTML/EPUB files were deleted."
+                    "Restart loaded all six documents and their searchable vectors "
+                    "from SQLite after the original PDF/DOCX/HTML/CSV/Markdown/EPUB files were deleted."
                 )
                 stop_process(process)
                 process = None
