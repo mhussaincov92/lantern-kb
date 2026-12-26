@@ -1,0 +1,379 @@
+"""Priority 3 tests for durable, source-specific SQLite extraction metadata."""
+
+import hashlib
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+import lantern_kb as kb
+
+
+class SQLiteStructuralMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.docs = self.root / "docs"
+        self.docs.mkdir()
+        self.database_path = self.root / "knowledge.sqlite3"
+        self.original_database_file = kb.DATABASE_FILE
+        self.original_docs_dir = kb.DOCS_DIR
+        self.original_cache_state = kb._cache_state
+        kb.DATABASE_FILE = self.database_path
+        kb.DOCS_DIR = self.docs
+        kb._cache_state = kb.CacheRuntimeState()
+        kb._shutdown_event.clear()
+        kb.initialise_database()
+        self.vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+
+    def tearDown(self):
+        kb.DATABASE_FILE = self.original_database_file
+        kb.DOCS_DIR = self.original_docs_dir
+        kb._cache_state = self.original_cache_state
+        kb._shutdown_event.clear()
+        self.temporary.cleanup()
+
+    def import_documents(self, **kwargs):
+        with (
+            patch.object(kb, "_document_source_roots", return_value=(self.docs,)),
+            patch.object(kb, "EMBED_MODEL", "priority3-offline-embedding"),
+            patch.object(kb, "embed_text", return_value=self.vector),
+            patch.object(kb, "FILE_STABILITY_CHECK_SECONDS", 0),
+        ):
+            return kb.import_documents(**kwargs)
+
+    def source_record(self, path: Path):
+        result = kb.load_source_extraction(str(path.resolve()))
+        self.assertIsNotNone(result)
+        return result
+
+    def test_additive_migration_is_repeatable_and_preserves_legacy_records(self):
+        legacy_path = self.root / "old-schema.sqlite3"
+        image_bytes = b"legacy image bytes"
+        image_hash = hashlib.sha256(image_bytes).hexdigest()
+        with sqlite3.connect(legacy_path) as legacy:
+            legacy.executescript(
+                """
+                CREATE TABLE documents (
+                    id INTEGER PRIMARY KEY,
+                    content_hash TEXT NOT NULL UNIQUE,
+                    filename TEXT NOT NULL,
+                    extracted_text TEXT NOT NULL,
+                    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE source_files (
+                    path TEXT PRIMARY KEY,
+                    document_id INTEGER NOT NULL,
+                    file_mtime_ns INTEGER NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    extraction_version INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY(document_id) REFERENCES documents(id)
+                );
+                CREATE TABLE chunks (
+                    id INTEGER PRIMARY KEY,
+                    document_id INTEGER NOT NULL,
+                    chunk_number INTEGER NOT NULL,
+                    start_offset INTEGER NOT NULL,
+                    end_offset INTEGER NOT NULL,
+                    embedding BLOB NOT NULL,
+                    embedding_model TEXT NOT NULL,
+                    FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE,
+                    UNIQUE(document_id, chunk_number, embedding_model)
+                );
+                CREATE TABLE image_assets (
+                    id INTEGER PRIMARY KEY,
+                    content_hash TEXT NOT NULL UNIQUE,
+                    media_type TEXT NOT NULL,
+                    byte_size INTEGER NOT NULL CHECK(byte_size > 0),
+                    data BLOB NOT NULL,
+                    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CHECK(length(content_hash) = 64)
+                );
+                CREATE TABLE image_occurrences (
+                    id INTEGER PRIMARY KEY,
+                    document_id INTEGER NOT NULL,
+                    asset_id INTEGER NOT NULL,
+                    source_path TEXT NOT NULL,
+                    source_member TEXT NOT NULL DEFAULT '',
+                    block_index INTEGER NOT NULL,
+                    text_start_offset INTEGER NOT NULL,
+                    text_end_offset INTEGER NOT NULL,
+                    location TEXT NOT NULL DEFAULT '',
+                    section TEXT NOT NULL DEFAULT '',
+                    alt_text TEXT NOT NULL DEFAULT '',
+                    caption TEXT NOT NULL DEFAULT '',
+                    context_text TEXT NOT NULL DEFAULT '',
+                    association_method TEXT NOT NULL DEFAULT 'source-order',
+                    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE,
+                    FOREIGN KEY(asset_id) REFERENCES image_assets(id) ON DELETE RESTRICT,
+                    UNIQUE(document_id, source_path, block_index, asset_id),
+                    CHECK(text_start_offset >= 0),
+                    CHECK(text_end_offset >= text_start_offset)
+                );
+                """
+            )
+            legacy.execute(
+                "INSERT INTO documents(id, content_hash, filename, extracted_text) VALUES (1, ?, ?, ?)",
+                ("a" * 64, "old.txt", "Old imported knowledge remains available."),
+            )
+            legacy.execute(
+                """
+                INSERT INTO source_files(
+                    path, document_id, file_mtime_ns, file_size, extraction_version
+                ) VALUES (?, 1, 123, 44, 1)
+                """,
+                (str(self.root / "old.txt"),),
+            )
+            legacy.execute(
+                """
+                INSERT INTO chunks(
+                    id, document_id, chunk_number, start_offset, end_offset,
+                    embedding, embedding_model
+                ) VALUES (7, 1, 0, 0, 44, ?, 'legacy-embedding')
+                """,
+                (sqlite3.Binary(b"legacy-vector"),),
+            )
+            legacy.execute(
+                """
+                INSERT INTO image_assets(content_hash, media_type, byte_size, data)
+                VALUES (?, 'image/png', ?, ?)
+                """,
+                (image_hash, len(image_bytes), sqlite3.Binary(image_bytes)),
+            )
+            legacy.execute(
+                """
+                INSERT INTO image_occurrences(
+                    document_id, asset_id, source_path, source_member, block_index,
+                    text_start_offset, text_end_offset, location
+                ) VALUES (1, 1, ?, 'legacy.png', 2, 10, 20, 'legacy location')
+                """,
+                (str(self.root / "old.txt"),),
+            )
+            legacy.execute("PRAGMA user_version = 2")
+
+        kb.DATABASE_FILE = legacy_path
+        kb.initialise_database()
+        kb.initialise_database()
+
+        with kb.database() as migrated:
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM source_files").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0], 1)
+            source = migrated.execute(
+                "SELECT extraction_version, extraction_profile FROM source_files"
+            ).fetchone()
+            self.assertEqual(source["extraction_version"], 1)
+            self.assertEqual(source["extraction_profile"], "")
+            self.assertEqual(migrated.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+        kb.initialise_database()
+        with kb.database() as migrated:
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 1)
+            self.assertEqual(migrated.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0], 1)
+            self.assertEqual(
+                bytes(migrated.execute("SELECT embedding FROM chunks WHERE id = 7").fetchone()[0]),
+                b"legacy-vector",
+            )
+            self.assertEqual(
+                bytes(migrated.execute("SELECT data FROM image_assets").fetchone()[0]),
+                image_bytes,
+            )
+
+    def test_ordered_blocks_offsets_and_provenance_survive_restart_and_source_deletion(self):
+        path = self.docs / "animals.md"
+        source = (
+            "# Animals\n\n"
+            "This paragraph introduces the figures.\n\n"
+            "| Animal | Count |\n"
+            "| --- | ---: |\n"
+            "| Cats | 2 |\n"
+            "| Dogs | 3 |\n\n"
+            "The table is followed by this sentence.\n"
+        )
+        path.write_text(source, encoding="utf-8")
+        source_digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+        imported = self.import_documents()
+        self.assertEqual(imported["new_documents"], 1)
+        stored = self.source_record(path)
+        self.assertEqual(stored["source_sha256"], source_digest)
+        self.assertEqual(stored["source_identity"], path.resolve().as_posix())
+        self.assertEqual(stored["block_schema_version"], 1)
+        self.assertEqual(stored["serializer_version"], 1)
+        self.assertEqual([item["block_index"] for item in stored["blocks"]],
+                         list(range(len(stored["blocks"]))))
+        block_types = [item["block_type"] for item in stored["blocks"]]
+        self.assertIn("table", block_types)
+        self.assertEqual(block_types[0], "text")
+
+        with kb.database() as db:
+            document = db.execute(
+                "SELECT extracted_text FROM documents WHERE id = ?",
+                (stored["document_id"],),
+            ).fetchone()
+            canonical_text = document["extracted_text"]
+
+        prior_end = 0
+        for block in stored["blocks"]:
+            start = block["start_offset"]
+            end = block["end_offset"]
+            self.assertGreaterEqual(start, prior_end)
+            self.assertGreater(end, start)
+            self.assertTrue(canonical_text[start:end])
+            prior_end = end
+
+        table = next(item for item in stored["blocks"] if item["block_type"] == "table")
+        self.assertEqual(table["data"]["rows"][0], ["Animal", "Count"])
+        self.assertTrue(table["section_path"] == ["Animals"] or table["data"]["section_path"] == ["Animals"])
+
+        path.unlink()
+        kb.initialise_database()
+        restored = self.source_record(path)
+        self.assertEqual(restored["source_sha256"], source_digest)
+        self.assertEqual(restored["blocks"], stored["blocks"])
+        self.assertEqual(restored["warnings"], stored["warnings"])
+        with kb.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+
+    def test_distinct_sources_keep_distinct_provenance_when_document_content_is_deduplicated(self):
+        first = self.docs / "first.txt"
+        second = self.docs / "second.txt"
+        content = "Both files contain the same canonical knowledge."
+        first.write_text(content, encoding="utf-8")
+        second.write_text(content, encoding="utf-8")
+
+        result = self.import_documents()
+        self.assertEqual(result["new_documents"], 1)
+        with kb.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM source_files").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM source_extractions").fetchone()[0], 2)
+            mappings = db.execute(
+                "SELECT path, document_id FROM source_files ORDER BY path"
+            ).fetchall()
+        self.assertEqual(mappings[0]["document_id"], mappings[1]["document_id"])
+
+        first_record = self.source_record(first)
+        second_record = self.source_record(second)
+        self.assertNotEqual(first_record["source_identity"], second_record["source_identity"])
+        self.assertEqual(first_record["source_sha256"], second_record["source_sha256"])
+        self.assertEqual(first_record["document_id"], second_record["document_id"])
+        self.assertEqual(first_record["blocks"][0]["data"]["text"], content)
+        self.assertEqual(second_record["blocks"][0]["data"]["text"], content)
+
+    def test_profile_change_reprocesses_automatic_scan_without_source_file_changes(self):
+        path = self.docs / "unchanged.txt"
+        path.write_text("The source bytes do not change when the parser profile changes.", encoding="utf-8")
+        before_stat = path.stat()
+        first_result = self.import_documents()
+        self.assertEqual(first_result["reprocessed_sources"], 1)
+        before = self.source_record(path)
+        original_extract = kb.extract_file_result
+
+        with (
+            patch.object(
+                kb, "EXTRACTION_PROFILE_REVISION", kb.EXTRACTION_PROFILE_REVISION + 1
+            ),
+            patch.object(kb, "extract_file_result", wraps=original_extract) as extractor,
+        ):
+            second_result = self.import_documents(
+                automatic=True,
+                verify_unchanged_content=False,
+            )
+            after = self.source_record(path)
+
+        after_stat = path.stat()
+        self.assertEqual(extractor.call_count, 1)
+        self.assertEqual(second_result["reprocessed_sources"], 1)
+        self.assertEqual(before_stat.st_size, after_stat.st_size)
+        self.assertEqual(before_stat.st_mtime_ns, after_stat.st_mtime_ns)
+        self.assertEqual(before["source_sha256"], after["source_sha256"])
+        self.assertNotEqual(before["extraction_profile"], after["extraction_profile"])
+        self.assertEqual(before["document_id"], after["document_id"])
+
+    def test_failed_extraction_and_failed_structural_write_keep_previous_knowledge(self):
+        path = self.docs / "stable.txt"
+        path.write_text("The original source and structure are safely imported.", encoding="utf-8")
+        self.import_documents()
+        original = self.source_record(path)
+        with kb.database() as db:
+            original_document_count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            original_chunk_count = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+
+        path.write_text("A replacement version that must not erase the original record.", encoding="utf-8")
+        with patch.object(kb, "extract_file_result", side_effect=ValueError("injected extraction failure")):
+            extraction_failure = self.import_documents()
+        self.assertEqual(extraction_failure["failed_sources"], 1)
+        self.assertEqual(self.source_record(path)["source_sha256"], original["source_sha256"])
+
+        store_original = kb._store_structural_extraction
+
+        def store_then_fail(*args, **kwargs):
+            store_original(*args, **kwargs)
+            raise sqlite3.OperationalError("injected structural metadata write failure")
+
+        with patch.object(kb, "_store_structural_extraction", side_effect=store_then_fail):
+            database_failure = self.import_documents()
+        self.assertEqual(database_failure["failed_sources"], 1)
+        restored = self.source_record(path)
+        self.assertEqual(restored["source_sha256"], original["source_sha256"])
+        self.assertEqual(restored["blocks"], original["blocks"])
+        with kb.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], original_document_count)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], original_chunk_count)
+            self.assertEqual(
+                db.execute("SELECT document_id FROM source_files WHERE path = ?", (str(path.resolve()),)).fetchone()[0],
+                original["document_id"],
+            )
+
+    def test_embedding_failure_keeps_previously_indexed_document_and_chunks(self):
+        path = self.docs / "revision.txt"
+        original_text = "This original knowledge already has a searchable embedding."
+        path.write_text(original_text, encoding="utf-8")
+        self.import_documents()
+        with kb.database() as db:
+            original_document = db.execute(
+                "SELECT id FROM documents WHERE extracted_text = ?", (original_text,)
+            ).fetchone()
+            original_id = int(original_document["id"])
+            original_chunks = db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (original_id,)
+            ).fetchone()[0]
+        self.assertGreater(original_chunks, 0)
+
+        replacement_text = "This replacement content cannot erase the old searchable knowledge."
+        path.write_text(replacement_text, encoding="utf-8")
+        with (
+            patch.object(kb, "_document_source_roots", return_value=(self.docs,)),
+            patch.object(kb, "EMBED_MODEL", "priority3-offline-embedding"),
+            patch.object(kb, "embed_text", side_effect=RuntimeError("injected embedding failure")),
+            patch.object(kb, "FILE_STABILITY_CHECK_SECONDS", 0),
+        ):
+            failed = kb.import_documents()
+        self.assertGreater(failed["indexing_failures"], 0)
+
+        with kb.database() as db:
+            old_document = db.execute(
+                "SELECT id, extracted_text FROM documents WHERE id = ?", (original_id,)
+            ).fetchone()
+            old_chunks = db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (original_id,)
+            ).fetchone()[0]
+        self.assertEqual(old_document["extracted_text"], original_text)
+        self.assertEqual(old_chunks, original_chunks)
+        self.assertIsNotNone(kb.load_source_extraction(str(path.resolve())))
+
+
+if __name__ == "__main__":
+    unittest.main()
