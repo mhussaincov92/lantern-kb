@@ -177,16 +177,23 @@ class OllamaNativeAdapter(ProviderAdapter):
         if not isinstance(payload.get("messages"), list):
             raise ValueError("OpenAI-compatible chat requests require a messages array.")
 
+        stream_value = payload.get("stream", True)
+        if not isinstance(stream_value, bool):
+            raise ValueError("The chat 'stream' value must be a boolean.")
         native: dict[str, Any] = {
             "model": payload.get("model"),
             "messages": self._prepare_messages(payload["messages"]),
-            "stream": bool(payload.get("stream", True)),
+            "stream": stream_value,
         }
 
         # Keep caller-supplied Ollama options and map common OpenAI generation
         # settings into Ollama's native options object.
-        options = copy.deepcopy(payload.get("options") or {})
-        if not isinstance(options, dict):
+        raw_options = payload.get("options")
+        if raw_options is None:
+            options: dict[str, Any] = {}
+        elif isinstance(raw_options, Mapping):
+            options = copy.deepcopy(dict(raw_options))
+        else:
             raise ValueError("The native Ollama 'options' value must be an object.")
         option_names = (
             "temperature", "top_p", "top_k", "min_p", "seed", "stop",

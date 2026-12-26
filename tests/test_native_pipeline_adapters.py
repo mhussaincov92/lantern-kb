@@ -105,6 +105,21 @@ class NativeOllamaChatAdapterTests(unittest.TestCase):
         self.assertNotIn("max_completion_tokens", native)
         self.assertNotIn("response_format", native)
 
+    def test_native_chat_rejects_non_boolean_stream_and_non_object_options(self):
+        for payload_updates in (
+            {"stream": "false"},
+            {"stream": 0},
+            {"options": []},
+            {"options": ""},
+        ):
+            with self.subTest(payload_updates=payload_updates):
+                with self.assertRaises(ValueError):
+                    self.adapter.prepare_chat_payload({
+                        "model": "model-a",
+                        "messages": [{"role": "user", "content": "Hello"}],
+                        **payload_updates,
+                    })
+
     def test_native_request_maps_json_schema_and_preserves_native_options(self):
         native = self.adapter.prepare_chat_payload({
             "model": "model-a",
@@ -423,6 +438,13 @@ class EmbeddingAdapterTests(unittest.TestCase):
             [1.0, 0.0, 0.0],
         )
 
+    def test_native_embedding_url_strips_openai_v1_prefix_for_native_route(self):
+        adapter = embedding_adapters.get_adapter("ollama_native")
+        self.assertEqual(
+            adapter.embedding_url("https://ollama.example/v1/"),
+            "https://ollama.example/api/embed",
+        )
+
     def test_legacy_ollama_embedding_retains_old_endpoint_and_payload(self):
         adapter = embedding_adapters.get_adapter("ollama_legacy")
         self.assertEqual(
@@ -517,6 +539,15 @@ class EmbeddingAdapterTests(unittest.TestCase):
             session.kwargs["headers"]["Authorization"],
             "Bearer embedding-secret",
         )
+
+    def test_embedding_vector_parser_rejects_boolean_and_string_values(self):
+        adapter = embedding_adapters.get_adapter("ollama_native")
+        for vector in ([True, 0.0], ["1.0", 0.0]):
+            with self.subTest(vector=vector):
+                with self.assertRaisesRegex(ValueError, "JSON numbers"):
+                    kb._embedding_vector_from_payload(
+                        {"embeddings": [vector]}, adapter
+                    )
 
     def test_async_embedding_pipeline_uses_openai_adapter_and_v1_base_url(self):
         async def run():

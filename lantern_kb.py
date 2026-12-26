@@ -3324,6 +3324,11 @@ def _embedding_vector_from_payload(
             f"Embedding dimension exceeds the {MAX_EMBEDDING_DIMENSION}-value limit."
         )
 
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        for value in vector
+    ):
+        raise ValueError("Embedding provider vector values must be JSON numbers.")
     result = np.asarray(vector, dtype=np.float32)
     if result.ndim != 1 or not np.isfinite(result).all():
         raise ValueError("Embedding provider returned an invalid or non-finite vector.")

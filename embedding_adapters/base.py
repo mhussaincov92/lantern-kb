@@ -16,8 +16,11 @@ class EmbeddingAdapter:
     @staticmethod
     def _endpoint_url(base_url: str, path: str) -> str:
         base = base_url.rstrip("/")
-        if path.startswith("/v1/") and base.endswith("/v1"):
-            return base + path[3:]
+        if base.endswith("/v1"):
+            if path.startswith("/v1/"):
+                return base + path[3:]
+            # Native Ollama paths live at the API root, not below /v1.
+            base = base[:-3]
         return base + path
 
     def embedding_url(self, base_url: str) -> str:

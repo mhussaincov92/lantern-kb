@@ -79,13 +79,20 @@ Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the 
 
 ## Modular provider adapters
 
-Provider-specific behavior is kept in the `provider_adapters/` package, separate from the generic API and retrieval engine. The selected adapter owns the default chat/model endpoints, model-catalogue decoding, provider-specific authentication headers, chat-request preparation, non-stream response normalization, SSE event translation, and multimodal image encoding.
+Chat transport behavior is kept in the `provider_adapters/` package, separate from the generic API and retrieval engine. A chat adapter owns the chat endpoint, provider-specific authentication headers, request preparation, non-stream response normalization, stream translation, and multimodal image encoding. Model discovery has a separate registry and can select its own adapter, base URL, and credential.
 
-The built-in adapters are:
+Built-in chat adapters are:
 
-- `ollama` — the existing default. It uses Ollama's `/api/tags` model catalogue and its OpenAI-compatible `/v1/chat/completions` endpoint. This preserves the current chat behavior.
-- `ollama_native` — uses Ollama's native `/api/chat` endpoint and native `/api/tags` model catalogue. Its NDJSON stream is translated into downstream OpenAI-compatible SSE.
-- `openai_compatible` — uses the standard `/v1/models` catalogue and `/v1/chat/completions` request contract.
+- `ollama` — OpenAI-compatible `/v1/chat/completions` against Ollama.
+- `ollama_native` — Ollama's native `/api/chat` protocol. Its NDJSON stream is translated into downstream OpenAI-compatible SSE.
+- `openai_compatible` — the standard `/v1/chat/completions` request contract.
+
+Built-in model-discovery adapters are registered separately in `model_discovery_adapters/`:
+
+- `ollama` and `ollama_native` — Ollama's `/api/tags` catalogue.
+- `openai_compatible` — the standard `/v1/models` catalogue.
+
+When `providers.model_discovery_adapter` is empty, it inherits `providers.adapter` for backwards compatibility. Set it explicitly to use a different catalogue protocol/provider. Its optional `providers.model_discovery_base_url` and `MODEL_DISCOVERY_API_KEY` are independent of the chat base URL and `UPSTREAM_API_KEY`. The older `upstream.model_list_url` remains a full-URL override, and the model-specific key falls back to `UPSTREAM_API_KEY` when unset.
 
 Set the provider and its modules in `lantern_kb.json`:
 
@@ -95,7 +102,9 @@ Set the provider and its modules in `lantern_kb.json`:
     "base_url": ""
   },
   "providers": {
-    "adapter": "ollama",
+    "adapter": "ollama_native",
+    "model_discovery_adapter": "openai_compatible",
+    "model_discovery_base_url": "https://models.example/v1",
     "modules": {
       "chat_requests": true,
       "model_discovery": true,
@@ -105,17 +114,17 @@ Set the provider and its modules in `lantern_kb.json`:
 }
 ```
 
-The empty `upstream.base_url` preserves the legacy `upstream.ollama_url` as the default base. To select a remote OpenAI-compatible chat/model endpoint, set `providers.adapter` to `openai_compatible` and set `upstream.base_url` to the provider's API root (either the host root or a root ending in `/v1`). Explicit `upstream.chat_completions_url` and `upstream.model_list_url` values continue to override the adapter's endpoint defaults. Set `UPSTREAM_API_KEY` in the process environment for server-side upstream authentication; do not put credentials in JSON.
+The empty `upstream.base_url` preserves the legacy `upstream.ollama_url` as the default chat base. Set `providers.adapter` and `upstream.base_url` for chat; an API root ending in `/v1` is accepted. Model discovery inherits the chat adapter/base by default, or can be selected independently with `providers.model_discovery_adapter`, `providers.model_discovery_base_url`, `LANTERN_KB_MODEL_DISCOVERY_ADAPTER`, and `LANTERN_KB_MODEL_DISCOVERY_BASE_URL`. Explicit `upstream.chat_completions_url` and `upstream.model_list_url` values remain full-URL overrides. Set `UPSTREAM_API_KEY` for chat authentication and optionally `MODEL_DISCOVERY_API_KEY` for a different catalogue credential; the latter takes precedence for model discovery.
 
 The three module switches are independent:
 
-- `chat_requests` — enables the selected adapter's chat URL and request/response/stream translation hooks. When off, requests use the generic OpenAI-compatible pass-through adapter.
-- `model_discovery` — enables the selected adapter's model-list URL and catalogue parser. When off, model discovery uses the generic `/v1/models` contract.
-- `multimodal` — enables the selected adapter's image-content encoding. When off, retrieved image bytes are not attached to chat requests; text retrieval and normal chat continue.
+- `chat_requests` — enables the selected chat adapter's endpoint and request/response/stream translation. When off, chat uses the generic OpenAI-compatible pass-through adapter.
+- `model_discovery` — enables the separately selected catalogue adapter. When off, discovery uses the generic `/v1/models` adapter.
+- `multimodal` — enables the selected chat adapter's image-content encoding. When off, retrieved image bytes are not attached to chat requests; text retrieval and normal chat continue.
 
-Each switch defaults to `true`. The independent environment overrides are `LANTERN_KB_PROVIDER_CHAT_REQUESTS_ENABLED`, `LANTERN_KB_PROVIDER_MODEL_DISCOVERY_ENABLED`, and `LANTERN_KB_PROVIDER_MULTIMODAL_ENABLED`. The selected adapter can also be overridden with `LANTERN_KB_PROVIDER_ADAPTER`. JSON values accept true/false (or the usual boolean strings). Changes require a service restart.
+Each switch defaults to `true`. Environment overrides are `LANTERN_KB_PROVIDER_CHAT_REQUESTS_ENABLED`, `LANTERN_KB_PROVIDER_MODEL_DISCOVERY_ENABLED`, `LANTERN_KB_PROVIDER_MULTIMODAL_ENABLED`, `LANTERN_KB_PROVIDER_ADAPTER`, and `LANTERN_KB_MODEL_DISCOVERY_ADAPTER`. The separate model-discovery base URL can be supplied with `LANTERN_KB_MODEL_DISCOVERY_BASE_URL`. JSON values accept true/false (or the usual boolean strings). Changes require a service restart.
 
-The provider registry is intentionally small and explicit. Adapter implementations can be registered from an extension module with `provider_adapters.register_adapter()`. An adapter for a different provider protocol must translate the full chat request, provider authentication headers, non-stream response, and streaming events; changing only the image field is not sufficient. The proxy's own `LANTERN_KB_API_KEY` is never handed to an adapter or forwarded upstream. Unknown adapter IDs fail at startup rather than silently selecting the wrong wire format. The active adapter and module switches are reported by `GET /v1/capabilities`.
+Chat adapters can be registered through `provider_adapters.register_adapter()`; catalogue adapters use the independent `model_discovery_adapters.register_adapter()` registry. An adapter for a different chat protocol must translate the full chat request, authentication headers, non-stream response, and streaming events; changing only the image field is not sufficient. The proxy's own `LANTERN_KB_API_KEY` is never handed to an upstream adapter or forwarded upstream. Unknown adapter IDs fail at startup rather than silently selecting the wrong wire format. Configured and active chat/catalogue adapters and their module switches are reported by `GET /v1/capabilities`.
 
 ## Independent embedding and retrieval pipelines
 
