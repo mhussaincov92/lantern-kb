@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from .base import AdapterCapabilities, ProviderAdapter
 from .ollama import OllamaAdapter
+from .ollama_native import OllamaNativeAdapter
 from .openai_compatible import OpenAICompatibleAdapter
 
 
 _ADAPTERS: dict[str, ProviderAdapter] = {
     "ollama": OllamaAdapter(),
+    "ollama_native": OllamaNativeAdapter(),
     "openai_compatible": OpenAICompatibleAdapter(),
 }
 
@@ -57,6 +59,7 @@ __all__ = [
     "ProviderAdapter",
     "OpenAICompatibleAdapter",
     "OllamaAdapter",
+    "OllamaNativeAdapter",
     "GENERIC_ADAPTER",
     "available_adapters",
     "get_adapter",
