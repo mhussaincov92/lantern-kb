@@ -1,17 +1,20 @@
-"""Structured extraction contracts for LanternKB's text-first RAG pipeline.
+"""Structured, source-faithful extraction for LanternKB.
 
-The canonical representation is deliberately plain Python data: it is safe to
-serialize into the existing SQLite extracted_text column and is automatically
-discoverable by PyInstaller through lantern_kb's static import.  Image metadata
-and OCR fields are part of the contract, but this module does not perform OCR
-or persist image bytes yet.
+All parsers produce ordered blocks. Tables preserve cell positions and only
+claim headers when the source format explicitly identifies them (or the user
+explicitly configures CSV's first row as a header). The deterministic serializer
+keeps the existing single-text-column/offset-based SQLite design unchanged.
 """
 
 from __future__ import annotations
 
+import csv
 import json
+import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
+from statistics import median
 from typing import TypeAlias
 
 
@@ -33,11 +36,14 @@ class TableBlock:
     caption: str = ""
     header_source: str = ""
     location: str = ""
+    header_rows: tuple[tuple[str, ...], ...] = ()
+    merged_cells: tuple[tuple[int, int, int, int], ...] = ()
+    alignments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class ImageBlock:
-    """Image metadata and derived text, with provenance for later OCR/vision."""
+    """Image metadata and derived text, retained for the later image phase."""
 
     alt_text: str = ""
     caption: str = ""
@@ -61,55 +67,85 @@ class ExtractionResult:
 
 
 def _quote(value: str) -> str:
-    # JSON string quoting is deterministic and unambiguous for quotes,
-    # backslashes, newlines, pipes, commas, and other technical text.
+    """JSON-quote one cell so delimiters and embedded newlines stay unambiguous."""
     return json.dumps(str(value), ensure_ascii=False)
 
 
+def _table_header_rows(table: TableBlock) -> tuple[tuple[str, ...], ...]:
+    if table.header_rows:
+        return table.header_rows
+    return (table.headers,) if table.headers else ()
+
+
 def _serialize_table(table: TableBlock, number: int) -> str:
-    if not table.rows:
+    header_rows = _table_header_rows(table)
+    all_rows = [*header_rows, *table.rows]
+    if not all_rows:
         return ""
 
-    column_count = max(
-        [len(table.headers), *(len(row) for row in table.rows)], default=0
-    )
+    column_count = max((len(row) for row in all_rows), default=0)
     if column_count == 0:
         return ""
 
-    labels = [
-        table.headers[index].strip() if index < len(table.headers) else ""
-        for index in range(column_count)
-    ]
-    labels = [
-        label if label else f"Column {index + 1}"
-        for index, label in enumerate(labels)
-    ]
+    labels_by_column: list[str] = []
+    for column in range(column_count):
+        labels = []
+        for header_row in header_rows:
+            value = header_row[column].strip() if column < len(header_row) else ""
+            if value and value not in labels:
+                labels.append(value)
+        labels_by_column.append(" / ".join(labels) if labels else f"Column {column + 1}")
 
-    lines = [f"[TABLE {number}: {len(table.rows)} rows x {column_count} columns]"]
+    lines = [
+        f"[TABLE {number}: {len(table.rows)} data rows x {column_count} columns]"
+    ]
     if table.caption.strip():
         lines.append(f"Caption: {table.caption.strip()}")
-    if table.headers:
-        source_note = (
-            " (marked as a header in the source)"
-            if table.header_source == "source-marked"
-            else ""
-        )
-        lines.append(
-            "Headers" + source_note + ": "
-            + " | ".join(_quote(label) for label in labels)
-        )
+
+    if header_rows:
+        source = table.header_source or "source-marked"
+        lines.append(f"Headers (source-confirmed: {source}):")
+        for index, header_row in enumerate(header_rows, start=1):
+            cells = [
+                _quote(header_row[column] if column < len(header_row) else "")
+                for column in range(column_count)
+            ]
+            lines.append(f"Header row {index}: " + " | ".join(cells))
     else:
         lines.append(
             "No source-confirmed header row; cells are identified by column position."
         )
 
     lines.append('Empty cells are represented by "" and retain their column positions.')
+
+    if table.alignments:
+        alignment_names = [
+            table.alignments[index] if index < len(table.alignments) else "unspecified"
+            for index in range(column_count)
+        ]
+        lines.append(
+            "Column alignment: "
+            + " | ".join(
+                f"Column {index + 1}={alignment}"
+                for index, alignment in enumerate(alignment_names)
+            )
+        )
+
     for row_number, row in enumerate(table.rows, start=1):
         cells = []
-        for index, label in enumerate(labels):
+        for index, label in enumerate(labels_by_column):
             value = row[index] if index < len(row) else ""
             cells.append(f"{_quote(label)}={_quote(value)}")
         lines.append(f"Row {row_number}: " + " | ".join(cells))
+
+    if table.merged_cells:
+        merge_descriptions = []
+        for row, column, rowspan, colspan in table.merged_cells:
+            merge_descriptions.append(
+                f"row {row + 1}, column {column + 1}, "
+                f"spans {rowspan} row(s) x {colspan} column(s)"
+            )
+        lines.append("Merged cells: " + "; ".join(merge_descriptions))
 
     if table.location:
         lines.append(f"Table location: {table.location}")
@@ -119,11 +155,7 @@ def _serialize_table(table: TableBlock, number: int) -> str:
 def serialize_extraction(
     result: ExtractionResult, max_bytes: int | None = None
 ) -> str:
-    """Serialize blocks deterministically while retaining source reading order.
-
-    The byte limit is checked incrementally so oversized extracted documents
-    fail before an unbounded serialized string is constructed.
-    """
+    """Serialize blocks deterministically, enforcing the UTF-8 limit incrementally."""
 
     parts: list[str] = []
     bytes_written = 0
@@ -196,8 +228,6 @@ def extract_docx(path: Path) -> ExtractionResult:
     paragraph_number = 0
     table_number = 0
 
-    # python-docx's document.paragraphs and document.tables are separate
-    # collections. Walking the XML body is necessary to retain their order.
     for child in document.element.body.iterchildren():
         if child.tag == qn("w:p"):
             paragraph_number += 1
@@ -235,11 +265,662 @@ def extract_docx(path: Path) -> ExtractionResult:
     return ExtractionResult(tuple(blocks))
 
 
+def _positive_span(value: str | None, default: int = 1, maximum: int = 256) -> int:
+    try:
+        parsed = int(value or default)
+    except (TypeError, ValueError):
+        return default
+    return parsed if 1 <= parsed <= maximum else default
+
+
+def _expand_html_table_rows(source_rows: list[dict]) -> tuple[
+    tuple[tuple[str, ...], ...],
+    tuple[tuple[int, int, int, int], ...],
+    tuple[int, ...],
+]:
+    """Expand rowspan/colspan into a rectangular positional cell grid.
+
+    A merged cell's text appears once in its upper-left position. Occupied
+    continuation positions are explicit empty strings, and span geometry is
+    emitted separately so a consumer cannot mistake the placeholders as data.
+    """
+    active_spans: dict[int, int] = {}
+    expanded_rows: list[list[str]] = []
+    merged: list[tuple[int, int, int, int]] = []
+    header_indices: list[int] = []
+
+    for row_index, source_row in enumerate(source_rows):
+        grid: dict[int, str] = {}
+        next_active: dict[int, int] = {}
+        for column, remaining in active_spans.items():
+            grid[column] = ""
+            if remaining > 1:
+                next_active[column] = remaining - 1
+
+        cursor = 0
+        for cell in source_row["cells"]:
+            colspan = _positive_span(cell.get("colspan"))
+            rowspan = _positive_span(cell.get("rowspan"))
+
+            positions: list[int] = []
+            while len(positions) < colspan:
+                while cursor in grid:
+                    cursor += 1
+                positions.append(cursor)
+                cursor += 1
+
+            grid[positions[0]] = cell["text"]
+            for column in positions[1:]:
+                grid[column] = ""
+            if rowspan > 1 or colspan > 1:
+                merged.append((row_index, positions[0], rowspan, colspan))
+            if rowspan > 1:
+                for column in positions:
+                    next_active[column] = max(
+                        next_active.get(column, 0), rowspan - 1
+                    )
+
+        width = max(grid, default=-1) + 1
+        expanded_rows.append([grid.get(column, "") for column in range(width)])
+        active_spans = next_active
+        if source_row["is_header"]:
+            header_indices.append(row_index)
+
+    column_count = max((len(row) for row in expanded_rows), default=0)
+    rectangular = tuple(
+        tuple(row + [""] * (column_count - len(row)))
+        for row in expanded_rows
+    )
+    return rectangular, tuple(merged), tuple(header_indices)
+
+
+class _StructuredHTMLParser(HTMLParser):
+    """Extract readable HTML text and semantic tables without a DOM dependency."""
+
+    _ignored = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "aside", "form"}
+    _block_tags = {
+        "address", "article", "blockquote", "br", "dd", "div", "dl", "dt",
+        "h1", "h2", "h3", "h4", "h5", "h6", "li", "main", "ol", "p",
+        "pre", "section", "ul",
+    }
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[ExtractionBlock] = []
+        self.normal_parts: list[str] = []
+        self.table: dict | None = None
+        self.current_row: dict | None = None
+        self.current_cell: dict | None = None
+        self.in_caption = False
+        self.in_thead = False
+        self.ignored_depth = 0
+        self.nested_table_depth = 0
+
+    @staticmethod
+    def _collapse(value: str) -> str:
+        return re.sub(r"\s+", " ", value).strip()
+
+    def _flush_normal(self) -> None:
+        value = self._collapse("".join(self.normal_parts))
+        self.normal_parts.clear()
+        if value:
+            self.blocks.append(TextBlock(value))
+
+    def _flush_cell(self) -> None:
+        if self.current_row is None or self.current_cell is None:
+            return
+        self.current_cell["text"] = self._collapse(
+            "".join(self.current_cell["parts"])
+        )
+        self.current_cell.pop("parts", None)
+        self.current_row["cells"].append(self.current_cell)
+        self.current_cell = None
+
+    def _flush_row(self) -> None:
+        if self.current_row is None:
+            return
+        self._flush_cell()
+        if self.current_row["cells"]:
+            self.current_row["is_header"] = (
+                self.current_row["in_thead"]
+                or all(cell["tag"] == "th" for cell in self.current_row["cells"])
+            )
+            self.table["rows"].append(self.current_row)
+        self.current_row = None
+
+    def _finish_table(self) -> None:
+        if self.table is None:
+            return
+        self._flush_row()
+        source_rows = self.table["rows"]
+        if source_rows:
+            rows, merged, header_indices = _expand_html_table_rows(source_rows)
+            header_rows = tuple(rows[index] for index in header_indices)
+            header_index_set = set(header_indices)
+            data_rows = tuple(
+                row for index, row in enumerate(rows) if index not in header_index_set
+            )
+            headers = header_rows[0] if len(header_rows) == 1 else ()
+            self.blocks.append(
+                TableBlock(
+                    rows=data_rows,
+                    headers=headers,
+                    header_rows=header_rows if len(header_rows) > 1 else (),
+                    header_source="html-thead-or-th" if header_rows else "",
+                    caption=self._collapse("".join(self.table["caption"])),
+                    merged_cells=merged,
+                    location=f"HTML table {self.table['number']}",
+                )
+            )
+        self.table = None
+        self.current_row = None
+        self.current_cell = None
+        self.in_caption = False
+        self.in_thead = False
+        self.nested_table_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attributes = dict(attrs)
+        if self.ignored_depth:
+            if tag in self._ignored:
+                self.ignored_depth += 1
+            return
+        if tag in self._ignored:
+            self.ignored_depth = 1
+            return
+
+        if self.table is None:
+            if tag == "table":
+                self._flush_normal()
+                self.table = {
+                    "number": 1 + sum(isinstance(block, TableBlock) for block in self.blocks),
+                    "rows": [],
+                    "caption": [],
+                }
+                return
+            if tag in self._block_tags:
+                self.normal_parts.append(" ")
+            return
+
+        if tag == "table":
+            self.nested_table_depth += 1
+            return
+        if self.nested_table_depth:
+            if self.current_cell is not None and tag in self._block_tags:
+                self.current_cell["parts"].append(" ")
+            return
+        if tag == "thead":
+            self.in_thead = True
+        elif tag == "caption":
+            self.in_caption = True
+        elif tag == "tr":
+            self._flush_row()
+            self.current_row = {"cells": [], "in_thead": self.in_thead}
+        elif tag in {"td", "th"} and self.current_row is not None:
+            self._flush_cell()
+            self.current_cell = {
+                "tag": tag,
+                "parts": [],
+                "rowspan": _positive_span(attributes.get("rowspan")),
+                "colspan": _positive_span(attributes.get("colspan")),
+            }
+        elif self.current_cell is not None and tag in self._block_tags:
+            self.current_cell["parts"].append(" ")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if self.ignored_depth:
+            if tag in self._ignored:
+                self.ignored_depth = max(0, self.ignored_depth - 1)
+            return
+        if self.table is None:
+            if tag in self._block_tags:
+                self.normal_parts.append(" ")
+            return
+
+        if tag == "table" and self.nested_table_depth:
+            self.nested_table_depth -= 1
+            return
+        if self.nested_table_depth:
+            return
+        if tag in {"td", "th"}:
+            self._flush_cell()
+        elif tag == "tr":
+            self._flush_row()
+        elif tag == "thead":
+            self.in_thead = False
+        elif tag == "caption":
+            self.in_caption = False
+        elif tag == "table":
+            self._finish_table()
+
+    def handle_data(self, data):
+        if self.ignored_depth:
+            return
+        if self.table is None:
+            self.normal_parts.append(data)
+            return
+        if self.nested_table_depth:
+            if self.current_cell is not None:
+                self.current_cell["parts"].append(data)
+        elif self.in_caption:
+            self.table["caption"].append(data)
+        elif self.current_cell is not None:
+            self.current_cell["parts"].append(data)
+
+    def close(self):
+        super().close()
+        self._finish_table()
+        self._flush_normal()
+
+
+def extract_html(source: str) -> ExtractionResult:
+    parser = _StructuredHTMLParser()
+    parser.feed(source)
+    parser.close()
+    return ExtractionResult(tuple(parser.blocks))
+
+
+def extract_csv(path: Path, header_mode: str = "none") -> ExtractionResult:
+    """Parse CSV records without guessing whether the first record is a header."""
+    normalized_mode = str(header_mode).strip().lower()
+    if normalized_mode not in {"none", "first_row"}:
+        raise ValueError("CSV header mode must be 'none' or 'first_row'.")
+
+    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+        source_rows = [tuple(row) if row else ("",) for row in csv.reader(handle)]
+
+    if not source_rows:
+        return ExtractionResult(())
+
+    column_count = max((len(row) for row in source_rows), default=0)
+    padded_rows = tuple(
+        tuple(row) + ("",) * (column_count - len(row))
+        for row in source_rows
+    )
+
+    headers: tuple[str, ...] = ()
+    rows = padded_rows
+    header_source = ""
+    if normalized_mode == "first_row":
+        headers = padded_rows[0]
+        rows = padded_rows[1:]
+        header_source = "explicit-config-first-row"
+
+    return ExtractionResult(
+        (
+            TableBlock(
+                rows=rows,
+                headers=headers,
+                header_source=header_source,
+                location="CSV records",
+            ),
+        )
+    )
+
+
+def _split_markdown_table_row(line: str) -> list[str] | None:
+    """Split a pipe row while honouring escaped pipes and inline code spans."""
+    value = line.strip()
+    if not value or "|" not in value:
+        return None
+
+    cells: list[str] = []
+    buffer: list[str] = []
+    index = 0
+    code_ticks = 0
+    tick = chr(96)
+    while index < len(value):
+        character = value[index]
+        if character == "\\" and index + 1 < len(value):
+            buffer.append(value[index + 1])
+            index += 2
+            continue
+        if character == tick:
+            tick_end = index
+            while tick_end < len(value) and value[tick_end] == tick:
+                tick_end += 1
+            tick_count = tick_end - index
+            if code_ticks == 0:
+                code_ticks = tick_count
+            elif code_ticks == tick_count:
+                code_ticks = 0
+            buffer.extend(tick * tick_count)
+            index = tick_end
+            continue
+        if character == "|" and code_ticks == 0:
+            cells.append("".join(buffer).strip())
+            buffer.clear()
+        else:
+            buffer.append(character)
+        index += 1
+
+    cells.append("".join(buffer).strip())
+    if value.startswith("|") and cells:
+        cells.pop(0)
+    if value.endswith("|") and cells:
+        cells.pop()
+    return cells
+
+
+_MARKDOWN_SEPARATOR = re.compile(r"^:?-{3,}:?$")
+
+
+def _markdown_alignment(value: str) -> str:
+    left = value.startswith(":")
+    right = value.endswith(":")
+    if left and right:
+        return "center"
+    if right:
+        return "right"
+    if left:
+        return "left"
+    return "unspecified"
+
+
+def extract_markdown(source: str) -> ExtractionResult:
+    """Parse GFM-style pipe tables outside fenced code blocks; leave other text intact."""
+    lines = source.splitlines()
+    blocks: list[ExtractionBlock] = []
+    text_lines: list[str] = []
+    index = 0
+    fence_character: str | None = None
+    fence_length = 0
+    fence_pattern = re.compile(
+        r"^\s{0,3}(" + re.escape(chr(96)) + r"{3,}|~{3,})"
+    )
+
+    def flush_text() -> None:
+        if text_lines:
+            value = "\n".join(text_lines).strip()
+            if value:
+                blocks.append(TextBlock(value))
+            text_lines.clear()
+
+    while index < len(lines):
+        line = lines[index]
+        fence_match = fence_pattern.match(line)
+        if fence_character is not None:
+            text_lines.append(line)
+            if fence_match:
+                marker = fence_match.group(1)
+                if marker[0] == fence_character and len(marker) >= fence_length:
+                    fence_character = None
+                    fence_length = 0
+            index += 1
+            continue
+        if fence_match:
+            marker = fence_match.group(1)
+            fence_character = marker[0]
+            fence_length = len(marker)
+            text_lines.append(line)
+            index += 1
+            continue
+
+        header_cells = _split_markdown_table_row(line)
+        separator_cells = (
+            _split_markdown_table_row(lines[index + 1])
+            if index + 1 < len(lines)
+            else None
+        )
+        is_table = (
+            header_cells is not None
+            and separator_cells is not None
+            and len(header_cells) >= 1
+            and len(separator_cells) == len(header_cells)
+            and all(
+                _MARKDOWN_SEPARATOR.fullmatch(cell.replace(" ", ""))
+                for cell in separator_cells
+            )
+        )
+        if not is_table:
+            text_lines.append(line)
+            index += 1
+            continue
+
+        flush_text()
+        alignments = tuple(
+            _markdown_alignment(cell.replace(" ", ""))
+            for cell in separator_cells
+        )
+        body_rows: list[tuple[str, ...]] = []
+        index += 2
+        while index < len(lines):
+            body_line = lines[index]
+            if not body_line.strip() or _split_markdown_table_row(body_line) is None:
+                break
+            cells = _split_markdown_table_row(body_line)
+            body_rows.append(tuple(cells))
+            index += 1
+
+        column_count = max(
+            len(header_cells),
+            len(separator_cells),
+            *(len(row) for row in body_rows),
+        )
+        padded_headers = tuple(header_cells) + ("",) * (column_count - len(header_cells))
+        padded_rows = tuple(
+            tuple(row) + ("",) * (column_count - len(row))
+            for row in body_rows
+        )
+        blocks.append(
+            TableBlock(
+                rows=padded_rows,
+                headers=padded_headers,
+                header_source="markdown-table-syntax",
+                alignments=alignments,
+                location="Markdown pipe table",
+            )
+        )
+
+    flush_text()
+    return ExtractionResult(tuple(blocks))
+
+
+@dataclass(frozen=True)
+class _PdfFragment:
+    text: str
+    x: float
+    y: float
+    font_size: float
+
+
+@dataclass(frozen=True)
+class _PdfLine:
+    y: float
+    fragments: tuple[_PdfFragment, ...]
+    cells: tuple[tuple[float, str], ...]
+    plain_text: str
+
+
+def _pdf_page_lines(page) -> list[_PdfLine]:
+    fragments: list[_PdfFragment] = []
+
+    def visitor_text(text, cm, tm, font_dict, font_size):
+        clean = str(text).replace("\x00", "").strip()
+        if not clean:
+            return
+        try:
+            x = float(tm[4])
+            y = float(tm[5])
+            size = abs(float(font_size or 10.0)) or 10.0
+        except (TypeError, ValueError, IndexError):
+            return
+        if x == x and y == y and size == size:
+            fragments.append(_PdfFragment(clean, x, y, size))
+
+    page.extract_text(visitor_text=visitor_text)
+    fragments.sort(key=lambda item: (-item.y, item.x))
+
+    grouped: list[list[_PdfFragment]] = []
+    for fragment in fragments:
+        if not grouped or abs(grouped[-1][0].y - fragment.y) > 2.5:
+            grouped.append([fragment])
+        else:
+            grouped[-1].append(fragment)
+
+    lines: list[_PdfLine] = []
+    for group in grouped:
+        ordered = sorted(group, key=lambda item: item.x)
+        cells: list[tuple[float, str]] = []
+        current_x: float | None = None
+        current_text: list[str] = []
+        current_end = 0.0
+        current_size = 10.0
+
+        for fragment in ordered:
+            if current_x is None:
+                current_x = fragment.x
+                current_text = [fragment.text]
+                current_size = fragment.font_size
+                current_end = fragment.x + len(fragment.text) * fragment.font_size * 0.48
+                continue
+
+            gap = fragment.x - current_end
+            split_threshold = max(12.0, median((current_size, fragment.font_size)) * 1.5)
+            if gap > split_threshold:
+                cells.append((current_x, " ".join(current_text).strip()))
+                current_x = fragment.x
+                current_text = [fragment.text]
+                current_size = fragment.font_size
+                current_end = fragment.x + len(fragment.text) * fragment.font_size * 0.48
+            else:
+                current_text.append(fragment.text)
+                current_end = max(
+                    current_end,
+                    fragment.x + len(fragment.text) * fragment.font_size * 0.48,
+                )
+
+        if current_x is not None:
+            cells.append((current_x, " ".join(current_text).strip()))
+
+        plain_text = " ".join(fragment.text for fragment in ordered).strip()
+        lines.append(
+            _PdfLine(
+                y=ordered[0].y,
+                fragments=tuple(ordered),
+                cells=tuple(cells),
+                plain_text=plain_text,
+            )
+        )
+    return lines
+
+
+def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | None:
+    """Accept only repeated, consistently aligned multi-cell native-text rows."""
+    if len(lines) < 2 or any(len(line.cells) < 2 for line in lines):
+        return None
+
+    font_sizes = [
+        fragment.font_size
+        for line in lines
+        for fragment in line.fragments
+    ]
+    tolerance = max(5.0, median(font_sizes) * 0.65) if font_sizes else 7.0
+
+    anchors: list[float] = []
+    for line in lines:
+        for x, _text in line.cells:
+            match = next(
+                (index for index, anchor in enumerate(anchors) if abs(anchor - x) <= tolerance),
+                None,
+            )
+            if match is None:
+                anchors.append(x)
+            else:
+                anchors[match] = (anchors[match] + x) / 2.0
+    anchors.sort()
+    if len(anchors) < 2:
+        return None
+
+    aligned_rows: list[list[str]] = []
+    coverage = [0] * len(anchors)
+    for line in lines:
+        row = [""] * len(anchors)
+        used: set[int] = set()
+        for x, value in line.cells:
+            column = min(range(len(anchors)), key=lambda item: abs(anchors[item] - x))
+            if abs(anchors[column] - x) > tolerance * 1.75 or column in used:
+                return None
+            row[column] = value
+            used.add(column)
+            coverage[column] += 1
+        if len(used) < 2:
+            return None
+        aligned_rows.append(row)
+
+    if sum(count >= 2 for count in coverage) < 2:
+        return None
+
+    return TableBlock(
+        rows=tuple(tuple(row) for row in aligned_rows),
+        header_source="",
+        location=f"PDF page {page_number}",
+    )
+
+
+def extract_pdf(path: Path, max_pages: int = 10_000) -> ExtractionResult:
+    """Extract native PDF text and conservatively detect repeated aligned cell rows.
+
+    A PDF does not generally identify header semantics. This extractor never
+    guesses a PDF header: rows remain positional unless the source is tagged
+    (tagged-PDF semantics are not yet interpreted).
+    """
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(path))
+    if len(reader.pages) > max_pages:
+        raise ValueError(f"PDF exceeds the {max_pages:,}-page extraction limit.")
+
+    blocks: list[ExtractionBlock] = []
+    for page_index, page in enumerate(reader.pages, start=1):
+        lines = _pdf_page_lines(page)
+        if not lines:
+            fallback = (page.extract_text() or "").strip()
+            if fallback:
+                blocks.append(TextBlock(fallback, location=f"PDF page {page_index}"))
+            continue
+
+        index = 0
+        while index < len(lines):
+            if len(lines[index].cells) < 2:
+                text_lines = [lines[index].plain_text]
+                index += 1
+                while index < len(lines) and len(lines[index].cells) < 2:
+                    text_lines.append(lines[index].plain_text)
+                    index += 1
+                text = "\n".join(part for part in text_lines if part).strip()
+                if text:
+                    blocks.append(TextBlock(text, location=f"PDF page {page_index}"))
+                continue
+
+            run = [lines[index]]
+            index += 1
+            while index < len(lines) and len(lines[index].cells) >= 2:
+                run.append(lines[index])
+                index += 1
+
+            table = _pdf_run_to_table(run, page_index)
+            if table is not None:
+                blocks.append(table)
+            else:
+                text = "\n".join(line.plain_text for line in run if line.plain_text).strip()
+                if text:
+                    blocks.append(TextBlock(text, location=f"PDF page {page_index}"))
+
+    return ExtractionResult(tuple(blocks))
+
+
 __all__ = [
     "ExtractionResult",
     "ImageBlock",
     "TableBlock",
     "TextBlock",
+    "extract_csv",
     "extract_docx",
+    "extract_html",
+    "extract_markdown",
+    "extract_pdf",
     "serialize_extraction",
 ]
