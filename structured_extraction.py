@@ -734,7 +734,9 @@ class _PdfLine:
     plain_text: str
 
 
-def _pdf_page_lines(page) -> list[_PdfLine]:
+def _pdf_page_lines(
+    page, remaining_bytes: int | None = None
+) -> tuple[list[_PdfLine], str]:
     fragments: list[_PdfFragment] = []
 
     def visitor_text(text, cm, tm, font_dict, font_size):
@@ -750,7 +752,12 @@ def _pdf_page_lines(page) -> list[_PdfLine]:
         if x == x and y == y and size == size:
             fragments.append(_PdfFragment(clean, x, y, size))
 
-    page.extract_text(visitor_text=visitor_text)
+    page_text = page.extract_text(visitor_text=visitor_text) or ""
+    if remaining_bytes is not None and len(page_text.encode("utf-8")) > remaining_bytes:
+        raise ValueError(
+            "Extracted text exceeds the configured per-document limit "
+            f"of {remaining_bytes} UTF-8 bytes."
+        )
     fragments.sort(key=lambda item: (-item.y, item.x))
 
     grouped: list[list[_PdfFragment]] = []
@@ -804,7 +811,7 @@ def _pdf_page_lines(page) -> list[_PdfLine]:
                 plain_text=plain_text,
             )
         )
-    return lines
+    return lines, page_text
 
 
 def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | None:
@@ -860,26 +867,61 @@ def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | N
     )
 
 
-def extract_pdf(path: Path, max_pages: int = 10_000) -> ExtractionResult:
-    """Extract native PDF text and conservatively detect repeated aligned cell rows.
+def extract_pdf(
+    path: Path,
+    max_pages: int = 10_000,
+    max_bytes: int | None = None,
+    reader_factory=None,
+) -> ExtractionResult:
+    """Extract native PDF text and conservatively detect aligned table rows.
 
-    A PDF does not generally identify header semantics. This extractor never
-    guesses a PDF header: rows remain positional unless the source is tagged
-    (tagged-PDF semantics are not yet interpreted).
+    The reader factory is injectable so existing tests and integrations that
+    patch LanternKB's PdfReader keep working. PDF header semantics are never
+    inferred from a first row.
     """
-    from pypdf import PdfReader
+    if reader_factory is None:
+        from pypdf import PdfReader as reader_factory
 
-    reader = PdfReader(str(path))
+    reader = reader_factory(str(path))
     if len(reader.pages) > max_pages:
         raise ValueError(f"PDF exceeds the {max_pages:,}-page extraction limit.")
 
+    try:
+        from pypdf._page import PageObject
+    except ImportError:  # pragma: no cover - supported pypdf versions expose this type
+        PageObject = ()  # type: ignore[assignment,misc]
+
     blocks: list[ExtractionBlock] = []
+    fallback_pages: list[str] = []
+    extracted_bytes = 0
+    found_table = False
+
     for page_index, page in enumerate(reader.pages, start=1):
-        lines = _pdf_page_lines(page)
+        remaining = None if max_bytes is None else max(0, max_bytes - extracted_bytes)
+
+        # Keep the legacy no-argument call for lightweight test doubles and
+        # integrations that provide page-like objects. Real pypdf pages expose
+        # coordinates through visitor_text, which is needed for table layout.
+        if PageObject and isinstance(page, PageObject):
+            lines, page_text = _pdf_page_lines(page, remaining_bytes=remaining)
+        else:
+            page_text = page.extract_text() or ""
+            if max_bytes is not None and len(page_text.encode("utf-8")) > remaining:
+                raise ValueError(
+                    "Extracted text exceeds the configured per-document limit "
+                    f"of {max_bytes} UTF-8 bytes."
+                )
+            lines = []
+
+        extracted_bytes += len(page_text.encode("utf-8"))
+        if max_bytes is not None and extracted_bytes > max_bytes:
+            raise ValueError(
+                "Extracted text exceeds the configured per-document limit "
+                f"of {max_bytes} UTF-8 bytes."
+            )
+        fallback_pages.append(page_text.strip())
+
         if not lines:
-            fallback = (page.extract_text() or "").strip()
-            if fallback:
-                blocks.append(TextBlock(fallback, location=f"PDF page {page_index}"))
             continue
 
         index = 0
@@ -904,12 +946,22 @@ def extract_pdf(path: Path, max_pages: int = 10_000) -> ExtractionResult:
             table = _pdf_run_to_table(run, page_index)
             if table is not None:
                 blocks.append(table)
+                found_table = True
             else:
-                text = "\n".join(line.plain_text for line in run if line.plain_text).strip()
+                text = "\n".join(
+                    line.plain_text for line in run if line.plain_text
+                ).strip()
                 if text:
                     blocks.append(TextBlock(text, location=f"PDF page {page_index}"))
 
+    if not found_table:
+        # Preserve the prior text-only PDF format: exactly one newline between
+        # pages, and no synthetic blank line introduced by block serialization.
+        combined = "\n".join(page for page in fallback_pages if page).strip()
+        return ExtractionResult((TextBlock(combined),)) if combined else ExtractionResult(())
+
     return ExtractionResult(tuple(blocks))
+
 
 
 __all__ = [
