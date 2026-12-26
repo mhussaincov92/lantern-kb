@@ -590,7 +590,7 @@ class StructuredExtractionTests(unittest.TestCase):
 
         enriched = extraction.attach_source_provenance(path, result)
 
-        self.assertEqual(enriched.source_identity, path.as_posix())
+        self.assertEqual(enriched.source_identity, path.resolve(strict=False).as_posix())
         self.assertEqual(enriched.source_sha256, "")
         self.assertEqual(
             [warning.code for warning in enriched.warnings],
