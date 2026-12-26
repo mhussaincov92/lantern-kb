@@ -118,6 +118,9 @@ DEFAULT_CONFIG = {
         "compact_min_free_ratio": 0.20,
     },
     "upstream": {
+        # Generic chat/model provider base. Empty preserves the legacy
+        # Ollama URL as the default for both chat and local embeddings.
+        "base_url": "",
         "ollama_url": "http://127.0.0.1:11434",
         "chat_completions_url": "",
         "model_list_url": "",
@@ -1155,6 +1158,15 @@ OLLAMA_URL = _validated_http_url(
     _setting("upstream", "ollama_url", "OLLAMA_URL", "http://127.0.0.1:11434", str),
     "upstream.ollama_url",
 )
+_raw_upstream_base_url = _setting(
+    "upstream", "base_url", "UPSTREAM_BASE_URL", "", str
+).strip()
+UPSTREAM_BASE_URL_EXPLICIT = bool(_raw_upstream_base_url)
+UPSTREAM_BASE_URL = (
+    _validated_http_url(_raw_upstream_base_url, "upstream.base_url")
+    if UPSTREAM_BASE_URL_EXPLICIT
+    else OLLAMA_URL
+)
 CHAT_COMPLETIONS_URL = _validated_http_url(
     _setting("upstream", "chat_completions_url", "CHAT_COMPLETIONS_URL", "", str),
     "upstream.chat_completions_url",
@@ -2183,8 +2195,9 @@ def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
     if PROXY_API_KEY:
         return None
     custom_endpoint = (
-        bool(CHAT_COMPLETIONS_URL) if endpoint == "chat"
-        else bool(MODEL_LIST_URL)
+        bool(CHAT_COMPLETIONS_URL or UPSTREAM_BASE_URL_EXPLICIT)
+        if endpoint == "chat"
+        else bool(MODEL_LIST_URL or UPSTREAM_BASE_URL_EXPLICIT)
     )
     if custom_endpoint:
         incoming_headers = getattr(request, "headers", {})
@@ -2198,7 +2211,7 @@ def _uses_client_scoped_model_list(request: Request) -> bool:
     """Avoid sharing model catalogues fetched with individual client credentials."""
     incoming_headers = getattr(request, "headers", {})
     return bool(
-        MODEL_LIST_URL
+        (MODEL_LIST_URL or UPSTREAM_BASE_URL_EXPLICIT)
         and not UPSTREAM_API_KEY
         and not PROXY_API_KEY
         and _bearer_token(incoming_headers.get("authorization"))
@@ -6285,7 +6298,7 @@ async def list_models(request: Request) -> dict:
                 client: httpx.AsyncClient = request.app.state.ollama_client
                 model_list_url = (
                     MODEL_LIST_URL
-                    or ACTIVE_MODEL_ADAPTER.model_catalogue_url(OLLAMA_URL)
+                    or ACTIVE_MODEL_ADAPTER.model_catalogue_url(UPSTREAM_BASE_URL)
                 )
                 model_headers = dict(_upstream_auth_headers(request, "models") or {})
                 model_headers["Accept-Encoding"] = "identity"
@@ -6664,7 +6677,7 @@ async def _chat_completions_response(request: Request):
 
     upstream_url = (
         CHAT_COMPLETIONS_URL
-        or ACTIVE_CHAT_ADAPTER.chat_completions_url(OLLAMA_URL)
+        or ACTIVE_CHAT_ADAPTER.chat_completions_url(UPSTREAM_BASE_URL)
     )
 
     if not payload["stream"]:
