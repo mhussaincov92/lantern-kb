@@ -277,6 +277,105 @@ class RetrievalIndexTests(unittest.TestCase):
             kb.DATABASE_FILE = original_database
 
 
+
+    def test_punctuation_aware_tokenizer_preserves_technical_identifiers(self):
+        self.require_fts5()
+        identifiers = (
+            "X1P42100",
+            "qcvss8380_pa.mbn",
+            "17cb:1107",
+            "qcom_q6v5_pas",
+            "/v1/chat/completions",
+            "com.localchat.app",
+        )
+        for index, identifier in enumerate(identifiers):
+            self.add_document(
+                f"identifier-{index}.txt",
+                f"Synthetic technical reference {identifier}.",
+            )
+
+        result = ri.ensure_index(self.connection, "model-a")
+        self.assertEqual(result["status"], "ready")
+
+        with self.connection() as db:
+            for identifier in identifiers:
+                match_count = db.execute(
+                    f"SELECT COUNT(*) FROM {ri.FTS_TABLE} WHERE {ri.FTS_TABLE} MATCH ?",
+                    (f'"{identifier}"',),
+                ).fetchone()[0]
+                self.assertEqual(
+                    match_count,
+                    1,
+                    f"Tokenizer did not preserve exact identifier {identifier!r}",
+                )
+
+    def test_tokenizer_version_upgrade_rebuilds_only_the_derived_index(self):
+        self.require_fts5()
+        document_id = self.add_document(
+            "firmware.txt",
+            "Diagnostic firmware qcvss8380_pa.mbn is retained in this record.",
+        )
+        with self.connection() as db:
+            chunk = db.execute(
+                "SELECT id, start_offset, end_offset FROM chunks WHERE embedding_model = ?",
+                ("model-a",),
+            ).fetchone()
+            # Simulate the earlier v1 virtual table that used default unicode61
+            # token boundaries, plus its matching ready-state metadata.
+            db.execute(
+                """
+                CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                    chunk_text,
+                    document_id UNINDEXED,
+                    chunk_number UNINDEXED,
+                    start_offset UNINDEXED,
+                    end_offset UNINDEXED,
+                    tokenize = 'unicode61 remove_diacritics 2'
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT INTO chunks_fts(
+                    rowid, chunk_text, document_id, chunk_number,
+                    start_offset, end_offset
+                ) VALUES (?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    int(chunk["id"]),
+                    "Diagnostic firmware qcvss8380_pa.mbn is retained in this record.",
+                    document_id,
+                    int(chunk["start_offset"]),
+                    int(chunk["end_offset"]),
+                ),
+            )
+            db.execute(
+                """
+                INSERT INTO retrieval_index_state(
+                    singleton_id, index_version, embedding_model, status,
+                    last_chunk_id, indexed_rows, expected_rows,
+                    started_at, ready_at, updated_at, error_category
+                ) VALUES (1, 1, 'model-a', 'ready', ?, 1, 1, ?, ?, ?, NULL)
+                """,
+                (int(chunk["id"]), "old-start", "old-ready", "old-updated"),
+            )
+
+        original_counts = self._authoritative_counts()
+        upgraded = ri.ensure_index(self.connection, "model-a")
+
+        self.assertEqual(upgraded["status"], "ready")
+        self.assertEqual(self._authoritative_counts(), original_counts)
+        with self.connection() as db:
+            state = db.execute(
+                "SELECT index_version, status FROM retrieval_index_state WHERE singleton_id = 1"
+            ).fetchone()
+            exact_match = db.execute(
+                "SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"qcvss8380_pa.mbn"',),
+            ).fetchone()[0]
+        self.assertEqual(tuple(state), (ri.INDEX_VERSION, "ready"))
+        self.assertEqual(exact_match, 1)
+
     def _authoritative_counts(self):
         with self.connection() as db:
             return (

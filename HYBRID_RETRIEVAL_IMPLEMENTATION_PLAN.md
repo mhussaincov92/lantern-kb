@@ -509,3 +509,30 @@ The first FTS5 foundation is integrated into `lantern_kb.py` through the separat
 Windows GitHub Actions run **#218**, run ID `51943751047`, passed **224 tests** in 20.099 seconds. Before the workflow update below, the PyInstaller package job was skipped on this branch. Package-build verification is now enabled for `feature/hybrid-retrieval` and must pass before this phase is considered fully accepted.
 
 **Next:** verify the feature branch's one-file Windows package; add a packaged-runtime FTS5 capability/index test; then proceed to tokenizer experiments and bounded lexical candidate retrieval (Step 2).
+
+
+### Windows frozen-executable acceptance — passed
+
+GitHub Actions run **#220**, ID `51944228708`, on commit `fb767f5473c717d4a0ad634ea2a525436f35c548`, completed successfully:
+
+- Windows Python 3.11 suite: **224 tests passed**.
+- PyInstaller one-file `LanternKB.exe` build: passed.
+- Packaged integration test: passed, including first-launch JSON values, opt-in FTS5 creation, index population, reindex during graceful shutdown, SQLite integrity, backup and restart after deleting source files.
+- Packaged PDF/DOCX ingestion and restart-persistence smoke: passed.
+- Safe executable-update preservation smoke: passed.
+- Windows EXE artifact uploaded as `LanternKB-windows-smoke-build` (artifact ID `17910810992`).
+
+The package integration test now checks that first launch writes all new `retrieval.hybrid` defaults with `enabled: false`. Its separate disposable test installation enables hybrid indexing, checks that the packaged EXE builds and searches its FTS5 index, verifies three indexed passages after a reindex/shutdown sequence, then backs up the database and confirms that the FTS index and metadata survive restart with the original source documents deleted.
+
+This is a CI package artifact, not a release and not intended for the user's installation. It confirms the packaged SQLite runtime supports FTS5.
+
+### Step 2 tokenizer experiment — measured result
+
+A local SQLite 3.46.1 FTS5 experiment compared default `unicode61 remove_diacritics 2` with the same tokenizer configured with punctuation token characters `._:/-`.
+
+- Default tokenisation splits `qcvss8380_pa.mbn` into `qcvss8380`, `pa`, `mbn`; `17cb:1107` into two tokens; and `/v1/chat/completions` into three.
+- With `tokenchars '._:/-'`, those identifiers (and dotted package names such as `com.localchat.app`) are each preserved as a single token and can be matched exactly using a quoted FTS query.
+- Unicode accent removal remains enabled; e.g. `café` tokenises to `cafe`.
+- A controlled synthetic BM25 experiment using a quoted-token OR query ranked each relevant identifier passage first for the five identifier query examples, and ranked the conceptual SQLite-retention passage first for its prose query. This is an initial experiment, not a measured user-corpus quality claim.
+
+The implementation now advances the FTS index schema version to **2** for the tokenizer change. It must rebuild the derived FTS index from existing SQLite chunks when it encounters a ready v1 index; it must not touch the authoritative rows or re-embed. New regression tests are being added for all identifier cases and a v1-to-v2 rebuild.

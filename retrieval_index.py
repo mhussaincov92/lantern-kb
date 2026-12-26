@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import sqlite3
 from typing import Callable, Iterator
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 FTS_TABLE = "chunks_fts"
 STATE_TABLE = "retrieval_index_state"
 
@@ -190,7 +190,7 @@ def _create_fts_table(db: sqlite3.Connection) -> None:
             chunk_number UNINDEXED,
             start_offset UNINDEXED,
             end_offset UNINDEXED,
-            tokenize = 'unicode61 remove_diacritics 2'
+            tokenize = 'unicode61 remove_diacritics 2 tokenchars ''._:/-'''
         )
         """
     )
