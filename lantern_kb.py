@@ -4293,9 +4293,9 @@ def import_documents(
                     ).fetchone()
 
                     document_created = False
+                    duplicate_content = existing is not None
                     if existing:
                         document_id = int(existing["id"])
-                        duplicates += 1
                     else:
                         cursor = db.execute(
                             """
@@ -4306,7 +4306,6 @@ def import_documents(
                             (content_hash, path.name, extracted),
                         )
                         document_id = int(cursor.lastrowid)
-                        imported += 1
                         document_created = True
 
                     db.execute(
@@ -4343,6 +4342,10 @@ def import_documents(
                         db.commit()
                     new_image_assets += stored_assets
                     new_image_occurrences += stored_occurrences
+                    if document_created:
+                        imported += 1
+                    elif duplicate_content:
+                        duplicates += 1
                 except Exception:
                     db.rollback()
                     raise
