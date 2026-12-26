@@ -285,6 +285,19 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             ).fetchone()["extracted_text"]
         self.assertEqual(canonical_text, content)
 
+    def test_profile_fingerprint_covers_all_docx_archive_safety_limits(self):
+        baseline = kb.extraction_profile_fingerprint()
+        for setting in (
+            "DOCX_ARCHIVE_MAX_MEMBERS",
+            "DOCX_ARCHIVE_MAX_TOTAL_BYTES",
+            "DOCX_ARCHIVE_MAX_MEMBER_BYTES",
+            "DOCX_ARCHIVE_MAX_COMPRESSION_RATIO",
+        ):
+            with self.subTest(setting=setting):
+                value = getattr(kb, setting)
+                with patch.object(kb, setting, value + 1):
+                    self.assertNotEqual(kb.extraction_profile_fingerprint(), baseline)
+
     def test_profile_change_reprocesses_automatic_scan_without_source_file_changes(self):
         path = self.docs / "unchanged.txt"
         path.write_text("The source bytes do not change when the parser profile changes.", encoding="utf-8")
