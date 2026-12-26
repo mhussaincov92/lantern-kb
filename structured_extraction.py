@@ -1159,6 +1159,27 @@ def _pdf_page_lines(
     return lines, page_text
 
 
+def extract_standalone_image(
+    path: Path,
+    max_bytes: int = 16 * 1024 * 1024,
+) -> ExtractionResult:
+    """Import a standalone image as one durable, content-addressed occurrence."""
+    size = path.stat().st_size
+    if size <= 0 or size > max_bytes:
+        raise ValueError(f"Standalone image must be between 1 and {max_bytes} bytes.")
+    asset = make_image_asset(path.read_bytes())
+    alt_text = path.stem.replace("_", " ").replace("-", " ").strip()
+    block = ImageBlock(
+        alt_text=alt_text,
+        asset_id=asset.asset_id,
+        media_type=asset.media_type,
+        source_member=path.name,
+        location=f"standalone image {path.name}",
+        context_text=f"Standalone image file: {path.name}",
+    )
+    return ExtractionResult((block,), assets=(asset,))
+
+
 def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | None:
     """Accept only repeated, consistently aligned multi-cell native-text rows."""
     if len(lines) < 2 or any(len(line.cells) < 2 for line in lines):
@@ -1238,6 +1259,8 @@ def extract_pdf(
 
     blocks: list[ExtractionBlock] = []
     fallback_pages: list[str] = []
+    assets: dict[str, ImageAsset] = {}
+    warnings: list[str] = []
     extracted_bytes = 0
     found_table = False
 
@@ -1265,6 +1288,47 @@ def extract_pdf(
                 f"of {max_bytes} UTF-8 bytes."
             )
         fallback_pages.append(page_text.strip())
+
+        # pypdf enumerates image resources for each page. Resource names are
+        # provenance labels only; they are not assumed unique across the PDF.
+        try:
+            image_items = page.images.items() if hasattr(page, "images") else ()
+        except Exception as exc:
+            image_items = ()
+            warnings.append(
+                f"Could not enumerate PDF images on page {page_index} ({type(exc).__name__})."
+            )
+        for image_index, (resource_name, image_file) in enumerate(image_items, start=1):
+            try:
+                image_data = bytes(image_file.data)
+                image_name = str(getattr(image_file, "name", "") or resource_name)
+                suffix = Path(image_name).suffix.lower()
+                media_hint = {
+                    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                    ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff",
+                    ".tiff": "image/tiff", ".webp": "image/webp",
+                }.get(suffix, "")
+                asset = make_image_asset(image_data, media_hint)
+                if len(asset.data) > 16 * 1024 * 1024:
+                    raise ValueError("PDF image exceeds the 16 MiB per-image limit.")
+                assets.setdefault(asset.asset_id, asset)
+                blocks.append(
+                    ImageBlock(
+                        asset_id=asset.asset_id,
+                        media_type=asset.media_type,
+                        source_member=image_name,
+                        location=(
+                            f"PDF page {page_index}, image resource {resource_name} "
+                            f"(resource occurrence {image_index})"
+                        ),
+                        context_text=page_text[:4000].strip(),
+                    )
+                )
+            except Exception as exc:
+                warnings.append(
+                    f"Could not extract PDF image {resource_name!r} on page "
+                    f"{page_index} ({type(exc).__name__})."
+                )
 
         if not lines:
             continue
@@ -1303,15 +1367,23 @@ def extract_pdf(
         # Preserve the prior text-only PDF format: exactly one newline between
         # pages, and no synthetic blank line introduced by block serialization.
         combined = "\n".join(page for page in fallback_pages if page).strip()
-        return ExtractionResult((TextBlock(combined),)) if combined else ExtractionResult(())
+        fallback_blocks: list[ExtractionBlock] = []
+        if combined:
+            fallback_blocks.append(TextBlock(combined))
+        fallback_blocks.extend(block for block in blocks if isinstance(block, ImageBlock))
+        return ExtractionResult(
+            tuple(fallback_blocks), tuple(warnings), tuple(assets.values())
+        ) if fallback_blocks else ExtractionResult((), tuple(warnings), tuple(assets.values()))
 
-    return ExtractionResult(tuple(blocks))
+    return ExtractionResult(tuple(blocks), tuple(warnings), tuple(assets.values()))
 
 
 
 __all__ = [
     "ExtractionResult",
+    "ImageAsset",
     "ImageBlock",
+    "SerializedImageOccurrence",
     "TableBlock",
     "TextBlock",
     "extract_csv",
@@ -1319,5 +1391,8 @@ __all__ = [
     "extract_html",
     "extract_markdown",
     "extract_pdf",
+    "extract_standalone_image",
+    "make_image_asset",
     "serialize_extraction",
+    "serialize_extraction_with_occurrences",
 ]
