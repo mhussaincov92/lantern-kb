@@ -60,8 +60,8 @@ legacy `paths.documents_directory` setting).
 PyInstaller builds are platform-specific: create the Windows executable on
 Windows. GitHub Actions runs the Windows Python regression suite and builds
 the packaged executable on changes to the feature branch. The package smoke
-checks cover PDF/DOCX ingestion, SQLite restart persistence and backup
-recovery, plus the safe executable updater's preservation of configuration,
+checks cover seven document formats, embedded and standalone image persistence,
+SQLite restart recovery, and the safe executable updater's preservation of configuration,
 databases, source folders, logs and other user files. These are automated CI
 checks, not release certification or a substitute for final host-specific
 acceptance. See the dated verification record in
@@ -151,11 +151,12 @@ Put supported documents in each configured source folder:
 
 - `.txt`, `.log`, `.json`
 - `.md` — Markdown text and pipe tables with a valid header-separator row; table-like text inside fenced code blocks is left alone
-- `.pdf` — native text, plus conservative detection of repeated aligned text rows as tables; scanned-page OCR is not part of this table-extraction phase
-- `.docx` — paragraphs and tables in document reading order; only explicitly marked table-header rows are treated as headers
+- `.pdf` — native text, conservative detection of repeated aligned text rows as tables, and embedded image resources with page provenance; scanned-page OCR is not included
+- `.docx` — paragraphs, tables and embedded pictures; only explicitly marked table-header rows are treated as headers
 - `.csv` — quoted records, embedded newlines, ragged rows and empty cells are retained positionally
 - `.html`, `.htm` — readable text and semantic tables, including captions, explicit header rows, and row/column spans
-- `.epub` — book metadata and chapter content in the publication's reading order
+- `.epub` — book metadata and chapter content in publication reading order, with referenced chapter images and figure captions
+- Standalone `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp` and `.svg` image files
 
 CSV has no standard marker that distinguishes a header record from a data record.
 For that reason, LanternKB does **not** guess: the default
@@ -230,8 +231,13 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 
 ## Important storage behaviour
 
-- Extracted text and embeddings are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
-- SQLite retains the imported extracted text, chunk metadata, and embeddings. After a successful import, the original file is not needed for searching; deleting or moving it does not remove that knowledge.
+- Extracted text, embeddings and original image bytes are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
+- Original image bytes are stored once in `image_assets`, keyed by their SHA-256 content hash. Each appearance is stored separately in `image_occurrences`, linked to the durable document and image asset with its source path/member, block position, serialized-text offsets, section, alt text, caption and nearby context.
+- Repeated uses of the same binary image share one asset record but retain separate occurrence records. A reused EPUB illustration can therefore belong to more than one chapter without losing either chapter relationship.
+- Images imported from DOCX retain paragraph/table-cell or header/footer provenance; EPUB images retain chapter and XHTML-member provenance; PDF images retain page and image-resource provenance. PDF association is page/resource-level rather than a guaranteed physical-coordinate or caption match.
+- Each image is limited to 16 MiB, a document is limited to 64 MiB of unique stored image bytes and 5,000 image occurrences. Unsupported or over-limit images are reported as extraction warnings rather than causing text extraction to be discarded.
+- The original image BLOB is preserved; image OCR, visual descriptions and vision-model embeddings are separate future capabilities. SVG is stored as an image asset, not executed as document code.
+- SQLite retains the imported extracted text, image BLOBs, occurrence metadata, chunk metadata and embeddings. After a successful import, the original file is not needed for searching or retrieving an already-imported image; deleting or moving it does not remove that knowledge.
 - If the SQLite database is lost while the original source documents are still available, point `document_directories` (or legacy `documents_directory`) at those files, initialise a fresh database, and run `/reindex` to rebuild the knowledge store and embeddings.
 - If the original source documents are lost or erased, SQLite remains the source of truth for everything already imported. Do not clear, recreate, or overwrite the database merely because the source folder is missing.
 - Removing a file from `docs/` does **not** delete its imported knowledge.
