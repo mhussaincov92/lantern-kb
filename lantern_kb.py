@@ -6153,7 +6153,7 @@ async def list_models(request: Request) -> dict:
 
 
 _RETRIEVED_IMAGE_HASH_RE = re.compile(
-    r"(?m)^Image asset SHA-256:\\s*([0-9a-f]{64})\\s*$"
+    r"(?m)^Image asset SHA-256:\s*([0-9a-f]{64})\s*$"
 )
 
 
