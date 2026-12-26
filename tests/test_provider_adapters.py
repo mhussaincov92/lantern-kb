@@ -191,6 +191,38 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(streamed, "data: rewritten\n\n")
         self.assertEqual(adapter.seen_events, [("data: original", "")])
 
+
+    def test_streaming_adapter_failure_returns_terminated_sse_error(self):
+        class BrokenAdapter(provider_adapters.OpenAICompatibleAdapter):
+            def translate_stream_event(self, _event_lines):
+                raise ValueError("private provider response details")
+
+        async def run():
+            async def handler(_request):
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=b"data: upstream\\n\\n",
+                )
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler)
+            ) as client:
+                return "".join([
+                    chunk
+                    async for chunk in kb.stream_upstream_chat(
+                        client,
+                        "https://provider.example/v1/chat/completions",
+                        {"model": "test", "messages": [], "stream": True},
+                        adapter=BrokenAdapter(),
+                    )
+                ])
+
+        streamed = asyncio.run(run())
+        self.assertIn("The upstream response could not be translated.", streamed)
+        self.assertTrue(streamed.endswith("data: [DONE]\\n\\n"))
+        self.assertNotIn("private provider response details", streamed)
+
     def test_module_json_values_can_be_disabled_independently(self):
         values = {
             "chat_requests": False,
