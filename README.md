@@ -2,7 +2,9 @@
 
 **License:** MIT. See [LICENSE](LICENSE). LanternKB is intended to be usable, modifiable, redistributable, and extensible, subject to the MIT copyright and permission notice.
 
-This version keeps Lantern's existing Python-proxy endpoints and uses SQLite for imported document text, chunk metadata, and embeddings. **SQLite is the authoritative knowledge store.** Once documents have been imported, their extracted content, chunks, and embeddings remain in SQLite independently of the original files. The source documents are an additional import/rebuild source while they remain available.
+Lantern-KB is a local, OpenAI-compatible proxy with its own intelligent knowledge engine. Its app-facing contract is generic: any client that speaks OpenAI Chat Completions can connect, and normal chat requests receive relevant retrieved context transparently. Lantern is one possible consumer, not a required part of the architecture. The proxy does not require a Lantern-specific SDK, header, endpoint, or model suffix.
+
+SQLite is the authoritative knowledge store. Once documents have been imported, their extracted content, chunks, embeddings, and supported original image assets remain in SQLite independently of the original files. The source documents are an additional import/rebuild source while they remain available.
 
 ## Files
 
@@ -37,6 +39,62 @@ uv run python lantern_kb.py
 ```
 
 The service listens on `0.0.0.0:8080`, as the previous proxy did.
+
+## OpenAI-compatible clients and optional capabilities
+
+The primary client contract is the ordinary OpenAI-compatible API:
+
+- `GET /v1/models`
+- `POST /v1/chat/completions`
+
+A client can use those routes without knowing that Lantern-KB performs retrieval. It does not need to call a Lantern-specific search endpoint, send a proprietary knowledge header, or choose a special model name. Retrieved text is added inside the proxy before the upstream request. Clients that do not understand the optional extensions continue using the same core API.
+
+### Capability discovery
+
+`GET /v1/capabilities` returns a small service-specific capability document. It describes the core API and reports which optional extensions are enabled. This endpoint is safe to query even when optional image features are disabled. Clients should treat unknown extension names as unsupported and ignore extensions they do not need.
+
+### Optional content-addressed image API
+
+The generic asset endpoint is:
+
+`GET /v1/assets/{sha256}`
+
+It returns the original image bytes for a stored SHA-256 asset address, with its verified media type, an ETag, and immutable cache semantics. Repeated occurrences of one image still share one underlying asset. This endpoint is **disabled by default** because it exposes original imported image files to clients that can reach the service.
+
+Enable it in `lantern_kb.json`:
+
+```json
+{
+  "server": {
+    "asset_api_enabled": true
+  }
+}
+```
+
+Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the asset route returns 404. Configure `LANTERN_KB_API_KEY` when clients need an API credential, and keep the service behind a trusted network boundary. The same proxy authentication middleware applies to the capability and asset routes as to the core API.
+
+### Optional multimodal retrieval
+
+A client does not need to request images itself. When this feature is enabled, Lantern-KB can attach images belonging to retrieved passages to the last user message, using the standard OpenAI Chat Completions `image_url` data-URI content part.
+
+The setting is off by default. Enable it only when the upstream model is known to accept OpenAI-compatible image content, and list the exact upstream model IDs. The proxy does not infer vision support from model names:
+
+```json
+{
+  "retrieval": {
+    "images": {
+      "enabled": true,
+      "vision_models": ["your-exact-vision-model-id"],
+      "max_per_request": 3,
+      "max_total_bytes": 6291456
+    }
+  }
+}
+```
+
+The per-request limits are bounded: one to eight images and at most 16 MiB of original image bytes in total. The default budget is three images and 6 MiB. Only assets whose SHA-256 markers occur in the retrieved text passages are eligible. The configured model allowlist controls which requests receive image parts; unlisted and text-only models keep their original text-only request shape. If optional image loading fails, the chat continues with retrieved text rather than failing the whole completion.
+
+These are generic service capabilities, not per-application switches. A client that needs none of them can ignore them entirely.
 
 ## Optional Windows executable build (PyInstaller)
 
