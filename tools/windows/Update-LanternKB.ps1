@@ -381,8 +381,11 @@ try {
 
     if ((Get-FileHash -LiteralPath $activeConfig -Algorithm SHA256).Hash -ne $configOriginalHash) {
         [IO.File]::Copy($executableBackup, $rollbackExecutable, $false)
-        [IO.File]::Replace($rollbackExecutable, $targetExecutable, $null)
+        [IO.File]::Replace($rollbackExecutable, $targetExecutable, $rollbackSwapBackup)
         $rollbackCompleted = $true
+        if ([IO.File]::Exists($rollbackSwapBackup)) {
+            [IO.File]::Delete($rollbackSwapBackup)
+        }
         throw 'The active configuration changed during the update; the old executable was restored.'
     }
 
