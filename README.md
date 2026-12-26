@@ -142,8 +142,11 @@ These are generic service capabilities, not per-application switches. A client t
 
 ## Optional Windows executable build (PyInstaller)
 
-The normal development/runtime path remains the three-file arrangement:
-`lantern_kb.py`, `lantern_kb.json`, and `lantern_knowledge.sqlite3`.
+The source-based runtime uses `lantern_kb.py` and its adjacent runtime
+module `provider_adapters.py`, plus the external `lantern_kb.json`
+configuration and `lantern_knowledge.sqlite3` database. A one-file Windows
+executable bundles the Python modules, while keeping configuration and data
+external.
 For a Windows one-file executable, build on Windows using the optional
 PyInstaller dependency:
 
