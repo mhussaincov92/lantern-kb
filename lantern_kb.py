@@ -2177,15 +2177,20 @@ async def require_proxy_api_key(request: Request, call_next):
 
 
 def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
-    """Choose upstream credentials without confusing proxy and provider keys.
+    """Select credentials and let the relevant adapter format provider auth.
 
     A server-side UPSTREAM_API_KEY always wins. If proxy authentication is
-    enabled, its client token is consumed here and is never forwarded upstream.
-    Otherwise, a client Bearer token may be forwarded only to an explicitly
-    configured compatible-provider endpoint, never to default local Ollama.
+    enabled, the client's proxy token is consumed here and is never forwarded
+    upstream. Otherwise, a client Bearer token may be forwarded only to an
+    explicitly configured compatible-provider endpoint, never to the default
+    local Ollama setup.
     """
+    adapter = (
+        ACTIVE_CHAT_ADAPTER if endpoint == "chat" else ACTIVE_MODEL_ADAPTER
+    )
     if UPSTREAM_API_KEY:
-        return {"Authorization": f"Bearer {UPSTREAM_API_KEY}"}
+        headers = adapter.build_auth_headers(UPSTREAM_API_KEY)
+        return headers or None
     if PROXY_API_KEY:
         return None
     custom_endpoint = (
@@ -2197,7 +2202,8 @@ def _upstream_auth_headers(request: Request, endpoint: str) -> dict | None:
         incoming_headers = getattr(request, "headers", {})
         token = _bearer_token(incoming_headers.get("authorization"))
         if token:
-            return {"Authorization": f"Bearer {token}"}
+            headers = adapter.build_auth_headers(token)
+            return headers or None
     return None
 
 
