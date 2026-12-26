@@ -52,7 +52,7 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
             extracted,
         )
 
-    def test_html_table_text_has_no_header_to_value_serialization(self):
+    def test_html_table_headers_are_mapped_to_their_values(self):
         source = self.root / "table.html"
         source.write_text(
             """<!doctype html><html><body><table>
@@ -61,11 +61,12 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
             </table></body></html>""",
             encoding="utf-8",
         )
-        extracted = " ".join(kb.extract_file_text(source).split())
-        self.assertEqual(extracted, "Year Period Return date 2025 Q1 31 March 2025")
-        self.assertNotIn("Return date: 31 March 2025", extracted)
+        extracted = kb.extract_file_text(source)
+        self.assertIn('Headers (source-confirmed: html-thead-or-th):', extracted)
+        self.assertIn('"Return date"="31 March 2025"', extracted)
+        self.assertLess(extracted.index('"Year"'), extracted.index('"2025"'))
 
-    def test_csv_quoted_comma_is_flattened_into_ambiguous_comma_joined_text(self):
+    def test_csv_quoted_comma_remains_inside_its_original_cell(self):
         source = self.root / "returns.csv"
         source.write_text(
             'Year,Period,Return date\n2025,Q1,"March 31, 2025"\n',
@@ -73,15 +74,18 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
             newline="",
         )
         extracted = kb.extract_file_text(source)
-        self.assertEqual(extracted, "Year, Period, Return date\n2025, Q1, March 31, 2025")
+        self.assertIn("No source-confirmed header row", extracted)
+        self.assertIn('"Column 3"="March 31, 2025"', extracted)
+        self.assertIn('Row 1: "Column 1"="Year"', extracted)
 
-    def test_markdown_is_returned_as_raw_source_without_table_block_parsing(self):
+    def test_markdown_pipe_table_is_parsed_only_with_a_separator_row(self):
         source = self.root / "annual-report.md"
         original = "# Annual return dates\n\n| Year | Period | Return date |\n| --- | --- | --- |\n| 2025 | Q1 | 31 March 2025 |\n"
         source.write_text(original, encoding="utf-8")
         extracted = kb.extract_file_text(source)
-        self.assertEqual(extracted, original)
-        self.assertIn("| 2025 | Q1 | 31 March 2025 |", extracted)
+        self.assertIn("Headers (source-confirmed: markdown-table-syntax)", extracted)
+        self.assertIn('"Return date"="31 March 2025"', extracted)
+        self.assertIn("Annual return dates", extracted)
 
     def test_native_pdf_text_extraction_remains_available(self):
         source = self.root / "native-text.pdf"
