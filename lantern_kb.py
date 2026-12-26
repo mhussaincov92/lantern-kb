@@ -5663,7 +5663,15 @@ def health() -> dict:
             else "degraded"
         ),
         "retrieval_enabled": RETRIEVAL_ENABLED,
+        # Keep chat_adapter as the historical active-adapter field. Report
+        # configured and effective protocol identities separately so a disabled
+        # translation module cannot make health appear to describe the wrong wire protocol.
         "chat_adapter": ACTIVE_CHAT_ADAPTER.adapter_id,
+        "configured_chat_adapter": PROVIDER_ADAPTER_ID,
+        "active_chat_adapter": ACTIVE_CHAT_ADAPTER.adapter_id,
+        "chat_requests_enabled": PROVIDER_CHAT_REQUESTS_ENABLED,
+        "configured_chat_protocol": PROVIDER_ADAPTER.capabilities.chat_protocol,
+        "active_chat_protocol": ACTIVE_CHAT_ADAPTER.capabilities.chat_protocol,
         "reranking_enabled": RERANKING_ENABLED,
         "reranking_adapter": RERANKING_ADAPTER_ID,
         "model_discovery_enabled": PROVIDER_MODEL_DISCOVERY_ENABLED,
@@ -6394,17 +6402,26 @@ def service_capabilities() -> dict:
                 "model_discovery": ACTIVE_MODEL_ADAPTER.adapter_id,
                 "multimodal": ACTIVE_MULTIMODAL_ADAPTER.adapter_id,
             },
-            "chat_protocol": PROVIDER_ADAPTER.capabilities.chat_protocol,
+            "chat_protocol": ACTIVE_CHAT_ADAPTER.capabilities.chat_protocol,
+            "configured_chat_protocol": PROVIDER_ADAPTER.capabilities.chat_protocol,
+            "active_chat_protocol": ACTIVE_CHAT_ADAPTER.capabilities.chat_protocol,
         },
         "pipelines": {
             "chat": {
                 "enabled": True,
+                "requests_enabled": PROVIDER_CHAT_REQUESTS_ENABLED,
+                "configured_adapter": PROVIDER_ADAPTER_ID,
                 "adapter": ACTIVE_CHAT_ADAPTER.adapter_id,
+                "configured_protocol": PROVIDER_ADAPTER.capabilities.chat_protocol,
+                "protocol": ACTIVE_CHAT_ADAPTER.capabilities.chat_protocol,
+                "available_adapters": list(provider_adapters.available_adapters()),
             },
             "model_discovery": {
                 "enabled": PROVIDER_MODEL_DISCOVERY_ENABLED,
                 "configured_adapter": MODEL_DISCOVERY_ADAPTER_ID,
                 "adapter": ACTIVE_MODEL_ADAPTER.adapter_id,
+                "configured_base_url": MODEL_DISCOVERY_BASE_URL,
+                "active_adapter": ACTIVE_MODEL_ADAPTER.adapter_id,
                 "available_adapters": list(
                     model_discovery_adapters.available_adapters()
                 ),
@@ -6414,6 +6431,7 @@ def service_capabilities() -> dict:
                 "indexing_enabled": EMBEDDING_INDEXING_ENABLED,
                 "query_enabled": EMBEDDING_QUERY_ENABLED,
                 "adapter": EMBEDDING_ADAPTER_ID,
+                "active_adapter": EMBEDDING_ADAPTER.adapter_id,
                 "available_adapters": list(embedding_adapters.available_adapters()),
                 "model": EMBED_MODEL,
                 "identity": _current_embedding_identity(),

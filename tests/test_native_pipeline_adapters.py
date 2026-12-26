@@ -701,6 +701,77 @@ class EmbeddingDisabledIngestionTests(unittest.TestCase):
             payload["configured_model_discovery_adapter"], "openai_compatible"
         )
 
+    def test_health_distinguishes_configured_chat_adapter_from_active_fallback(self):
+        configured = provider_adapters.get_adapter("ollama_native")
+        active = provider_adapters.get_adapter("openai_compatible")
+        discovery = model_discovery_adapters.get_adapter("ollama_native")
+        with (
+            patch.object(kb, "PROVIDER_ADAPTER", configured),
+            patch.object(kb, "PROVIDER_ADAPTER_ID", "ollama_native"),
+            patch.object(kb, "ACTIVE_CHAT_ADAPTER", active),
+            patch.object(kb, "PROVIDER_CHAT_REQUESTS_ENABLED", False),
+            patch.object(kb, "ACTIVE_MODEL_ADAPTER", discovery),
+            patch.object(kb, "MODEL_DISCOVERY_ADAPTER_ID", "ollama_native"),
+            patch.object(kb, "PROVIDER_MODEL_DISCOVERY_ENABLED", True),
+        ):
+            payload = kb.health()
+            capabilities = kb.service_capabilities()
+
+        self.assertEqual(payload["chat_adapter"], "openai_compatible")
+        self.assertEqual(payload["configured_chat_adapter"], "ollama_native")
+        self.assertEqual(payload["active_chat_adapter"], "openai_compatible")
+        self.assertFalse(payload["chat_requests_enabled"])
+        self.assertEqual(payload["configured_chat_protocol"], "ollama-native-chat")
+        self.assertEqual(
+            payload["active_chat_protocol"], "openai-chat-completions"
+        )
+
+        provider_capabilities = capabilities["provider_adapters"]
+        self.assertEqual(
+            provider_capabilities["configured_adapter"], "ollama_native"
+        )
+        self.assertEqual(
+            provider_capabilities["active"]["chat_requests"],
+            "openai_compatible",
+        )
+        self.assertEqual(
+            provider_capabilities["chat_protocol"], "openai-chat-completions"
+        )
+        self.assertEqual(
+            provider_capabilities["configured_chat_protocol"],
+            "ollama-native-chat",
+        )
+        self.assertFalse(
+            capabilities["pipelines"]["chat"]["requests_enabled"]
+        )
+        self.assertEqual(
+            capabilities["pipelines"]["chat"]["configured_adapter"],
+            "ollama_native",
+        )
+        self.assertEqual(
+            capabilities["pipelines"]["chat"]["adapter"], "openai_compatible"
+        )
+
+    def test_health_and_capabilities_report_same_effective_embedding_identity(self):
+        adapter = embedding_adapters.get_adapter("openai_compatible")
+        with (
+            patch.object(kb, "EMBEDDING_ADAPTER", adapter),
+            patch.object(kb, "EMBEDDING_ADAPTER_ID", "openai_compatible"),
+            patch.object(kb, "EMBEDDING_BASE_URL", "https://embeddings.example/v1"),
+            patch.object(kb, "EMBED_MODEL", "test-embedding-model"),
+        ):
+            health = kb.health()
+            capabilities = kb.service_capabilities()
+
+        self.assertEqual(
+            health["configured_embedding_identity"],
+            capabilities["pipelines"]["embeddings"]["identity"],
+        )
+        self.assertEqual(
+            capabilities["pipelines"]["embeddings"]["active_adapter"],
+            "openai_compatible",
+        )
+
     def test_health_reports_ready_when_retrieval_is_intentionally_disabled(self):
         with (
             patch.object(kb, "RETRIEVAL_ENABLED", False),
