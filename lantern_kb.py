@@ -58,6 +58,7 @@ import requests
 import retrieval_index
 import retrieval_fusion
 import structured_extraction
+import provider_adapters
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -122,6 +123,16 @@ DEFAULT_CONFIG = {
         "model_list_url": "",
         "embedding_model": "nomic-embed-text",
         "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
+    },
+    # Provider integrations are modular. The core chat API remains available
+    # when an optional adapter module is disabled.
+    "providers": {
+        "adapter": "ollama",
+        "modules": {
+            "chat_requests": True,
+            "model_discovery": True,
+            "multimodal": True,
+        },
     },
     "retrieval": {
         "chunk_size": 850,
@@ -1154,6 +1165,55 @@ MODEL_LIST_URL = _validated_http_url(
     "upstream.model_list_url",
     allow_empty=True,
 )
+
+_provider_settings = CONFIG.get("providers", {})
+if not isinstance(_provider_settings, dict):
+    raise RuntimeError("providers must be a configuration object.")
+PROVIDER_ADAPTER_ID = str(
+    os.getenv(
+        "LANTERN_KB_PROVIDER_ADAPTER",
+        _provider_settings.get("adapter", "ollama"),
+    )
+).strip()
+try:
+    PROVIDER_ADAPTER = provider_adapters.get_adapter(PROVIDER_ADAPTER_ID)
+except ValueError as exc:
+    raise RuntimeError(str(exc)) from exc
+
+_provider_modules = _provider_settings.get("modules", {})
+if not isinstance(_provider_modules, dict):
+    raise RuntimeError("providers.modules must be a configuration object.")
+
+
+def _provider_module_enabled(name: str, default: bool = True) -> bool:
+    env_name = f"LANTERN_KB_PROVIDER_{name.upper()}_ENABLED"
+    raw = os.getenv(env_name)
+    if raw is None:
+        raw = _provider_modules.get(name, default)
+    return _parse_boolean_value(raw, f"providers.modules.{name} ({env_name})")
+
+
+PROVIDER_CHAT_REQUESTS_ENABLED = _provider_module_enabled("chat_requests")
+PROVIDER_MODEL_DISCOVERY_ENABLED = _provider_module_enabled("model_discovery")
+PROVIDER_MULTIMODAL_ENABLED = _provider_module_enabled("multimodal")
+
+# Disabled optional modules fall back to the generic OpenAI-compatible
+# implementation rather than disabling the underlying client API.
+ACTIVE_CHAT_ADAPTER = (
+    PROVIDER_ADAPTER
+    if PROVIDER_CHAT_REQUESTS_ENABLED
+    else provider_adapters.GENERIC_ADAPTER
+)
+ACTIVE_MODEL_ADAPTER = (
+    PROVIDER_ADAPTER
+    if PROVIDER_MODEL_DISCOVERY_ENABLED
+    else provider_adapters.GENERIC_ADAPTER
+)
+ACTIVE_MULTIMODAL_ADAPTER = (
+    PROVIDER_ADAPTER
+    if PROVIDER_MULTIMODAL_ENABLED
+    else provider_adapters.GENERIC_ADAPTER
+)
 UPSTREAM_API_KEY = os.getenv("UPSTREAM_API_KEY", "").strip()
 # Optional client-to-proxy credential. Kept separate from upstream provider auth.
 # Never place either secret in lantern_kb.json.
@@ -1345,9 +1405,9 @@ IMAGE_MAX_TOTAL_BYTES = _validated_image_integer(
 )
 # PNG/JPEG/WebP are the conservative common denominator for the current
 # OpenAI-compatible vision adapters used by this service.
-VISION_IMAGE_MEDIA_TYPES = frozenset({
-    "image/png", "image/jpeg", "image/webp"
-})
+VISION_IMAGE_MEDIA_TYPES = frozenset(
+    PROVIDER_ADAPTER.multimodal_image_formats
+)
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
