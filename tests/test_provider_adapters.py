@@ -33,6 +33,36 @@ class ProviderAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Available adapters"):
             provider_adapters.get_adapter("not-installed")
 
+
+    def test_adapter_registration_is_explicit_and_scoped(self):
+        class ExampleExtension(provider_adapters.ProviderAdapter):
+            adapter_id = "example_extension"
+
+        extension = ExampleExtension()
+        with patch.dict(provider_adapters._ADAPTERS, {}, clear=False):
+            provider_adapters.register_adapter(extension)
+            self.assertIn(
+                "example_extension", provider_adapters.available_adapters()
+            )
+            self.assertIs(
+                provider_adapters.get_adapter("example_extension"), extension
+            )
+            with self.assertRaisesRegex(ValueError, "already registered"):
+                provider_adapters.register_adapter(extension)
+            with self.assertRaisesRegex(ValueError, "must use letters"):
+                provider_adapters.register_adapter(
+                    type("BadAdapter", (provider_adapters.ProviderAdapter,), {
+                        "adapter_id": "bad adapter"
+                    })()
+                )
+
+    def test_openai_base_url_with_v1_suffix_does_not_duplicate_path(self):
+        adapter = provider_adapters.get_adapter("openai_compatible")
+        self.assertEqual(
+            adapter.chat_completions_url("https://api.example/v1/"),
+            "https://api.example/v1/chat/completions",
+        )
+
     def test_ollama_adapter_preserves_legacy_routes_and_catalogue_format(self):
         adapter = provider_adapters.get_adapter("ollama")
         self.assertEqual(
@@ -58,6 +88,10 @@ class ProviderAdapterTests(unittest.TestCase):
 
     def test_openai_adapter_uses_standard_model_catalogue_and_parser(self):
         adapter = provider_adapters.get_adapter("openai_compatible")
+        self.assertEqual(
+            adapter.model_catalogue_url("https://api.example/"),
+            "https://api.example/v1/models",
+        )
         self.assertEqual(
             adapter.model_catalogue_url("https://api.example/v1/"),
             "https://api.example/v1/models",
