@@ -33,6 +33,9 @@ class ProviderAdapter:
     chat_completions_path = "/v1/chat/completions"
     model_catalogue_path = "/v1/models"
     multimodal_image_formats: tuple[str, ...] = ()
+    # Built-in chat adapters normally consume SSE. Native protocol adapters may
+    # set "ndjson" and translate one raw line at a time.
+    stream_format = "sse"
 
     @property
     def capabilities(self) -> AdapterCapabilities:
@@ -100,6 +103,20 @@ class ProviderAdapter:
     def translate_stream_event(self, event_lines: list[str]) -> list[str]:
         """Translate one complete SSE event into downstream OpenAI-compatible lines."""
         return list(event_lines)
+
+    def create_stream_state(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Create per-request state for adapters translating non-SSE streams."""
+        return {}
+
+    def translate_stream_line(
+        self, line: str, state: dict[str, Any]
+    ) -> list[str]:
+        """Translate one line from a non-SSE upstream stream."""
+        return [line] if line else [""]
+
+    def finish_stream(self, state: dict[str, Any]) -> list[str]:
+        """Emit any provider-specific final stream markers."""
+        return []
 
     def make_image_part(self, media_type: str, data: bytes) -> dict[str, Any]:
         """Encode a binary image as a provider-specific chat content part."""
