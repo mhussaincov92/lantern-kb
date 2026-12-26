@@ -48,11 +48,19 @@ class ProviderAdapter:
             multimodal_image_formats=self.multimodal_image_formats,
         )
 
+    @staticmethod
+    def _endpoint_url(base_url: str, path: str) -> str:
+        """Join provider paths without duplicating an OpenAI '/v1' base prefix."""
+        base = base_url.rstrip("/")
+        if path.startswith("/v1/") and base.endswith("/v1"):
+            return base + path[3:]
+        return base + path
+
     def model_catalogue_url(self, base_url: str) -> str:
-        return base_url.rstrip("/") + self.model_catalogue_path
+        return self._endpoint_url(base_url, self.model_catalogue_path)
 
     def chat_completions_url(self, base_url: str) -> str:
-        return base_url.rstrip("/") + self.chat_completions_path
+        return self._endpoint_url(base_url, self.chat_completions_path)
 
     def extract_model_ids(self, payload: Mapping[str, Any]) -> list[str]:
         """Decode the standard OpenAI model-list response."""
@@ -181,6 +189,19 @@ _ADAPTERS: dict[str, ProviderAdapter] = {
 # The generic adapter is the safe fallback whenever an optional provider
 # module is switched off.
 GENERIC_ADAPTER = _ADAPTERS["openai_compatible"]
+
+
+def register_adapter(adapter: ProviderAdapter, *, replace: bool = False) -> None:
+    """Register an adapter implementation from an application extension module."""
+    adapter_id = str(getattr(adapter, "adapter_id", "")).strip().casefold()
+    if not adapter_id or any(
+        not (character.isalnum() or character in {"_", "-"})
+        for character in adapter_id
+    ):
+        raise ValueError("Provider adapter IDs must use letters, digits, '_' or '-'.")
+    if adapter_id in _ADAPTERS and not replace:
+        raise ValueError(f"Provider adapter '{adapter_id}' is already registered.")
+    _ADAPTERS[adapter_id] = adapter
 
 
 def available_adapters() -> tuple[str, ...]:
