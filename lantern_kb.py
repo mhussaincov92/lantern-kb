@@ -2239,6 +2239,86 @@ def read_only_database() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+def load_image_asset(content_hash: str) -> dict | None:
+    """Load and integrity-check one durable image BLOB by its SHA-256 address."""
+    digest = str(content_hash).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("Image asset identifier must be a 64-character SHA-256 hex digest.")
+
+    with read_only_database() as db:
+        row = db.execute(
+            """
+            SELECT content_hash, media_type, byte_size, data
+            FROM image_assets
+            WHERE content_hash = ?
+            """,
+            (digest,),
+        ).fetchone()
+
+    if row is None:
+        return None
+    data = bytes(row["data"])
+    if len(data) != int(row["byte_size"]):
+        raise sqlite3.DatabaseError("Stored image asset byte length does not match its metadata.")
+    if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest):
+        raise sqlite3.DatabaseError("Stored image asset failed its SHA-256 integrity check.")
+    return {
+        "content_hash": digest,
+        "media_type": row["media_type"],
+        "byte_size": len(data),
+        "data": data,
+    }
+
+
+def list_document_image_occurrences(document_id: int) -> list[dict]:
+    """Return occurrence metadata without loading image BLOBs into memory."""
+    with read_only_database() as db:
+        rows = db.execute(
+            """
+            SELECT
+                io.id, io.document_id, ia.content_hash, ia.media_type,
+                ia.byte_size, io.source_path, io.source_member, io.block_index,
+                io.text_start_offset, io.text_end_offset, io.location,
+                io.section, io.alt_text, io.caption, io.context_text,
+                io.association_method, io.imported_at
+            FROM image_occurrences AS io
+            JOIN image_assets AS ia ON ia.id = io.asset_id
+            WHERE io.document_id = ?
+            ORDER BY io.block_index, io.id
+            """,
+            (int(document_id),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_image_occurrences_for_chunk(
+    document_id: int,
+    start_offset: int,
+    end_offset: int,
+) -> list[dict]:
+    """Find images whose serialized markers overlap one durable text chunk."""
+    if start_offset < 0 or end_offset < start_offset:
+        raise ValueError("Chunk offsets must be non-negative and ordered.")
+    with read_only_database() as db:
+        rows = db.execute(
+            """
+            SELECT
+                io.id, io.document_id, ia.content_hash, ia.media_type,
+                ia.byte_size, io.location, io.section, io.alt_text,
+                io.caption, io.context_text, io.source_member,
+                io.text_start_offset, io.text_end_offset, io.association_method
+            FROM image_occurrences AS io
+            JOIN image_assets AS ia ON ia.id = io.asset_id
+            WHERE io.document_id = ?
+              AND io.text_start_offset < ?
+              AND io.text_end_offset > ?
+            ORDER BY io.block_index, io.id
+            """,
+            (int(document_id), int(end_offset), int(start_offset)),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def initialise_database() -> None:
     with database() as db:
         db.execute("PRAGMA journal_mode = WAL")
@@ -3885,6 +3965,103 @@ def _ensure_document_chunks(
         )
 
     return (written > 0 or pruned, written, chunk_failures, dim_ref)
+
+
+def _store_image_extraction(
+    db: sqlite3.Connection,
+    *,
+    document_id: int,
+    source_path: str,
+    assets: tuple[structured_extraction.ImageAsset, ...],
+    occurrences: tuple[structured_extraction.SerializedImageOccurrence, ...],
+) -> tuple[int, int]:
+    """Atomically persist unique image bytes and every source-specific occurrence."""
+    asset_ids: dict[str, int] = {}
+    new_assets = 0
+    new_occurrences = 0
+
+    for asset in assets:
+        digest = hashlib.sha256(asset.data).hexdigest()
+        if not hmac.compare_digest(digest, asset.asset_id):
+            raise ValueError("Image asset content hash does not match its bytes.")
+        if not asset.media_type.startswith("image/"):
+            raise ValueError("Image asset has an invalid media type.")
+        db.execute(
+            """
+            INSERT OR IGNORE INTO image_assets
+                (content_hash, media_type, byte_size, data)
+            VALUES (?, ?, ?, ?)
+            """,
+            (digest, asset.media_type, len(asset.data), sqlite3.Binary(asset.data)),
+        )
+        row = db.execute(
+            """
+            SELECT id, media_type, byte_size
+            FROM image_assets
+            WHERE content_hash = ?
+            """,
+            (digest,),
+        ).fetchone()
+        if row is None:
+            raise sqlite3.DatabaseError("Image asset insert did not produce a row.")
+        if int(row["byte_size"]) != len(asset.data):
+            raise sqlite3.DatabaseError("Existing image asset hash has an inconsistent byte length.")
+        if row["media_type"] != asset.media_type:
+            raise sqlite3.DatabaseError("Existing image asset hash has an inconsistent media type.")
+        asset_ids[digest] = int(row["id"])
+        new_assets += max(0, int(db.execute("SELECT changes()").fetchone()[0]))
+
+    for occurrence in occurrences:
+        block = occurrence.block
+        asset_id = asset_ids.get(block.asset_id)
+        if asset_id is None:
+            continue
+        if not (
+            0 <= occurrence.start_offset <= occurrence.end_offset
+            and occurrence.end_offset <= 256 * 1024 * 1024
+        ):
+            raise ValueError("Image occurrence has invalid serialized text offsets.")
+
+        location = block.location[:2000]
+        section = block.section[:1000]
+        context = block.context_text[:8000]
+        alt_text = block.alt_text[:2000]
+        caption = block.caption[:4000]
+        method = (
+            "pdf-page-resource" if location.startswith("PDF page ")
+            else "epub-chapter-flow" if location.startswith("EPUB chapter ")
+            else "docx-source-order" if location.startswith(("paragraph ", "table ", "section "))
+            else "standalone-or-source-order"
+        )
+
+        cursor = db.execute(
+            """
+            INSERT OR IGNORE INTO image_occurrences (
+                document_id, asset_id, source_path, source_member, block_index,
+                text_start_offset, text_end_offset, location, section,
+                alt_text, caption, context_text, association_method
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                document_id,
+                asset_id,
+                source_path,
+                block.source_member[:2000],
+                occurrence.block_index,
+                occurrence.start_offset,
+                occurrence.end_offset,
+                location,
+                section,
+                alt_text,
+                caption,
+                context,
+                method,
+            ),
+        )
+        new_occurrences += max(0, cursor.rowcount)
+
+    return new_assets, new_occurrences
 
 
 def import_documents(
