@@ -2516,7 +2516,7 @@ def extract_file_text(path: Path) -> str:
         return _read_bounded_text_file(path, "utf-8")
 
     if extension == ".md":
-        source = _read_bounded_text_file(path, "utf-8")
+        source = _read_bounded_text_file(path, "utf-8-sig")
         return structured_extraction.serialize_extraction(
             structured_extraction.extract_markdown(source),
             max_bytes=MAX_EXTRACTED_TEXT_BYTES,
