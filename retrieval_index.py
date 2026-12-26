@@ -2,7 +2,8 @@
 
 SQLite documents/chunks remain authoritative. This module owns only the
 lexical side index and its restartable build state; it never reads source files
-or contacts an embedding provider.
+or contacts an embedding provider. Its `embedding_model` key is the caller's
+persistent embedding-space identity, not a provider request/model name.
 """
 
 from __future__ import annotations
@@ -168,6 +169,7 @@ def get_status(connection_factory: Callable[[], object]) -> dict[str, object] | 
             return {
                 "index_version": int(row["index_version"]),
                 "embedding_model": str(row["embedding_model"]),
+                "embedding_identity": str(row["embedding_model"]),
                 "status": str(row["status"]),
                 "last_chunk_id": int(row["last_chunk_id"]),
                 "indexed_rows": int(row["indexed_rows"]),

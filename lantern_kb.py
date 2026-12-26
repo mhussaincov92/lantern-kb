@@ -57,6 +57,7 @@ import numpy as np
 import requests
 import retrieval_index
 import retrieval_fusion
+import embedding_identity as embedding_identity_module
 import structured_extraction
 import provider_adapters
 import reranking_adapters
@@ -1335,6 +1336,33 @@ EMBEDDING_MODEL = (
     or EMBED_MODEL
 )
 EMBED_MODEL = EMBEDDING_MODEL
+
+
+def _current_embedding_identity() -> str:
+    """Return a secret-free namespace for the configured embedding space.
+
+    The legacy Ollama endpoint keeps its historical model-only key so existing
+    installations can continue using their already-persisted vectors. Any other
+    adapter or embedding endpoint receives a versioned provider/endpoint/model
+    identity, preventing vectors from one service being reused by another.
+    """
+    endpoint_url = EMBEDDING_ADAPTER.embedding_url(EMBEDDING_BASE_URL)
+    if EMBEDDING_ADAPTER.adapter_id == "ollama_legacy":
+        legacy_endpoint = embedding_adapters.get_adapter(
+            "ollama_legacy"
+        ).embedding_url(OLLAMA_URL)
+        if (
+            embedding_identity_module.canonical_endpoint_url(endpoint_url)
+            == embedding_identity_module.canonical_endpoint_url(legacy_endpoint)
+        ):
+            return EMBED_MODEL
+    return embedding_identity_module.build_embedding_identity(
+        EMBEDDING_ADAPTER.adapter_id,
+        endpoint_url,
+        EMBED_MODEL,
+    )
+
+
 RETRIEVAL_ENABLED = _boolean_setting(
     "retrieval", "enabled", "LANTERN_KB_RETRIEVAL_ENABLED", True
 )
@@ -2195,7 +2223,7 @@ async def app_lifespan(application: FastAPI):
             initialise_database()
             if RETRIEVAL_ENABLED and EMBEDDING_QUERY_ENABLED:
                 try:
-                    rebuild_and_publish_cache(EMBED_MODEL)
+                    rebuild_and_publish_cache(_current_embedding_identity())
                 except Exception as exc:
                     err = f"Initial cache load failed: {exc}"
                     record_cache_error(err)
@@ -2205,7 +2233,7 @@ async def app_lifespan(application: FastAPI):
             if HYBRID_RETRIEVAL_ENABLED and RETRIEVAL_ENABLED:
                 try:
                     index_result = await asyncio.to_thread(
-                        retrieval_index.ensure_index, database, EMBED_MODEL
+                        retrieval_index.ensure_index, database, _current_embedding_identity()
                     )
                     if index_result.get("status") != "ready":
                         log.warning(
@@ -2366,7 +2394,7 @@ def _uses_client_scoped_model_list(request: Request) -> bool:
 @dataclass(frozen=True)
 class CacheGeneration:
     generation: int
-    embedding_model: str
+    embedding_model: str  # Legacy field name; value is the persistent embedding identity.
     matrix: np.ndarray              # Contiguous read-only float32 (N, D)
     chunk_ids: tuple[int, ...]
     document_ids: tuple[int, ...]
@@ -2377,6 +2405,11 @@ class CacheGeneration:
     row_count: int
     skipped_corrupt_rows: int
     built_at: str
+
+    @property
+    def embedding_identity(self) -> str:
+        """Qualified identity used for SQLite/cache matching."""
+        return self.embedding_model
 
 
 @dataclass
@@ -2627,7 +2660,7 @@ def initialise_database() -> None:
                 start_offset    INTEGER NOT NULL,
                 end_offset      INTEGER NOT NULL,
                 embedding       BLOB NOT NULL,
-                embedding_model TEXT NOT NULL,
+                embedding_model TEXT NOT NULL, -- stores embedding-space identity (legacy column name)
                 FOREIGN KEY(document_id) REFERENCES documents(id)
                     ON DELETE CASCADE,
                 UNIQUE(document_id, chunk_number, embedding_model)
@@ -3691,7 +3724,7 @@ def decode_and_normalize_blob(
 # Consistent-Snapshot In-Memory Cache Loader & Atomic Publication
 # ---------------------------------------------------------------------------
 
-def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
+def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
     """
     Construct a validated, immutable CacheGeneration from one consistent SQLite
     read transaction and atomically publish it.
@@ -3701,6 +3734,8 @@ def rebuild_and_publish_cache(model_name: str = EMBED_MODEL) -> CacheGeneration:
     valid and dimension-consistent; incomplete or corrupt data fails the
     generation rather than silently publishing a reduced search index.
     """
+    if model_name is None:
+        model_name = _current_embedding_identity()
     with _cache_build_lock:
         raise_if_shutting_down()
         with _publication_lock:
@@ -4705,7 +4740,7 @@ def import_documents(
                         document_id=doc_id,
                         filename=doc_row["filename"],
                         extracted_text=doc_row["extracted_text"],
-                        model_name=EMBED_MODEL,
+                        model_name=_current_embedding_identity(),
                         force=force,
                         reference_dim=reference_dim,
                     )
@@ -4743,7 +4778,7 @@ def import_documents(
         ).fetchone()["count"]
         chunk_count = db.execute(
             "SELECT COUNT(*) AS count FROM chunks WHERE embedding_model = ?",
-            (EMBED_MODEL,),
+            (_current_embedding_identity(),),
         ).fetchone()["count"]
     finally:
         db.close()
@@ -4804,11 +4839,11 @@ def _get_retrieval_cache() -> CacheGeneration | None:
         log.warning("Retrieval skipped: no active cache generation loaded.")
         return None
 
-    if cache_gen.embedding_model != EMBED_MODEL:
+    if cache_gen.embedding_identity != _current_embedding_identity():
         log.warning(
-            "Retrieval skipped: active cache model (%s) != configured EMBED_MODEL (%s).",
-            cache_gen.embedding_model,
-            EMBED_MODEL,
+            "Retrieval skipped: active embedding identity (%s) != configured identity (%s).",
+            cache_gen.embedding_identity,
+            _current_embedding_identity(),
         )
         return None
 
@@ -4916,7 +4951,7 @@ def _safe_lexical_candidates(clean_query: str) -> dict[str, object]:
     try:
         return retrieval_index.search_lexical_candidates(
             read_only_database,
-            EMBED_MODEL,
+            _current_embedding_identity(),
             clean_query,
             limit=HYBRID_LEXICAL_CANDIDATE_K,
             max_query_chars=HYBRID_LEXICAL_MAX_QUERY_CHARS,
@@ -5520,7 +5555,7 @@ def _log_startup_status() -> None:
         with database() as db:
             documents = int(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
             chunks = int(db.execute(
-                "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?", (EMBED_MODEL,)
+                "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?", (_current_embedding_identity(),)
             ).fetchone()[0])
     except sqlite3.Error:
         # Keep lifespan usable in isolated lifecycle tests that replace the
@@ -5528,7 +5563,7 @@ def _log_startup_status() -> None:
         documents = chunks = -1
         log.debug("Startup summary could not read corpus counts", exc_info=True)
     cache_gen, dirty, _last_error = get_active_cache()
-    cache_ready = cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL and not dirty
+    cache_ready = cache_gen is not None and cache_gen.embedding_identity == _current_embedding_identity() and not dirty
     roots = _document_source_roots()
     storage = _database_storage_metrics()
 
@@ -5581,12 +5616,12 @@ def health() -> dict:
         documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         chunks = db.execute(
             "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?",
-            (EMBED_MODEL,),
+            (_current_embedding_identity(),),
         ).fetchone()[0]
 
     cache_gen, dirty, last_error = get_active_cache()
     model_matches = (
-        cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+        cache_gen is not None and cache_gen.embedding_identity == _current_embedding_identity()
     )
     cache_ready = (
         cache_gen is not None
@@ -5637,7 +5672,9 @@ def health() -> dict:
         "cache_ready": cache_ready,
         "cache_generation": cache_gen.generation if cache_gen else None,
         "cache_model": cache_gen.embedding_model if cache_gen else None,
+        "cache_embedding_identity": cache_gen.embedding_identity if cache_gen else None,
         "configured_embed_model": EMBED_MODEL,
+        "configured_embedding_identity": _current_embedding_identity(),
         "cache_dimension": cache_gen.dimension if cache_gen else None,
         "cached_rows": cached_rows,
         "cache_matrix_bytes": cache_matrix_bytes,
@@ -6086,11 +6123,11 @@ def _execute_reindex(
                 force
                 or dirty
                 or cache_gen is None
-                or cache_gen.embedding_model != EMBED_MODEL
+                or cache_gen.embedding_identity != _current_embedding_identity()
             )
             if needs_rebuild:
                 try:
-                    rebuild_and_publish_cache(EMBED_MODEL)
+                    rebuild_and_publish_cache(_current_embedding_identity())
                     published = True
                 except Exception:
                     err = "Cache is not ready; see local LanternKB logs for details."
@@ -6099,7 +6136,7 @@ def _execute_reindex(
                     ingest_result["cache_error"] = err
 
         cache_gen, dirty, last_error = get_active_cache()
-        model_matches = cache_gen is not None and cache_gen.embedding_model == EMBED_MODEL
+        model_matches = cache_gen is not None and cache_gen.embedding_identity == _current_embedding_identity()
         cache_ready = cache_gen is not None and model_matches and not dirty
         ingest_result.update({
             "cache_published": published,
@@ -6119,7 +6156,7 @@ def _execute_reindex(
                         "status": "not_built"
                     }
                 else:
-                    index_result = retrieval_index.ensure_index(database, EMBED_MODEL)
+                    index_result = retrieval_index.ensure_index(database, _current_embedding_identity())
                 ingest_result["retrieval_index"] = {
                     "status": index_result.get("status", "unknown"),
                     "indexed_rows": index_result.get("indexed_rows"),
@@ -6371,6 +6408,7 @@ def service_capabilities() -> dict:
                 "adapter": EMBEDDING_ADAPTER_ID,
                 "available_adapters": list(embedding_adapters.available_adapters()),
                 "model": EMBED_MODEL,
+                "identity": _current_embedding_identity(),
             },
             "retrieval": {
                 "enabled": RETRIEVAL_ENABLED,

@@ -182,7 +182,7 @@ Configure it independently of the chat, model-discovery, and embedding providers
 
 Use `LANTERN_KB_RERANKING_ENABLED` and `LANTERN_KB_RERANKING_ADAPTER` as environment overrides. When disabled, hybrid retrieval keeps semantic rank order without invoking a reranker. If a selected reranker fails or returns an invalid/invented/duplicate passage, Lantern-KB logs the failure and falls back to semantic candidates rather than breaking chat retrieval. Implement `RerankingAdapter` and register it with `reranking_adapters.register_adapter()` to add another reranking strategy. The active reranker and available adapters are reported by `GET /v1/capabilities` and `GET /health`.
 
-These switches do not delete imported documents, image assets, existing embeddings, or SQLite knowledge. Turning a pipeline off pauses that work; turning it back on lets the normal scan/reindex process resume. Changing embedding models still creates a separate model-keyed vector set, preserving older vectors.
+These switches do not delete imported documents, image assets, existing embeddings, or SQLite knowledge. Turning a pipeline off pauses that work; turning it back on lets the normal scan/reindex process resume. Persisted vector rows are scoped by an embedding-space identity derived from the adapter, effective endpoint, and model. The historical `ollama_legacy` endpoint retains its existing model-only key for compatibility; selecting another adapter or endpoint creates a separate vector set and backfills from the SQLite document text. Older vectors are retained rather than overwritten or deleted.
 
 
 

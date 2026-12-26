@@ -572,6 +572,76 @@ class CacheGenerationTests(unittest.TestCase):
             "Knowledge must survive an embedding model change and source removal.",
         )
 
+    def test_embedding_provider_switch_with_same_model_uses_distinct_persistent_identity(self):
+        docs_dir = Path(self.temp_dir.name) / "docs"
+        docs_dir.mkdir()
+        source = docs_dir / "provider-switch.txt"
+        source.write_text(
+            "Provider identity must prevent reuse of another service's vectors.",
+            encoding="utf-8",
+        )
+
+        first_vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        second_vector = np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+        legacy_adapter = kb.embedding_adapters.get_adapter("ollama_legacy")
+        openai_adapter = kb.embedding_adapters.get_adapter("openai_compatible")
+
+        with (
+            patch.object(kb, "DOCS_DIR", docs_dir),
+            patch.object(kb, "EMBEDDING_ADAPTER", legacy_adapter),
+            patch.object(kb, "EMBEDDING_BASE_URL", kb.OLLAMA_URL),
+            patch.object(kb, "EMBED_MODEL", "shared-model"),
+            patch.object(kb, "embed_text", return_value=first_vector),
+        ):
+            legacy_identity = kb._current_embedding_identity()
+            first = kb.import_documents()
+
+        self.assertEqual(first["new_documents"], 1)
+        self.assertEqual(first["searchable_chunks"], 1)
+        source.unlink()
+
+        with (
+            patch.object(kb, "DOCS_DIR", docs_dir),
+            patch.object(kb, "EMBEDDING_ADAPTER", openai_adapter),
+            patch.object(kb, "EMBEDDING_BASE_URL", "https://embeddings.example/v1"),
+            patch.object(kb, "EMBED_MODEL", "shared-model"),
+            patch.object(kb, "embed_text", return_value=second_vector),
+        ):
+            openai_identity = kb._current_embedding_identity()
+            self.assertNotEqual(legacy_identity, openai_identity)
+            switched = kb.import_documents()
+            self.assertEqual(switched["new_documents"], 0)
+            self.assertEqual(switched["backfilled_documents"], 1)
+            self.assertEqual(switched["backfilled_chunks"], 1)
+            self.assertEqual(switched["searchable_chunks"], 1)
+
+            generation = kb.rebuild_and_publish_cache()
+            health = kb.health()
+
+        self.assertEqual(generation.embedding_model, openai_identity)
+        self.assertEqual(generation.embedding_identity, openai_identity)
+        self.assertEqual(generation.row_count, 1)
+        self.assertEqual(health["configured_embed_model"], "shared-model")
+        self.assertEqual(health["configured_embedding_identity"], openai_identity)
+        self.assertEqual(health["cache_embedding_identity"], openai_identity)
+        with kb.database() as db:
+            counts = {
+                row["embedding_model"]: int(row["count"])
+                for row in db.execute(
+                    "SELECT embedding_model, COUNT(*) AS count "
+                    "FROM chunks GROUP BY embedding_model"
+                )
+            }
+            document = db.execute(
+                "SELECT extracted_text FROM documents"
+            ).fetchone()
+
+        self.assertEqual(counts, {legacy_identity: 1, openai_identity: 1})
+        self.assertEqual(
+            document["extracted_text"],
+            "Provider identity must prevent reuse of another service's vectors.",
+        )
+
     def test_orphaned_chunk_fails_cache_generation(self):
         # sqlite3.Connection's context manager commits/rolls back but does
         # not close the connection. Explicitly close it so Windows can remove
