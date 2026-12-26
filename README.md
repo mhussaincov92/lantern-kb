@@ -71,7 +71,7 @@ Enable it in `lantern_kb.json`:
 }
 ```
 
-Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the asset route returns 404. Configure `LANTERN_KB_API_KEY` when clients need an API credential, and keep the service behind a trusted network boundary. The same proxy authentication middleware applies to the capability and asset routes as to the core API.
+Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the asset route returns 404. Set `LANTERN_KB_API_KEY` when clients need a credential; clients send it as a Bearer token. The same proxy authentication middleware applies to the capability and asset routes as to the core API. Without a configured key, keep the service behind a trusted network boundary.
 
 ### Optional multimodal retrieval
 
