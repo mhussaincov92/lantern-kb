@@ -136,13 +136,23 @@ DEFAULT_CONFIG = {
             "multimodal": True,
         },
     },
+    "embeddings": {
+        "enabled": True,
+        "adapter": "ollama_legacy",
+        "base_url": "",
+        "model": "",
+        "indexing_enabled": True,
+        "query_enabled": True,
+    },
     "retrieval": {
+        "enabled": True,
         "chunk_size": 850,
         "chunk_step": 700,
         "max_cache_mb": 512,
         "minimum_similarity": 0.42,
         "top_k": 5,
         "embedding_retries": 3,
+        "enabled": True,
         "retry_backoff_seconds": 1.0,
         "embedding_commit_batch_size": 4,
         "hybrid": {
@@ -480,7 +490,7 @@ def _validate_config_object(loaded, source_path: Path) -> dict:
         )
     for section in (
         "paths", "server", "ingestion", "maintenance", "upstream",
-        "providers", "retrieval", "timeouts", "logging",
+        "providers", "embeddings", "retrieval", "timeouts", "logging",
     ):
         if section in loaded and not isinstance(loaded[section], dict):
             raise RuntimeError(
