@@ -52,7 +52,7 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.ref == 'refs/heads/feature/hybrid-retrieval' || github.ref == 'refs/heads/feature/table-aware-ingestion' || github.ref == 'refs/heads/feature/durable-image-ingestion' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.ref == 'refs/heads/feature/hybrid-retrieval' || github.ref == 'refs/heads/feature/table-aware-ingestion' || github.ref == 'refs/heads/feature/durable-image-ingestion' || github.ref == 'refs/heads/feature/generic-client-capabilities' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: windows-tests
     steps:
