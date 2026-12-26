@@ -89,6 +89,10 @@ class ProviderAdapter:
                 seen.add(name)
         return models
 
+    def build_auth_headers(self, api_key: str) -> dict[str, str]:
+        """Build provider-specific upstream authentication headers."""
+        return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
     def prepare_chat_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Translate the public chat request into this provider's request body."""
         return dict(payload)
