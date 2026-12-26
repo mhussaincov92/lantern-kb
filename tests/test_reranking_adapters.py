@@ -114,6 +114,22 @@ class RerankingAdapterTests(unittest.TestCase):
         self.assertIs(adapter.call[1]["lexical"], lexical)
         self.assertEqual(adapter.call[2:], (7, 41))
 
+    def test_builtin_rrf_preserves_stable_hybrid_log_label(self):
+        adapter = reranking_adapters.get_adapter("reciprocal_rank_fusion")
+        with (
+            patch.object(kb, "RERANKING_ENABLED", True),
+            patch.object(kb, "ACTIVE_RERANKING_ADAPTER", adapter),
+            patch.object(kb, "HYBRID_FUSED_CANDIDATE_K", 10),
+        ):
+            ranked, name = kb._rerank_candidate_sets(
+                "query text",
+                [candidate(1, score=0.95)],
+                [candidate(2, bm25_score=-2.5)],
+            )
+
+        self.assertTrue(ranked)
+        self.assertEqual(name, "Hybrid RRF")
+
     def test_disabled_reranking_skips_adapter_and_keeps_semantic_order(self):
         class MustNotRun:
             adapter_id = "must_not_run"

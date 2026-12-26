@@ -5137,7 +5137,13 @@ def _rerank_candidate_sets(
             selected.append(merged)
             if len(selected) >= limit:
                 break
-        return selected, f"Hybrid {ACTIVE_RERANKING_ADAPTER.adapter_id}"
+        adapter_id = ACTIVE_RERANKING_ADAPTER.adapter_id
+        # Preserve the historical package/diagnostic label for the built-in
+        # reciprocal-rank-fusion adapter while keeping extension labels distinct.
+        ranking_label = (
+            "RRF" if adapter_id == "reciprocal_rank_fusion" else adapter_id
+        )
+        return selected, f"Hybrid {ranking_label}"
     except Exception as exc:
         log.warning(
             "Reranking adapter failed (%s); falling back to semantic ranking.",
