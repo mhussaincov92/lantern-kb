@@ -23,7 +23,7 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_docx_paragraphs_are_emitted_before_tables_even_when_interleaved(self):
+    def test_docx_paragraphs_and_tables_keep_source_reading_order(self):
         source = self.root / "reading-order.docx"
         document = DocxDocument()
         document.add_paragraph("PARAGRAPH_BEFORE_TABLE")
@@ -35,10 +35,10 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
         before = extracted.index("PARAGRAPH_BEFORE_TABLE")
         after = extracted.index("PARAGRAPH_AFTER_TABLE")
         middle = extracted.index("TABLE_IN_MIDDLE")
-        self.assertLess(before, after)
-        self.assertLess(after, middle)
+        self.assertLess(before, middle)
+        self.assertLess(middle, after)
 
-    def test_docx_empty_table_cells_are_removed_and_shift_column_meaning(self):
+    def test_docx_empty_table_cells_keep_their_column_positions(self):
         source = self.root / "empty-cell.docx"
         document = DocxDocument()
         table = document.add_table(rows=1, cols=3)
@@ -47,8 +47,10 @@ class IngestionBaselineCharacterizationTests(unittest.TestCase):
         table.cell(0, 2).text = "RIGHT_VALUE"
         document.save(source)
         extracted = kb.extract_file_text(source)
-        self.assertIn("LEFT_VALUE | RIGHT_VALUE", extracted)
-        self.assertNotIn("LEFT_VALUE |  | RIGHT_VALUE", extracted)
+        self.assertIn(
+            '"Column 1"="LEFT_VALUE" | "Column 2"="" | "Column 3"="RIGHT_VALUE"',
+            extracted,
+        )
 
     def test_html_table_text_has_no_header_to_value_serialization(self):
         source = self.root / "table.html"
