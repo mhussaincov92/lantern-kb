@@ -2117,15 +2117,16 @@ async def app_lifespan(application: FastAPI):
             application.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
             application.state.chat_semaphore_loop = asyncio.get_running_loop()
             initialise_database()
-            try:
-                rebuild_and_publish_cache(EMBED_MODEL)
-            except Exception as exc:
-                err = f"Initial cache load failed: {exc}"
-                record_cache_error(err)
-                log.exception(
-                    "Initial cache load failed; retrieval unavailable until valid cache is built."
-                )
-            if HYBRID_RETRIEVAL_ENABLED:
+            if EMBEDDING_QUERY_ENABLED:
+                try:
+                    rebuild_and_publish_cache(EMBED_MODEL)
+                except Exception as exc:
+                    err = f"Initial cache load failed: {exc}"
+                    record_cache_error(err)
+                    log.exception(
+                        "Initial cache load failed; retrieval unavailable until valid cache is built."
+                    )
+            if HYBRID_RETRIEVAL_ENABLED and RETRIEVAL_ENABLED:
                 try:
                     index_result = await asyncio.to_thread(
                         retrieval_index.ensure_index, database, EMBED_MODEL
@@ -3477,7 +3478,7 @@ async def embed_text_async(
     text: str,
     client: httpx.AsyncClient,
     timeout: float = QUERY_EMBED_TIMEOUT,
- ) -> np.ndarray:
+) -> np.ndarray:
     """Generate a query embedding without occupying a worker thread."""
     if not EMBEDDINGS_ENABLED or not EMBEDDING_QUERY_ENABLED:
         raise RuntimeError("Query embedding is disabled.")
@@ -4591,8 +4592,12 @@ def import_documents(
         # Iterate the documents cursor instead of materialising every
         # extracted_text value in one list. This keeps backfill memory bounded
         # by the current document rather than the total knowledge-base size.
-        docs_to_check = db.execute(
-            "SELECT id, filename, extracted_text FROM documents ORDER BY id"
+        docs_to_check = (
+            db.execute(
+                "SELECT id, filename, extracted_text FROM documents ORDER BY id"
+            )
+            if EMBEDDING_INDEXING_ENABLED
+            else ()
         )
 
         reference_dim: int | None = None
@@ -5015,7 +5020,15 @@ def retrieve(
 ) -> tuple[str, int | None]:
     """Synchronous retrieval retained for offline callers and legacy tests."""
     clean_query = query.replace("/no_think", "").strip()
-    if len(clean_query) < 3:
+    if not RETRIEVAL_ENABLED or len(clean_query) < 3:
+        return "", None
+
+    if not EMBEDDING_QUERY_ENABLED:
+        if HYBRID_RETRIEVAL_ENABLED:
+            lexical_result = _safe_lexical_candidates(clean_query)
+            return _format_lexical_only_result(
+                lexical_result, top_k=top_k
+            )
         return "", None
 
     cache_gen = _get_retrieval_cache()
@@ -5065,7 +5078,19 @@ async def retrieve_async(
 ) -> tuple[str, int | None]:
     """Cancellable query embedding followed by off-thread local vector search."""
     clean_query = query.replace("/no_think", "").strip()
-    if len(clean_query) < 3:
+    if not RETRIEVAL_ENABLED or len(clean_query) < 3:
+        return "", None
+
+    if not EMBEDDING_QUERY_ENABLED:
+        if HYBRID_RETRIEVAL_ENABLED:
+            lexical_result = await asyncio.to_thread(
+                _safe_lexical_candidates, clean_query
+            )
+            return await asyncio.to_thread(
+                _format_lexical_only_result,
+                lexical_result,
+                top_k=top_k,
+            )
         return "", None
 
     cache_gen = _get_retrieval_cache()
@@ -5870,7 +5895,7 @@ def _execute_reindex(
             )
         else:
             cache_gen, dirty, _err = get_active_cache()
-            needs_rebuild = (
+            needs_rebuild = EMBEDDING_QUERY_ENABLED and (
                 force
                 or dirty
                 or cache_gen is None
@@ -5900,7 +5925,7 @@ def _execute_reindex(
         if last_error and "cache_error" not in ingest_result:
             ingest_result["cache_error"] = "Cache is not ready; see local LanternKB logs for details."
 
-        if HYBRID_RETRIEVAL_ENABLED:
+        if HYBRID_RETRIEVAL_ENABLED and RETRIEVAL_ENABLED:
             try:
                 if indexing_incomplete:
                     index_result = retrieval_index.get_status(database) or {
