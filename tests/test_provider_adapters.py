@@ -4,6 +4,7 @@ import asyncio
 import base64
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -203,6 +204,46 @@ class ProviderAdapterTests(unittest.TestCase):
             self.assertFalse(kb._provider_module_enabled("chat_requests"))
             self.assertTrue(kb._provider_module_enabled("model_discovery"))
             self.assertFalse(kb._provider_module_enabled("multimodal"))
+
+
+    def test_provider_adapter_owns_auth_header_format_but_not_proxy_secret(self):
+        class ApiKeyHeaderAdapter(provider_adapters.OpenAICompatibleAdapter):
+            adapter_id = "api_key_header_test"
+
+            def build_auth_headers(self, api_key):
+                return {"x-api-key": api_key} if api_key else {}
+
+        adapter = ApiKeyHeaderAdapter()
+        request = SimpleNamespace(headers={
+            "authorization": "Bearer client-upstream-token"
+        })
+        with (
+            patch.object(kb, "ACTIVE_CHAT_ADAPTER", adapter),
+            patch.object(kb, "UPSTREAM_API_KEY", "server-upstream-key"),
+            patch.object(kb, "PROXY_API_KEY", ""),
+        ):
+            server_headers = kb._upstream_auth_headers(request, "chat")
+        self.assertEqual(server_headers, {"x-api-key": "server-upstream-key"})
+
+        with (
+            patch.object(kb, "ACTIVE_CHAT_ADAPTER", adapter),
+            patch.object(kb, "UPSTREAM_API_KEY", ""),
+            patch.object(kb, "PROXY_API_KEY", "proxy-only-secret"),
+        ):
+            proxy_headers = kb._upstream_auth_headers(request, "chat")
+        self.assertIsNone(proxy_headers)
+
+        with (
+            patch.object(kb, "ACTIVE_CHAT_ADAPTER", adapter),
+            patch.object(kb, "UPSTREAM_API_KEY", ""),
+            patch.object(kb, "PROXY_API_KEY", ""),
+            patch.object(kb, "CHAT_COMPLETIONS_URL", "https://provider.example/chat"),
+            patch.object(kb, "UPSTREAM_BASE_URL_EXPLICIT", False),
+        ):
+            client_headers = kb._upstream_auth_headers(request, "chat")
+        self.assertEqual(
+            client_headers, {"x-api-key": "client-upstream-token"}
+        )
 
     def test_environment_toggle_overrides_json_module_value(self):
         with (
