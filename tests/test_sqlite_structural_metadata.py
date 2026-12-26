@@ -55,7 +55,8 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         legacy_path = self.root / "old-schema.sqlite3"
         image_bytes = b"legacy image bytes"
         image_hash = hashlib.sha256(image_bytes).hexdigest()
-        with sqlite3.connect(legacy_path) as legacy:
+        legacy = sqlite3.connect(legacy_path)
+        try:
             legacy.executescript(
                 """
                 CREATE TABLE documents (
@@ -156,6 +157,8 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 (str(self.root / "old.txt"),),
             )
             legacy.execute("PRAGMA user_version = 2")
+        finally:
+            legacy.close()
 
         kb.DATABASE_FILE = legacy_path
         kb.initialise_database()
@@ -202,7 +205,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             "The table is followed by this sentence.\n"
         )
         path.write_text(source, encoding="utf-8")
-        source_digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        source_digest = hashlib.sha256(path.read_bytes()).hexdigest()
 
         imported = self.import_documents()
         self.assertEqual(imported["new_documents"], 1)
