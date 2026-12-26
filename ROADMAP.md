@@ -1,10 +1,10 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priority 1 (adapter modularity) is complete on the development branch; Priority 2 (structured extraction) has an implemented foundation but remains incomplete.
+> **Status:** Active roadmap. Priority 1 (fix packaged hybrid retrieval test) is complete on `feature/native-pipeline-adapters`; Priority 2 (finish structured extraction) remains incomplete and is the next priority.
 >
 > **Status date:** 2026-12-26.
 >
-> **Current development branch:** `feature/native-pipeline-adapters`, commit `2ae145699e6aa8dbf68d3390f11d82aa641e7637`.
+> **Current implementation baseline:** `feature/native-pipeline-adapters`, commit `2ae145699e6aa8dbf68d3390f11d82aa641e7637` (subsequent commits on this branch are documentation-only).
 >
 > **Latest verified CI:** GitHub Actions run [#384](https://github.com/mhussaincov92/lantern-kb/actions/runs/52003788260) — 385 Windows tests, 9/9 provider-combination jobs, and the Windows packaged integration job all passed.
 >
@@ -42,18 +42,18 @@ Do table-aware extraction before OCR. OCR is a separate, later workstream. Do no
 
 ## 2.1 Eight-priority delivery order
 
-The original roadmap file on the documentation branch contained nine executive decisions and ten implementation phases, rather than a separate eight-row priority table. This branch-level tracker preserves that detailed plan unchanged and provides the requested eight-priority delivery view: Priority 1 is adapter modularity and Priority 2 is structured extraction, followed by the remaining work grouped in the same order as the existing detailed phases.
+The agreed eight-priority delivery order is authoritative. The original nine-step executive decision plan in Section 2 and the ten-phase technical plan later in this document are retained as supporting engineering guidance; they must not rename, reorder, regroup, or redefine these eight priorities.
 
-1. **Provider/adapter modularity and independent pipeline contracts — COMPLETE on the development branch only.** All seven adapter stages are implemented and verified by CI run #384. This is not merged into `main` and is not released.
-2. **Structured extraction contract and deterministic serialization — PARTIAL; next priority, not complete.** The structured extraction model, serializer, importer integration, and format-specific parsing foundation exist. The full contract, generic block persistence, profile-aware reprocessing, and complete acceptance coverage remain outstanding. See Section 3.3.
-3. **Table-aware extraction across DOCX, HTML, CSV, and Markdown — PARTIAL.** The current branch already handles the principal table semantics and has focused fixtures; broader edge-case parity, provenance and acceptance work remains.
-4. **Persisted structural metadata, extraction profiles, and safe reprocessing — NOT COMPLETE.** Image-specific assets/occurrences are persisted today, but generic document blocks and a complete extraction-profile fingerprint are not.
-5. **Structure-aware chunking and retrieval — NOT STARTED.** Current chunks still use character windows and offsets; table-row boundaries are not persisted or used to keep rows intact.
-6. **Native PDF table extraction — PARTIAL FOUNDATION.** The current implementation conservatively recognises repeated aligned native-text rows. A measured, representative PDF-table implementation and multi-page continuity work remain.
-7. **Local/offline OCR for scanned PDFs and standalone images, followed later by mixed-page OCR — NOT STARTED.** Image bytes and provenance can be retained; there is no OCR engine invocation or bundled OCR runtime yet.
-8. **Windows portability, packaged acceptance, and release certification — PARTIAL.** The current branch passes its Windows one-file build, package ingestion/restart, and updater-preservation checks. OCR packaging, supported-architecture certification (including native ARM64), host acceptance, and an approved release remain future work.
+1. **Fix packaged hybrid retrieval test — COMPLETE on `feature/native-pipeline-adapters`.** The packaged Hybrid RRF regression was fixed during adapter-development Stage 6 (`cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`) and is covered by successful Windows CI run #384. Adapter modularity itself is a separate supporting milestone, not a numbered priority.
+2. **Finish structured extraction — INCOMPLETE; next priority.** The structured result, serializer, importer integration, and format-specific parsing foundations exist. The result/block contract and remaining source-format acceptance work are not complete. See Section 3.3.
+3. **SQLite structural metadata — INCOMPLETE.** Generic ordered block persistence, source-specific extraction provenance, a complete extraction-profile fingerprint, and safe profile-aware reprocessing remain outstanding. Image-specific asset/occurrence records already exist.
+4. **Row-aware chunking — NOT STARTED.** The current chunker still uses character windows; it does not use persisted table-row boundaries or preserve row context across chunks.
+5. **Native PDF tables — PARTIAL FOUNDATION.** The current implementation conservatively recognises repeated aligned native-text rows. A dedicated, evaluated PDF-table implementation and multi-page continuity remain outstanding.
+6. **OCR feasibility — NOT STARTED.** A documented evaluation of local OCR engines, licences, Windows packaging, architecture support, resource use, and a throwaway packaged proof remains to be done.
+7. **Local OCR — NOT STARTED.** No OCR engine is invoked or bundled. Any implementation must remain local/offline, bounded, provenance-aware, and native-text-first; mixed-page refinement follows the basic local OCR path.
+8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed in run #384. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
-Priority status is evidence-based and branch-specific. Completion of Priority 1 does not authorise starting Priority 2; implementation proceeds only when the user gives the next instruction. The rest of this document retains the detailed design, tests, safety rules, and phase acceptance criteria for priorities 2–8.
+Priority status is evidence-based and branch-specific. Priority 1 is complete; Priority 2 is the next priority but is not authorised to start until the user gives the next instruction. The detailed plans remain implementation guidance subordinate to this exact list.
 
 ## 3. Verified current baseline
 
@@ -104,18 +104,24 @@ This snapshot was checked against commit `2ae145699e6aa8dbf68d3390f11d82aa641e76
 - Standalone image formats are routed through an image-asset extraction path. Original image bytes and source-linked occurrences are stored; image OCR and visual interpretation are not implemented.
 - SQLite currently stores canonical document text, source-file metadata, chunks/embeddings, and dedicated `image_assets`/`image_occurrences` records. Image occurrences retain text offsets and source/location/context metadata.
 
-#### Priority 2 remains incomplete
+#### Priority 2 — Finish structured extraction
 
-The existence of the module and its 22 focused tests is evidence of a working foundation, not completion of the structured-extraction priority. Remaining work includes:
+**Status: INCOMPLETE; next priority.** The existence of the module and its 22 focused tests is evidence of a working foundation, not completion of the structured-extraction priority. Remaining Priority 2 work includes:
 
-1. Finish and document the common block/result contract: stable warning codes/severity, consistent reading-order and page/section provenance, and clearly defined heading/list/page-boundary semantics where the source exposes them. Do not invent source structure.
+1. Finish and document the common block/result contract: stable warning codes/severity, consistent reading-order and page/section provenance, and clearly defined heading/list/page-boundary semantics where the source exposes them. Complete the result-level source identity/hash and serializer/schema-version contract without inventing source structure.
 2. Add the missing structural acceptance cases across formats, including DOCX nested/merged-table behaviour and other source-specific edge cases, HTML multi-level headers/malformed input/alt-text cases, and format-to-format consistency for empty cells, spans, and header certainty.
-3. Persist generic ordered block boundaries and compact metadata in the existing SQLite database through a reviewed, additive migration. Today, the generic table structure is serialized into canonical text; there is no general document-block table. The image-specific occurrence table is not a substitute for generic block persistence.
-4. Replace the single `source_files.extraction_version`/`IMAGE_EXTRACTION_VERSION` fast-path marker with a properly designed extraction-profile fingerprint covering output-affecting parser/serializer rules and relevant dependency versions. The current size/mtime scan guard compares that integer marker; it is not yet a complete extraction profile.
-5. Persist per-source extraction provenance and warnings sufficiently to diagnose how a canonical document was produced, while keeping source-specific metadata separate from content-deduplicated documents.
-6. Add migration and reprocessing tests proving that an unchanged source (same bytes, size, and modification time) is reprocessed when the extraction profile changes, without deleting older imported knowledge or relying on the source file after import.
+3. Tighten cross-format structural consistency and document the guarantees and uncertainty exposed by the extractor, with focused regression coverage.
 
-The current chunker remains character-window based. Row-aware boundaries, durable table-row metadata, and context-preserving row chunking belong to Priority 5 and must not be represented as already delivered by the structured parser.
+#### Priority 3 — SQLite structural metadata
+
+**Status: INCOMPLETE.** The current importer serializes generic table structure into canonical text, but it does not persist a general ordered document-block structure. The image-specific occurrence table is not a substitute for generic block persistence. Remaining Priority 3 work includes:
+
+1. Persist generic ordered block boundaries and compact metadata in the existing SQLite database through a reviewed, additive migration.
+2. Replace the single `source_files.extraction_version`/`IMAGE_EXTRACTION_VERSION` fast-path marker with a properly designed extraction-profile fingerprint covering output-affecting parser/serializer rules and relevant dependency versions. The current size/mtime scan guard compares that integer marker; it is not yet a complete extraction profile.
+3. Persist per-source extraction provenance, warnings, and source identity/hash sufficiently to diagnose how a canonical document was produced, while keeping source-specific metadata separate from content-deduplicated documents.
+4. Add migration and reprocessing tests proving that an unchanged source (same bytes, size, and modification time) is reprocessed when the extraction profile changes, without deleting older imported knowledge or relying on the source file after import.
+
+The current chunker remains character-window based. Row-aware boundaries, durable table-row metadata, and context-preserving row chunking belong to Priority 4 and must not be represented as already delivered by the structured parser.
 
 #### Focused test evidence
 
@@ -1027,7 +1033,7 @@ Re-check current versions and exact licence terms before selecting or bundling a
 
 ## 19. Progress ledger
 
-This is the ongoing record for every implementation, fix, test result, and completed task. Update it in the same reviewable change as the work it describes. Include the branch, commit, exact tests and result, CI run/link, packaged-check status, and known limitations. Do not change a status to complete because a plan was written or a branch was created. Priority 1 evidence is expanded in Section 20.
+This is the ongoing record for every implementation, fix, test result, and completed task. Update it in the same reviewable change as the work it describes. Include the branch, commit, exact tests and result, CI run/link, packaged-check status, and known limitations. Do not change a status to complete because a plan was written or a branch was created. Priority 1's packaged hybrid-retrieval fix is recorded below; the separate adapter-modularity supporting milestone and its seven-stage evidence are expanded in Section 20.
 
 | Item | Current status on `feature/native-pipeline-adapters` |
 |---|---|
@@ -1037,20 +1043,21 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Extractor-profile migration requirement documented | Complete as a design requirement; implementation remains outstanding |
 | Windows one-file executable requirement documented | Complete |
 | Portable packaging and architecture gates documented | Complete as requirements; all target architectures are not yet certified |
-| Priority 1 — independent provider/adapter pipelines | **Complete on this branch only**; seven stages, 385 Windows tests, 9/9 matrix jobs and packaged integration all passed in run #384 |
+| Priority 1 — Fix packaged hybrid retrieval test | **COMPLETE on this branch**; the Stage 6 packaged Hybrid RRF regression fix is commit `cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`; run #384 passed the 385-test Windows suite and packaged integration |
 | Phase 0 — baseline fixtures/evidence | Foundation present and exercised in CI; retain/add fixtures as remaining gaps are found |
-| Priority 2 / Phase 1 — structured extraction contract | **Partial; not complete.** Structured model, serializer and importer integration exist; generic block persistence, full profile fingerprint, and remaining acceptance work are outstanding |
-| Priority 3 / Phase 2 — DOCX/HTML/CSV/Markdown table extraction | Partial implementation present; extend the cross-format acceptance matrix and source-specific edge cases |
-| Priority 4 / Phase 3 — SQLite block metadata and extraction-profile migration | Partial image-specific persistence exists; generic block metadata and complete profile migration are outstanding |
-| Priority 5 / Phase 4 — row-aware chunking | Not started; generic character-window chunking remains |
-| Priority 6 / Phase 5 — native PDF tables | Partial heuristic for repeated aligned native-text rows; dedicated engine evaluation and multi-page continuity remain |
-| Priority 7 / Phases 6–8 — OCR feasibility, local OCR, and mixed-page OCR | Not started; no OCR engine is invoked or bundled |
-| Priority 8 / Phase 9 — portability and release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
+| Priority 2 — Finish structured extraction | **INCOMPLETE; next priority.** The structured result/serializer and current format parsers exist; common result/block contract and remaining source-format acceptance work are outstanding |
+| Priority 3 — SQLite structural metadata | **INCOMPLETE.** Image-specific asset/occurrence persistence exists; generic ordered block metadata, per-source provenance, full extraction-profile fingerprint, and safe profile-aware reprocessing remain outstanding |
+| Priority 4 — Row-aware chunking | Not started; generic character-window chunking remains |
+| Priority 5 — Native PDF tables | Partial heuristic for repeated aligned native-text rows; a dedicated evaluated table implementation and multi-page continuity remain |
+| Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
+| Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
+| Priority 8 — Release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
+| Supporting milestone — adapter modularity and independent pipeline contracts | **Complete on this branch only**; seven stages, 385 Windows tests, 9/9 matrix jobs and packaged integration all passed in run #384. Not a numbered delivery priority |
 | Release/main integration | Not merged into `main`; no release has been made |
 
 ---
 
-## 20. Completed Priority 1 — adapter modularity handover
+## 20. Completed supporting milestone — adapter modularity handover
 
 **Scope:** `feature/native-pipeline-adapters` only.  
 **Verified final commit:** `2ae145699e6aa8dbf68d3390f11d82aa641e7637`.  
@@ -1065,7 +1072,7 @@ The seven requested adapter stages are complete:
 | 3. Request/response contracts | Added shared runtime checks for JSON objects, model IDs, chat requests/responses, embedding payloads, stream state, and translated stream lines. | `061b1c2010ba24f7d01cd9343a01371f8a6618b5` |
 | 4. Health and capability reporting | Distinguished configured and active adapters/protocols, including the generic fallback when a module is disabled. | `ba1fc47c797329218e05d6c7eaa87952ea51222c` |
 | 5. Protocol responsibility separation | Removed model-catalogue URL and parser responsibilities from chat adapters; model discovery remains independently selectable. The registry syntax correction is included. | `0dc0cdf85a8fad4193066058e1e47698ac21fa65`, `506ade11b3965eef9c53638edecc409da5c923cb`, `9fa3a3c9f95b291fd1d7f7e539b7b483e67ccf06` |
-| 6. Packaged integration regression | Preserved the stable `Hybrid RRF` diagnostic label for the built-in reciprocal-rank-fusion adapter and added a regression test. | `cc88a59c444a3bd964d6d044c16cfb2e14e52cb3` |
+| 6. Packaged integration regression | Preserved the stable `Hybrid RRF` diagnostic label for the built-in reciprocal-rank-fusion adapter and added the packaged-regression test. This Stage 6 fix is the work that satisfies delivery Priority 1, **Fix packaged hybrid retrieval test**; adapter modularity itself remains a separate supporting milestone. | `cc88a59c444a3bd964d6d044c16cfb2e14e52cb3` |
 | 7. Provider-combination matrix and CI | Added a nine-row pairwise matrix across chat, model discovery, embeddings, and reranking; included dedicated auth-boundary, disabled-module/fallback, and stale-catalogue fallback checks; made packaging depend on the matrix. A fixture correction brought candidate identity into line with the real passage contract. | `e58d33d8175ed167df21ba32529989d6255fe083`, `2ae145699e6aa8dbf68d3390f11d82aa641e7637` |
 
 ### Final verification evidence
@@ -1086,7 +1093,7 @@ These checks establish the tested Windows CI path only. They do not by themselve
 
 ### Branch and release status
 
-Priority 1 is complete on `feature/native-pipeline-adapters`. It has **not** been merged into `main`; no pull request has been merged and no release has been published. Keep the implementation branch intact while Priority 2 is prepared as a separate, reviewable stage. This documentation entry does not start Priority 2.
+The adapter-modularity supporting milestone is complete on `feature/native-pipeline-adapters`. It has **not** been merged into `main`; no pull request has been merged and no release has been published. Keep the implementation branch intact while the user-authorised next task, Priority 2 (Finish structured extraction), is prepared as a separate, reviewable stage. This documentation entry does not start Priority 2.
 
 ---
 

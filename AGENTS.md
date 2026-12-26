@@ -24,7 +24,15 @@ The roadmap is the agreed direction. It is not proof that planned features are i
 
 ## Ingestion and retrieval rules
 
-- Treat ROADMAP.md as the accepted sequence: baseline fixtures, structured extraction result, common-format tables, extraction-profile persistence, row-aware chunks, native PDF tables, OCR feasibility/package proof, then local OCR and mixed-page refinement.
+- Follow the exact eight-priority delivery order in ROADMAP.md Section 2.1. These names and their order are mandatory; the nine-step executive plan and ten-phase technical plan are supporting engineering guidance and must not override, rename, reorder, regroup, or redefine the eight priorities:
+  1. Fix packaged hybrid retrieval test — COMPLETE on `feature/native-pipeline-adapters`.
+  2. Finish structured extraction — INCOMPLETE; next priority.
+  3. SQLite structural metadata.
+  4. Row-aware chunking.
+  5. Native PDF tables.
+  6. OCR feasibility.
+  7. Local OCR.
+  8. Release certification.
 - Do not jump straight to OCR or rewrite all parsers in one large change.
 - Table extraction must preserve original reading order, row and column positions, empty cells, real headers, table captions, and section context. Never invent a source header or silently shift values left by dropping blank cells.
 - A retrieved table row must carry enough context to be understood when retrieved by itself.
@@ -81,6 +89,6 @@ The executable updater must remain conservative and preserve the active configur
 - When changing a contract, update the roadmap/README and relevant tests so the next iteration does not need to infer intent from code.
 - When handing work to another iteration, state the exact branch and base commit, files changed, tests run, results, pending risks, and the single next task.
 - Do not mark a roadmap priority complete because a module or test file exists. Completion requires implementation evidence and the relevant tests/package gates specified by ROADMAP.md.
-- The adapter modularity milestone (Priority 1) is complete only on `feature/native-pipeline-adapters`, commit `2ae145699e6aa8dbf68d3390f11d82aa641e7637`; GitHub Actions run [#384](https://github.com/mhussaincov92/lantern-kb/actions/runs/52003788260) passed 385 Windows tests, all 9 pairwise provider jobs, the Windows executable build, packaged ingestion/restart recovery, and safe-update preservation. It is not merged into `main` and is not released.
-- Priority 2 is structured extraction. A structured result/serializer and DOCX/HTML/CSV/Markdown/native-PDF extraction foundation already exist; it remains incomplete because generic block metadata is not persisted, the extraction version is not a full profile fingerprint, row-aware chunking is absent, several acceptance cases remain, and OCR is not implemented. See ROADMAP.md Section 3.3 and Priority 2 in Section 2.1.
+- Adapter modularity is a completed supporting engineering milestone, separate from the numbered eight-priority checklist. It was delivered only on `feature/native-pipeline-adapters`, implementation commit `2ae145699e6aa8dbf68d3390f11d82aa641e7637`; GitHub Actions run [#384](https://github.com/mhussaincov92/lantern-kb/actions/runs/52003788260) passed 385 Windows tests, all 9 pairwise provider jobs, the Windows executable build, packaged ingestion/restart recovery, and safe-update preservation. Stage 6 (`cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`) also contains the fix that completes Priority 1, **Fix packaged hybrid retrieval test**. Adapter modularity itself is not Priority 1. This work is not merged into `main` and is not released.
+- Priority 2 is **Finish structured extraction**. The structured result/serializer and DOCX/HTML/CSV/Markdown/native-PDF extraction foundation already exist; it remains incomplete because the common result/block contract and several source-format acceptance cases remain. SQLite block/provenance/profile persistence belongs to Priority 3; row-aware chunking belongs to Priority 4. See ROADMAP.md Section 3.3 and the exact checklist in Section 2.1.
 - This documentation handover does not authorise implementation of Priority 2 or any later roadmap item. Wait for the user's next instruction before starting implementation.
