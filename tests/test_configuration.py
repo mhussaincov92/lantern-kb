@@ -29,8 +29,55 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 self.assertEqual(kb._validated_scan_interval_seconds(value), value)
         for value in (True, 0, -1, 1.5, 2_147_483_648):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(RuntimeError, "ingestion.scan_interval_seconds"):
+                with self.assertRaisesRegex(RuntimeError, "ingestion.auto_scan.interval_seconds"):
                     kb._validated_scan_interval_seconds(value)
+
+    def test_nested_auto_scan_configuration_and_legacy_fallback(self):
+        nested = {
+            "ingestion": {
+                "auto_scan": {
+                    "enabled": False,
+                    "interval_seconds": 60,
+                    "scan_on_startup": False,
+                }
+            }
+        }
+        self.assertEqual(kb._auto_scan_settings(nested), (False, 60, False))
+
+        legacy = {
+            "ingestion": {
+                "auto_scan_enabled": False,
+                "scan_interval_seconds": 3600,
+            }
+        }
+        self.assertEqual(kb._auto_scan_settings(legacy), (False, 3600, True))
+
+    def test_config_upgrade_migrates_legacy_scan_values_before_nested_defaults(self):
+        old_config = {
+            "ingestion": {
+                "auto_scan_enabled": False,
+                "scan_interval_seconds": 7200,
+            },
+            "paths": {"documents_directory": "D:/Research"},
+        }
+        migrated = kb._merge_config_defaults(old_config)
+        self.assertEqual(
+            migrated["ingestion"]["auto_scan"],
+            {"enabled": False, "interval_seconds": 7200, "scan_on_startup": True},
+        )
+        self.assertEqual(migrated["paths"]["document_directories"], ["D:/Research"])
+
+    def test_nested_auto_scan_rejects_fractional_intervals_and_non_boolean_flags(self):
+        invalid_configs = (
+            {"ingestion": {"auto_scan": {"interval_seconds": 1.5}}},
+            {"ingestion": {"auto_scan": {"interval_seconds": True}}},
+            {"ingestion": {"auto_scan": {"enabled": "perhaps"}}},
+            {"ingestion": {"auto_scan": {"scan_on_startup": 1}}},
+        )
+        for config in invalid_configs:
+            with self.subTest(config=config):
+                with self.assertRaises(RuntimeError):
+                    kb._auto_scan_settings(config)
 
     def test_file_stability_window_is_bounded(self):
         self.assertEqual(kb._validated_stability_check_seconds(0), 0.0)

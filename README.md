@@ -80,7 +80,36 @@ The chat model should also be installed in Ollama. The default is
 
 ## Import and search
 
-Put supported documents in `docs/`:
+The default document source is `docs/`. Add further folders by listing them in
+`paths.document_directories`; each source is scanned independently and a
+missing extra folder does not stop healthy sources.
+
+The automatic scanner uses this configuration:
+
+```json
+{
+  "paths": {
+    "document_directories": ["docs", "D:/Research", "E:/Reference"]
+  },
+  "ingestion": {
+    "auto_scan": {
+      "enabled": true,
+      "interval_seconds": 300,
+      "scan_on_startup": true
+    }
+  }
+}
+```
+
+The interval is measured in whole seconds and accepts values from 1 through
+2,147,483,647. The default is 300 seconds (five minutes). Disabling automatic
+scanning leaves manual `POST /reindex` available. The historical flat settings
+`ingestion.auto_scan_enabled` and `ingestion.scan_interval_seconds` remain
+accepted and are migrated into the nested configuration when defaults are
+merged. The current process reads these values at startup; restart LanternKB
+after editing them. Live configuration reload remains outstanding.
+
+Put supported documents in each configured source folder:
 
 - `.txt`, `.md`, `.log`
 - `.pdf`

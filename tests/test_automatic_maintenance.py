@@ -83,15 +83,50 @@ class AutomaticMaintenanceTests(unittest.TestCase):
         async def run():
             with patch.object(kb, "AUTO_SCAN_ENABLED", True), patch.object(
                 kb, "AUTO_SCAN_INTERVAL_SECONDS", 1
-            ), patch.object(kb, "_execute_reindex", side_effect=run_scan):
+            ), patch.object(kb, "AUTO_SCAN_ON_STARTUP", True), patch.object(
+                kb, "_execute_reindex", side_effect=run_scan
+            ):
                 await asyncio.wait_for(
                     kb._automatic_scan_loop(SimpleNamespace()), timeout=2
                 )
 
         kb._shutdown_event.clear()
         asyncio.run(run())
-        self.assertEqual(calls, [{"force": False, "automatic": True}])
+        self.assertEqual(
+            calls,
+            [{"force": False, "automatic": True, "trigger": "startup"}],
+        )
         self.assertIsNotNone(kb._scan_state.next_scan_at)
+
+    def test_scheduler_defers_first_scan_when_startup_scan_is_disabled(self):
+        calls = []
+        stop_event = asyncio.Event()
+
+        def run_scan(**kwargs):
+            calls.append(kwargs)
+            stop_event.set()
+            return {"status": "unchanged"}
+
+        async def run():
+            with patch.object(kb, "AUTO_SCAN_ENABLED", True), patch.object(
+                kb, "AUTO_SCAN_INTERVAL_SECONDS", 1
+            ), patch.object(kb, "AUTO_SCAN_ON_STARTUP", False), patch.object(
+                kb, "_execute_reindex", side_effect=run_scan
+            ):
+                started = __import__("time").monotonic()
+                await asyncio.wait_for(
+                    kb._automatic_scan_loop(SimpleNamespace(), stop_event),
+                    timeout=2.0,
+                )
+                return __import__("time").monotonic() - started
+
+        kb._shutdown_event.clear()
+        elapsed = asyncio.run(run())
+        self.assertGreaterEqual(elapsed, 0.8)
+        self.assertEqual(
+            calls,
+            [{"force": False, "automatic": True, "trigger": "scheduled"}],
+        )
 
     def test_scheduler_bounds_long_timer_waits_for_platform_portability(self):
         stop_event = asyncio.Event()
@@ -340,6 +375,9 @@ class AutomaticMaintenanceTests(unittest.TestCase):
         with patch.object(kb, "DOCS_DIRS", (kb.DOCS_DIR,)):
             payload = kb.health()
         self.assertIn("auto_scan_enabled", payload)
+        self.assertIn("auto_scan_scan_on_startup", payload)
+        self.assertIn("scan_in_progress", payload)
+        self.assertIn("unavailable_source_directories", payload)
         self.assertIn("last_scan_status", payload)
         self.assertIn("database_wal_size_bytes", payload)
         self.assertEqual(payload["configured_source_directories"], 1)

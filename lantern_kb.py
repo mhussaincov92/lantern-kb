@@ -88,8 +88,11 @@ DEFAULT_CONFIG = {
     "ingestion": {
         "max_file_bytes": 64 * 1024 * 1024,
         "max_extracted_text_bytes": 64 * 1024 * 1024,
-        "auto_scan_enabled": True,
-        "scan_interval_seconds": 300,
+        "auto_scan": {
+            "enabled": True,
+            "interval_seconds": 300,
+            "scan_on_startup": True,
+        },
         "file_stability_check_seconds": 0.5,
     },
     "maintenance": {
@@ -175,10 +178,7 @@ def _setting(section: str, key: str, env_name: str, default, cast):
         ) from exc
 
 
-def _boolean_setting(section: str, key: str, env_name: str, default: bool) -> bool:
-    raw = os.getenv(env_name)
-    if raw is None:
-        raw = CONFIG.get(section, {}).get(key, default)
+def _parse_boolean_value(raw, setting_name: str) -> bool:
     if isinstance(raw, bool):
         return raw
     if isinstance(raw, str):
@@ -187,7 +187,14 @@ def _boolean_setting(section: str, key: str, env_name: str, default: bool) -> bo
             return True
         if normalized in {"0", "false", "no", "off"}:
             return False
-    raise RuntimeError(f"{section}.{key} ({env_name}) must be a boolean value.")
+    raise RuntimeError(f"{setting_name} must be a boolean value.")
+
+
+def _boolean_setting(section: str, key: str, env_name: str, default: bool) -> bool:
+    raw = os.getenv(env_name)
+    if raw is None:
+        raw = CONFIG.get(section, {}).get(key, default)
+    return _parse_boolean_value(raw, f"{section}.{key} ({env_name})")
 
 
 def _validated_http_url(value: str, setting_name: str, allow_empty: bool = False) -> str:
@@ -296,6 +303,18 @@ def _merge_config_defaults(existing: dict) -> dict:
         # Upgrade the historical single-folder setting without changing its
         # effective location when the new multi-folder option is introduced.
         merged_paths["document_directories"] = [existing_paths["documents_directory"]]
+
+    existing_ingestion = existing.get("ingestion", {})
+    merged_ingestion = merged.setdefault("ingestion", {})
+    if isinstance(existing_ingestion, dict) and isinstance(merged_ingestion, dict):
+        if "auto_scan" not in existing_ingestion:
+            # Migrate legacy flat values before adding nested defaults so that
+            # a default nested object cannot mask a user's chosen interval.
+            merged_ingestion["auto_scan"] = {
+                "enabled": existing_ingestion.get("auto_scan_enabled", True),
+                "interval_seconds": existing_ingestion.get("scan_interval_seconds", 300),
+                "scan_on_startup": True,
+            }
 
     def merge_section(target: dict, defaults: dict) -> None:
         for key, default_value in defaults.items():
@@ -672,9 +691,44 @@ MAX_EXTRACTED_TEXT_BYTES = _validated_extracted_text_size(
 def _validated_scan_interval_seconds(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2_147_483_647:
         raise RuntimeError(
-            "ingestion.scan_interval_seconds must be an integer between 1 and 2147483647 seconds."
+            "ingestion.auto_scan.interval_seconds must be an integer between 1 and 2147483647 seconds."
         )
     return value
+
+
+def _auto_scan_settings(config: dict | None = None) -> tuple[bool, int, bool]:
+    """Read nested auto-scan settings with compatibility for historical flat keys."""
+    source = CONFIG if config is None else config
+    ingestion = source.get("ingestion", {})
+    if not isinstance(ingestion, dict):
+        raise RuntimeError("Configuration section 'ingestion' must be an object.")
+    nested = ingestion.get("auto_scan", {})
+    if not isinstance(nested, dict):
+        raise RuntimeError("ingestion.auto_scan must be an object.")
+
+    enabled_raw = nested.get("enabled", ingestion.get("auto_scan_enabled", True))
+    interval_raw = nested.get("interval_seconds", ingestion.get("scan_interval_seconds", 300))
+    startup_raw = nested.get("scan_on_startup", True)
+    enabled_raw = os.getenv("LANTERN_KB_AUTO_SCAN_ENABLED", enabled_raw)
+    interval_raw = os.getenv("LANTERN_KB_SCAN_INTERVAL_SECONDS", interval_raw)
+    startup_raw = os.getenv("LANTERN_KB_SCAN_ON_STARTUP", startup_raw)
+
+    enabled = _parse_boolean_value(enabled_raw, "ingestion.auto_scan.enabled")
+    scan_on_startup = _parse_boolean_value(
+        startup_raw, "ingestion.auto_scan.scan_on_startup"
+    )
+    if isinstance(interval_raw, bool):
+        raise RuntimeError("ingestion.auto_scan.interval_seconds must be a whole number of seconds.")
+    if isinstance(interval_raw, str):
+        text_value = interval_raw.strip()
+        if not text_value or not text_value.isdecimal():
+            raise RuntimeError("ingestion.auto_scan.interval_seconds must be a whole number of seconds.")
+        interval_value = int(text_value, 10)
+    elif isinstance(interval_raw, int):
+        interval_value = interval_raw
+    else:
+        raise RuntimeError("ingestion.auto_scan.interval_seconds must be a whole number of seconds.")
+    return enabled, _validated_scan_interval_seconds(interval_value), scan_on_startup
 
 
 def _validated_stability_check_seconds(value: float) -> float:
@@ -701,12 +755,7 @@ def _validated_compaction_thresholds(min_free_mb: int, min_free_ratio: float) ->
     return min_free_mb, float(min_free_ratio)
 
 
-AUTO_SCAN_ENABLED = _boolean_setting(
-    "ingestion", "auto_scan_enabled", "LANTERN_KB_AUTO_SCAN_ENABLED", True
-)
-AUTO_SCAN_INTERVAL_SECONDS = _validated_scan_interval_seconds(
-    _setting("ingestion", "scan_interval_seconds", "LANTERN_KB_SCAN_INTERVAL_SECONDS", 300, int)
-)
+AUTO_SCAN_ENABLED, AUTO_SCAN_INTERVAL_SECONDS, AUTO_SCAN_ON_STARTUP = _auto_scan_settings()
 FILE_STABILITY_CHECK_SECONDS = _validated_stability_check_seconds(
     _setting("ingestion", "file_stability_check_seconds", "LANTERN_KB_FILE_STABILITY_CHECK_SECONDS", 0.5, float)
 )
@@ -1237,6 +1286,7 @@ class ScanRuntimeState:
     last_result: dict | None = None
     total_scans: int = 0
     consecutive_failures: int = 0
+    in_progress: bool = False
 
 
 @dataclass
@@ -3475,7 +3525,8 @@ def _log_startup_status() -> None:
     )
     if AUTO_SCAN_ENABLED:
         log.info(
-            "Corpus auto-scan: enabled; first scan starts shortly; then every %d second(s).",
+            "Corpus auto-scan: enabled; startup scan %s; interval %d second(s).",
+            "enabled" if AUTO_SCAN_ON_STARTUP else "disabled",
             AUTO_SCAN_INTERVAL_SECONDS,
         )
     else:
@@ -3555,18 +3606,25 @@ def health() -> dict:
             "last_scan_trigger": _scan_state.last_trigger,
             "total_scans": _scan_state.total_scans,
             "consecutive_scan_failures": _scan_state.consecutive_failures,
+            "scan_in_progress": _scan_state.in_progress,
         }
         last_result = dict(_scan_state.last_result or {})
     payload.update(scan_snapshot)
     payload.update({
         "auto_scan_enabled": AUTO_SCAN_ENABLED,
         "auto_scan_interval_seconds": AUTO_SCAN_INTERVAL_SECONDS,
+        "auto_scan_scan_on_startup": AUTO_SCAN_ON_STARTUP,
         "configured_source_directories": len(_document_source_roots()),
         # Avoid probing offline/network roots in the request path. Availability
         # comes from the last completed scan, which already handles timeouts
         # and inaccessible roots as ingestion diagnostics.
         "available_source_directories": last_result.get(
             "available_source_directories"
+        ),
+        "unavailable_source_directories": (
+            max(0, len(_document_source_roots()) - int(last_result["available_source_directories"]))
+            if isinstance(last_result.get("available_source_directories"), int)
+            else None
         ),
         "last_scan_new_documents": int(last_result.get("new_documents", 0)),
         "last_scan_unchanged_sources": int(last_result.get("unchanged_sources", 0)),
@@ -3887,17 +3945,22 @@ async def _automatic_maintenance_loop(
             _maintenance_state.next_run_at = next_run_at
 
 
-def _execute_reindex(*, force: bool = False, automatic: bool = False) -> dict | None:
+def _execute_reindex(
+    *, force: bool = False, automatic: bool = False, trigger: str | None = None
+) -> dict | None:
     """Shared manual/automatic ingestion path with one non-overlap guard."""
-    trigger = "automatic" if automatic else "manual"
+    scan_trigger = trigger or ("scheduled" if automatic else "manual")
+    if scan_trigger not in {"startup", "scheduled", "manual"}:
+        raise ValueError(f"Unsupported scan trigger: {scan_trigger}")
     if not _ingest_lock.acquire(blocking=False):
         return None
 
     started_at = _utc_now_iso()
     with _scan_state_lock:
         _scan_state.started_at = started_at
-        _scan_state.last_trigger = trigger
+        _scan_state.last_trigger = scan_trigger
         _scan_state.last_status = "running"
+        _scan_state.in_progress = True
 
     try:
         if automatic:
@@ -4006,6 +4069,8 @@ def _execute_reindex(*, force: bool = False, automatic: bool = False) -> dict | 
             _scan_state.consecutive_failures += 1
         raise
     finally:
+        with _scan_state_lock:
+            _scan_state.in_progress = False
         _ingest_lock.release()
 
 
@@ -4019,10 +4084,17 @@ async def _automatic_scan_loop(
 
     interval = AUTO_SCAN_INTERVAL_SECONDS
     log.info(
-        "Automatic corpus scanning enabled; checking %d configured folder(s) every %d second(s).",
+        "Automatic corpus scanning enabled; checking %d configured folder(s) every %d second(s); startup scan %s.",
         len(_document_source_roots()), interval,
+        "enabled" if AUTO_SCAN_ON_STARTUP else "disabled",
     )
-    next_due = time.monotonic()  # Initial scan happens promptly after service startup.
+    first_scan_pending = AUTO_SCAN_ON_STARTUP
+    next_due = time.monotonic() if first_scan_pending else time.monotonic() + interval
+    next_scan_at = datetime.fromtimestamp(
+        time.time() + max(0.0, next_due - time.monotonic()), timezone.utc
+    ).isoformat(timespec="seconds")
+    with _scan_state_lock:
+        _scan_state.next_scan_at = next_scan_at
     while not _shutdown_event.is_set() and not (stop_event and stop_event.is_set()):
         delay = max(0.0, next_due - time.monotonic())
         if delay:
@@ -4038,7 +4110,14 @@ async def _automatic_scan_loop(
             break
 
         try:
-            result = await asyncio.to_thread(_execute_reindex, force=False, automatic=True)
+            scan_trigger = "startup" if first_scan_pending else "scheduled"
+            first_scan_pending = False
+            result = await asyncio.to_thread(
+                _execute_reindex,
+                force=False,
+                automatic=True,
+                trigger=scan_trigger,
+            )
             if result is None:
                 with _scan_state_lock:
                     _scan_state.last_status = "busy"

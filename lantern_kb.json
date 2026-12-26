@@ -14,9 +14,12 @@
   "ingestion": {
     "max_file_bytes": 67108864,
     "max_extracted_text_bytes": 67108864,
-    "auto_scan_enabled": true,
-    "scan_interval_seconds": 300,
-    "file_stability_check_seconds": 0.5
+    "file_stability_check_seconds": 0.5,
+    "auto_scan": {
+      "enabled": true,
+      "interval_seconds": 300,
+      "scan_on_startup": true
+    }
   },
   "maintenance": {
     "enabled": true,
@@ -39,7 +42,7 @@
     "minimum_similarity": 0.42,
     "top_k": 5,
     "embedding_retries": 3,
-    "retry_backoff_seconds": 1.0,
+    "retry_backoff_seconds": 1,
     "embedding_commit_batch_size": 4
   },
   "timeouts": {
