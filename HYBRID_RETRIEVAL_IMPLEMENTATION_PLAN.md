@@ -488,3 +488,24 @@ The implementation must therefore:
 7. Keep all build and mutation work under the existing ingestion exclusion guard. Do not hold a read transaction open while waiting for embeddings.
 
 This also means Step 1 can test schema/backfill and transactional invalidation independently of the later lexical query and RRF stages. The index is not considered query-enabled until the later retrieval integration commit.
+
+
+### Step 1 foundation — implemented; Windows Python suite verified
+
+The first FTS5 foundation is integrated into `lantern_kb.py` through the separate `retrieval_index.py` module.
+
+- Added nested `retrieval.hybrid` defaults. The opt-in switch is `enabled: false`; candidate-pool, RRF and lexical-query bounds are staged in configuration but not consumed until the retrieval/fusion phases.
+- The SQLite `retrieval_index_state` table is initialised alongside the authoritative schema. It records index version, active embedding model, state, resumable chunk cursor, expected/indexed row counts and generic error category.
+- FTS5 is feature-probed against the actual SQLite runtime before creating the permanent virtual table.
+- The derived `chunks_fts` index contains only rows for the selected embedding model. Its rowid maps to `chunks.id`; its text is reconstructed with SQLite `substr(documents.extracted_text, start_offset, length)`.
+- Backfill uses bounded transactions, a keyset cursor and an idempotent row insert strategy. It can resume after a committed batch and only reaches `ready` after row-count checks and the FTS5 integrity-check command.
+- Chunk upserts and guarded obsolete-chunk deletions mark a matching ready/building lexical index `dirty` in the same transaction. That prevents the status from falsely remaining ready if the associated chunk write rolls back or commits.
+- Startup can build the index when the opt-in setting is enabled. A completed successful manual/automatic reindex refreshes a dirty index under the existing ingestion lock. Partial ingestion leaves the index unavailable. An FTS failure is diagnostic/degraded and does not take down the semantic retriever.
+- The authoritative documents, source-file mappings, chunk rows and embedding blobs are not deleted/recreated to build or repair FTS. No Ollama calls are made by FTS backfill.
+- No lexical query path, BM25 candidate retrieval or RRF fusion has been enabled yet. Responses still use the pre-existing semantic retriever.
+
+**New regression coverage:** nine FTS/index tests cover SQLite-only backfill, active-model filtering, ready-state idempotence, bounded restart/resume, model switching, transaction rollback/commit invalidation, unsupported FTS5, bad offset degradation without knowledge loss, and LanternKB's real schema/upsert integration.
+
+Windows GitHub Actions run **#218**, run ID `51943751047`, passed **224 tests** in 20.099 seconds. Before the workflow update below, the PyInstaller package job was skipped on this branch. Package-build verification is now enabled for `feature/hybrid-retrieval` and must pass before this phase is considered fully accepted.
+
+**Next:** verify the feature branch's one-file Windows package; add a packaged-runtime FTS5 capability/index test; then proceed to tokenizer experiments and bounded lexical candidate retrieval (Step 2).

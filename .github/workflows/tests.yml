@@ -52,8 +52,8 @@ jobs:
   windows-package-build:
     name: Windows PyInstaller package smoke build
     # Package smoke runs on main, pull requests, deliberate manual runs, and
-    # the active corpus-maintenance feature branch so its Windows build is verified.
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    # the active corpus-maintenance/hybrid-retrieval feature branches.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.ref == 'refs/heads/feature/hybrid-retrieval' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: windows-tests
     steps:
