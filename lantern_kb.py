@@ -47,13 +47,15 @@ import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urldefrag, urlsplit
 import time
 from contextlib import asynccontextmanager, closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+import docx
 import httpx
 import numpy as np
+import pypdf
 import requests
 import retrieval_index
 import retrieval_fusion
@@ -2561,6 +2563,52 @@ def read_only_database() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+def load_source_extraction(source_path: str | Path) -> dict | None:
+    """Load a source's durable extraction record without reopening its file."""
+    path = str(source_path)
+    with read_only_database() as db:
+        metadata = db.execute(
+            """
+            SELECT source_path, document_id, source_identity, source_sha256,
+                   extraction_profile, block_schema_version, serializer_version,
+                   page_spans_json, warnings_json, imported_at
+            FROM source_extractions
+            WHERE source_path = ?
+            """,
+            (path,),
+        ).fetchone()
+        if metadata is None:
+            return None
+        blocks = db.execute(
+            """
+            SELECT block_index, block_type, start_offset, end_offset,
+                   page_number, section_path_json, location, block_json
+            FROM source_blocks
+            WHERE source_path = ?
+            ORDER BY block_index
+            """,
+            (path,),
+        ).fetchall()
+
+    result = dict(metadata)
+    result["page_spans"] = json.loads(result.pop("page_spans_json"))
+    result["warnings"] = json.loads(result.pop("warnings_json"))
+    result["blocks"] = [
+        {
+            "block_index": int(row["block_index"]),
+            "block_type": row["block_type"],
+            "start_offset": int(row["start_offset"]),
+            "end_offset": int(row["end_offset"]),
+            "page_number": row["page_number"],
+            "section_path": json.loads(row["section_path_json"]),
+            "location": row["location"],
+            "data": json.loads(row["block_json"]),
+        }
+        for row in blocks
+    ]
+    return result
+
+
 def load_image_asset(content_hash: str) -> dict | None:
     """Load and integrity-check one durable image BLOB by its SHA-256 address."""
     digest = str(content_hash).strip().lower()
@@ -2721,23 +2769,82 @@ def initialise_database() -> None:
             """
         )
 
-        # Existing installations receive an additive, idempotent migration.
-        # Version 0 identifies sources imported before image extraction existed;
-        # their unchanged-file shortcut must not skip the one-time re-import.
-        source_columns = {
-            row["name"] for row in db.execute("PRAGMA table_info(source_files)")
-        }
-        if "extraction_version" not in source_columns:
+        # Additive, repeatable migration. Legacy extraction_version is retained
+        # for compatibility, but new scans use the complete profile fingerprint.
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            source_columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(source_files)")
+            }
+            if "extraction_version" not in source_columns:
+                db.execute(
+                    "ALTER TABLE source_files ADD COLUMN "
+                    "extraction_version INTEGER NOT NULL DEFAULT 0"
+                )
+            if "extraction_profile" not in source_columns:
+                db.execute(
+                    "ALTER TABLE source_files ADD COLUMN "
+                    "extraction_profile TEXT NOT NULL DEFAULT ''"
+                )
+
             db.execute(
-                "ALTER TABLE source_files ADD COLUMN "
-                "extraction_version INTEGER NOT NULL DEFAULT 0"
+                """
+                CREATE TABLE IF NOT EXISTS source_extractions (
+                    source_path          TEXT PRIMARY KEY,
+                    document_id          INTEGER NOT NULL,
+                    source_identity      TEXT NOT NULL DEFAULT '',
+                    source_sha256        TEXT NOT NULL DEFAULT '',
+                    extraction_profile   TEXT NOT NULL,
+                    block_schema_version INTEGER NOT NULL,
+                    serializer_version   INTEGER NOT NULL,
+                    page_spans_json      TEXT NOT NULL DEFAULT '[]',
+                    warnings_json        TEXT NOT NULL DEFAULT '[]',
+                    imported_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY(source_path) REFERENCES source_files(path)
+                        ON DELETE CASCADE,
+                    FOREIGN KEY(document_id) REFERENCES documents(id)
+                        ON DELETE CASCADE
+                )
+                """
+            )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS source_blocks (
+                    source_path          TEXT NOT NULL,
+                    block_index          INTEGER NOT NULL,
+                    block_type           TEXT NOT NULL CHECK (
+                        block_type IN ('text', 'table', 'image')
+                    ),
+                    start_offset         INTEGER NOT NULL,
+                    end_offset           INTEGER NOT NULL,
+                    page_number          INTEGER,
+                    section_path_json    TEXT NOT NULL DEFAULT '[]',
+                    location             TEXT NOT NULL DEFAULT '',
+                    block_json           TEXT NOT NULL,
+                    PRIMARY KEY(source_path, block_index),
+                    FOREIGN KEY(source_path) REFERENCES source_extractions(source_path)
+                        ON DELETE CASCADE,
+                    CHECK(start_offset >= 0),
+                    CHECK(end_offset >= start_offset),
+                    CHECK(page_number IS NULL OR page_number > 0)
+                )
+                """
+            )
+            db.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_source_blocks_offsets
+                ON source_blocks(source_path, start_offset, end_offset)
+                """
             )
 
-        schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
-        if schema_version < 2:
-            db.execute("PRAGMA user_version = 2")
-
-        retrieval_index.initialise_schema(db)
+            retrieval_index.initialise_schema(db)
+            schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
+            if schema_version < 3:
+                db.execute("PRAGMA user_version = 3")
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
     log.info("Knowledge database ready: %s", DATABASE_FILE)
 
 
@@ -3035,7 +3142,119 @@ IMAGE_EXTS = {
 MAX_IMAGE_ASSET_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT = 64 * 1024 * 1024
 MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
-IMAGE_EXTRACTION_VERSION = 1
+
+# Increase this when parser behaviour changes in a way not already represented
+# by the structured block/serializer versions or dependency/configuration data.
+EXTRACTION_PROFILE_REVISION = 1
+
+
+def extraction_profile_fingerprint() -> str:
+    """Return a stable SHA-256 identity for every output-affecting extractor input."""
+    profile = {
+        "profile_format": 1,
+        "implementation_revision": EXTRACTION_PROFILE_REVISION,
+        "block_schema_version": structured_extraction.EXTRACTION_BLOCK_SCHEMA_VERSION,
+        "serializer_version": structured_extraction.CANONICAL_TEXT_SERIALIZER_VERSION,
+        "python": [sys.version_info.major, sys.version_info.minor],
+        "pypdf": str(getattr(pypdf, "__version__", "unknown")),
+        "python_docx": str(getattr(docx, "__version__", "unknown")),
+        "csv_header_mode": CSV_HEADER_MODE,
+        "max_extracted_text_bytes": MAX_EXTRACTED_TEXT_BYTES,
+        "pdf_max_pages": PDF_MAX_PAGES,
+        "docx_archive_max_total_bytes": DOCX_ARCHIVE_MAX_TOTAL_BYTES,
+        "image_extensions": sorted(IMAGE_EXTS),
+        "max_image_asset_bytes": MAX_IMAGE_ASSET_BYTES,
+        "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
+        "max_image_occurrences_per_document": MAX_IMAGE_OCCURRENCES_PER_DOCUMENT,
+    }
+    encoded = json.dumps(
+        profile, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _store_structural_extraction(
+    db: sqlite3.Connection,
+    *,
+    source_path: str,
+    document_id: int,
+    extraction: structured_extraction.ExtractionResult,
+    block_spans: tuple[structured_extraction.SerializedBlockSpan, ...],
+    profile_fingerprint: str,
+) -> None:
+    """Replace one source's structural record atomically inside the import transaction."""
+    if not re.fullmatch(r"[0-9a-f]{64}", profile_fingerprint):
+        raise ValueError("Extraction profile fingerprint must be a SHA-256 hex digest.")
+
+    db.execute(
+        "DELETE FROM source_extractions WHERE source_path = ?",
+        (source_path,),
+    )
+    db.execute(
+        """
+        INSERT INTO source_extractions (
+            source_path, document_id, source_identity, source_sha256,
+            extraction_profile, block_schema_version, serializer_version,
+            page_spans_json, warnings_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            source_path,
+            int(document_id),
+            extraction.source_identity,
+            extraction.source_sha256,
+            profile_fingerprint,
+            int(extraction.block_schema_version),
+            int(extraction.serializer_version),
+            json.dumps(
+                [asdict(span) for span in extraction.page_spans],
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ),
+            json.dumps(
+                [asdict(warning) for warning in extraction.warnings],
+                ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ),
+        ),
+    )
+
+    for span in block_spans:
+        block = span.block
+        if isinstance(block, structured_extraction.TextBlock):
+            block_type = "text"
+        elif isinstance(block, structured_extraction.TableBlock):
+            block_type = "table"
+        elif isinstance(block, structured_extraction.ImageBlock):
+            block_type = "image"
+        else:  # pragma: no cover - ExtractionResult validates this union
+            raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
+
+        payload = {"type": block_type, **asdict(block)}
+        db.execute(
+            """
+            INSERT INTO source_blocks (
+                source_path, block_index, block_type, start_offset, end_offset,
+                page_number, section_path_json, location, block_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                source_path,
+                int(span.block_index),
+                block_type,
+                int(span.start_offset),
+                int(span.end_offset),
+                block.page_number,
+                json.dumps(
+                    list(block.section_path),
+                    ensure_ascii=False, separators=(",", ":"),
+                ),
+                str(block.location or ""),
+                json.dumps(
+                    payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ),
+            ),
+        )
 
 
 def _limit_image_extraction(
@@ -4497,6 +4716,8 @@ def import_documents(
     filename_warning_files = 0
     filename_warning_samples: list[tuple[int, str, tuple[str, ...]]] = []
 
+    profile_fingerprint = extraction_profile_fingerprint()
+
     # Keep each discovered path paired with the exact root that authorised it.
     # This preserves the per-root containment check below and prevents a path
     # from a second configured folder being rejected against the first root.
@@ -4615,7 +4836,7 @@ def import_documents(
                 if not force:
                     previous = db.execute(
                         """
-                        SELECT sf.file_mtime_ns, sf.file_size, sf.extraction_version, d.content_hash
+                        SELECT sf.file_mtime_ns, sf.file_size, sf.extraction_profile, d.content_hash
                         FROM source_files AS sf
                         JOIN documents AS d ON d.id = sf.document_id
                         WHERE sf.path = ?
@@ -4634,16 +4855,18 @@ def import_documents(
                     and previous
                     and previous["file_mtime_ns"] == file_stat.st_mtime_ns
                     and previous["file_size"] == file_stat.st_size
-                    and previous["extraction_version"] == IMAGE_EXTRACTION_VERSION
+                    and previous["extraction_profile"] == profile_fingerprint
                 ):
                     unchanged += 1
                     continue
 
                 extraction = extract_file_result(path)
                 image_extraction_warnings += len(extraction.warnings)
-                extracted, image_spans = structured_extraction.serialize_extraction_with_occurrences(
-                    extraction,
-                    max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+                extracted, block_spans, image_spans = (
+                    structured_extraction.serialize_extraction_with_block_spans(
+                        extraction,
+                        max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+                    )
                 )
                 extracted = extracted.strip()
                 try:
@@ -4674,7 +4897,7 @@ def import_documents(
                     and previous["file_mtime_ns"] == file_stat.st_mtime_ns
                     and previous["file_size"] == file_stat.st_size
                     and previous["content_hash"] == content_hash
-                    and previous["extraction_version"] == IMAGE_EXTRACTION_VERSION
+                    and previous["extraction_profile"] == profile_fingerprint
                 ):
                     unchanged += 1
                     continue
@@ -4706,13 +4929,13 @@ def import_documents(
                         """
                         INSERT INTO source_files
                             (path, document_id, file_mtime_ns, file_size,
-                             extraction_version, imported_at)
-                        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                             extraction_version, extraction_profile, imported_at)
+                        VALUES (?, ?, ?, ?, 0, ?, CURRENT_TIMESTAMP)
                         ON CONFLICT(path) DO UPDATE SET
                             document_id = excluded.document_id,
                             file_mtime_ns = excluded.file_mtime_ns,
                             file_size = excluded.file_size,
-                            extraction_version = excluded.extraction_version,
+                            extraction_profile = excluded.extraction_profile,
                             imported_at = CURRENT_TIMESTAMP
                         """,
                         (
@@ -4720,8 +4943,23 @@ def import_documents(
                             document_id,
                             file_stat.st_mtime_ns,
                             file_stat.st_size,
-                            IMAGE_EXTRACTION_VERSION,
+                            profile_fingerprint,
                         ),
+                    )
+                    # A successful re-import replaces only this source's
+                    # structural/image records. Other paths sharing document_id
+                    # keep their independent provenance.
+                    _store_structural_extraction(
+                        db,
+                        source_path=source_path,
+                        document_id=document_id,
+                        extraction=extraction,
+                        block_spans=block_spans,
+                        profile_fingerprint=profile_fingerprint,
+                    )
+                    db.execute(
+                        "DELETE FROM image_occurrences WHERE source_path = ?",
+                        (source_path,),
                     )
                     stored_assets, stored_occurrences = _store_image_extraction(
                         db,
