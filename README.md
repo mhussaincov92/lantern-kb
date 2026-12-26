@@ -149,13 +149,43 @@ settings retain their current restart-required behaviour.
 
 Put supported documents in each configured source folder:
 
-- `.txt`, `.md`, `.log`
-- `.pdf`
-- `.docx`
-- `.csv`
-- `.json`
-- `.html`, `.htm` — readable page text, title and headings
+- `.txt`, `.log`, `.json`
+- `.md` — Markdown text and pipe tables with a valid header-separator row; table-like text inside fenced code blocks is left alone
+- `.pdf` — native text, plus conservative detection of repeated aligned text rows as tables; scanned-page OCR is not part of this table-extraction phase
+- `.docx` — paragraphs and tables in document reading order; only explicitly marked table-header rows are treated as headers
+- `.csv` — quoted records, embedded newlines, ragged rows and empty cells are retained positionally
+- `.html`, `.htm` — readable text and semantic tables, including captions, explicit header rows, and row/column spans
 - `.epub` — book metadata and chapter content in the publication's reading order
+
+CSV has no standard marker that distinguishes a header record from a data record.
+For that reason, LanternKB does **not** guess: the default
+`ingestion.csv_header_mode` is `"none"`, so every CSV record is retained as
+data and columns are called `Column 1`, `Column 2`, and so on. When a
+particular CSV source is known to use its first record as a header, opt in
+explicitly in `lantern_kb.json`:
+
+```json
+{
+  "ingestion": {
+    "csv_header_mode": "first_row"
+  }
+}
+```
+
+The equivalent environment override is `LANTERN_KB_CSV_HEADER_MODE=first_row`.
+The accepted values are `none` and `first_row`.
+
+For HTML, a `thead` section or `th` cells provide source-confirmed header
+semantics. Markdown tables need the formal pipe-table separator row. DOCX
+requires its explicit table-header marker. Native PDF text positioning can
+identify repeated, aligned cells, but an ordinary PDF does not usually mark
+which row is a header; PDF rows therefore remain positional rather than having
+a guessed first row promoted to column names.
+
+Every serializer retains empty cells and does not shift later values to fill
+gaps. Merged HTML cells keep explicit empty continuation positions and report
+their span geometry. Cell text is quoted unambiguously, so commas, quotes,
+newlines and literal pipe characters do not become accidental delimiters.
 
 The service starts a background corpus scan after loading the existing SQLite
 cache. It monitors every configured source folder on the configured interval;
