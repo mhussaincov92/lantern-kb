@@ -202,7 +202,7 @@ class RetrievalIndexTests(unittest.TestCase):
         self.assertEqual(rebuilt["indexed_rows"], 1)
         with self.connection() as db:
             row = db.execute(f"SELECT chunk_text FROM {ri.FTS_TABLE}").fetchone()
-        self.assertEqual(row["chunk_text"], "Original chunk tex")
+        self.assertEqual(row["chunk_text"], "Original chunk text")
 
     def test_dirtying_a_different_model_does_not_invalidate_active_index(self):
         self.require_fts5()
