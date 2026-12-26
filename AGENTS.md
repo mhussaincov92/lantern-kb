@@ -1,0 +1,80 @@
+# Instructions for coding agents and future iterations
+
+Before changing this repository, read this file and the current [README](README.md). For ingestion, tables, PDF, OCR, chunking, or portability work, read the complete [ROADMAP.md](ROADMAP.md) before proposing or editing code.
+
+The roadmap is the agreed direction. It is not proof that planned features are implemented. Verify the current branch, commit, source code, tests, configuration, and packaging workflow before relying on any status written in historical planning documents.
+
+## Project boundaries
+
+- This repository is Lantern-KB, the local knowledge-base/proxy project. Do not confuse it with the separate Lantern Android application.
+- Keep the current proxy/Ollama architecture and Lantern-compatible API intact unless the user explicitly approves a separate architectural change.
+- SQLite is the one authoritative knowledge store. Do not introduce another database as a shortcut for extraction or OCR metadata.
+- The in-memory semantic cache and lexical indexes are derived data. Preserve complete validation and atomic publication.
+- Keep Ollama direct access on its existing endpoint and the LanternKB proxy on its configured endpoint.
+
+## Data-preservation rules
+
+- Never delete imported documents, historical content, source mappings, chunks, or embeddings because a source file/folder is missing, moved, disconnected, unreadable, or deleted.
+- Never reset, truncate, replace, or experiment against the user's live Acer SQLite database.
+- All automated tests and development experiments must use disposable temporary databases and test source folders.
+- Extraction must be read-only: do not modify, rename, move, or delete the user's original source documents.
+- A failed parser, OCR engine, reindex, chunk rebuild, embedding operation, or cache build must not destroy the previously imported knowledge or replace the last valid cache.
+- Use additive, idempotent SQLite migrations. Preserve old data and test upgrades from a disposable copy of the old schema.
+- Keep source-specific provenance distinct from deduplicated canonical document content where more than one source can map to the same document.
+
+## Ingestion and retrieval rules
+
+- Treat ROADMAP.md as the accepted sequence: baseline fixtures, structured extraction result, common-format tables, extraction-profile persistence, row-aware chunks, native PDF tables, OCR feasibility/package proof, then local OCR and mixed-page refinement.
+- Do not jump straight to OCR or rewrite all parsers in one large change.
+- Table extraction must preserve original reading order, row and column positions, empty cells, real headers, table captions, and section context. Never invent a source header or silently shift values left by dropping blank cells.
+- A retrieved table row must carry enough context to be understood when retrieved by itself.
+- Keep the canonical searchable text in the existing documents.extracted_text model. Chunk offsets must point into that exact text; do not introduce duplicated chunk-text storage without a separately reviewed decision.
+- Persist block boundaries/metadata in the existing SQLite database if the chunker needs them after restart or after source-file deletion.
+- Any output-affecting parser, serializer, table, PDF, or OCR change must be represented in an extraction-profile/version fingerprint.
+- Automatic scanning must not skip an unchanged size/mtime source when its recorded extraction profile differs from the current profile.
+- Do not confuse a source-file profile change with permission to discard previous document versions.
+- Chunk layout changes must be versioned and validated. Re-embed affected passages, rebuild derived indexes, and prune old chunk rows only after the complete replacement set passes validation.
+- Keep semantic and lexical retrieval aligned to the same logical chunk spans. Preserve current feature flags/defaults until evaluation justifies a separate rollout decision.
+- Native PDF text/table extraction comes before OCR. OCR should be selective, local, bounded, provenance-aware, and explicit about failures/uncertainty.
+- Never fetch remote page images or send user documents/text to a cloud OCR service.
+
+## Windows executable and portability are product requirements
+
+The Windows one-file LanternKB.exe is a required deliverable for releasable changes. Do not describe it as an optional afterthought.
+
+- A feature is not complete for Windows until it works in the packaged executable, not only in source-mode Python tests.
+- Do not require end users to install Python, uv, Tesseract, Ghostscript, a PDF renderer, or developer-only tools separately for functionality advertised in the standard executable.
+- Bundle required binaries, DLLs, trained language data, hooks, and other runtime resources through the packaging configuration.
+- Test the executable from paths containing spaces and non-ASCII characters.
+- Keep persistent JSON configuration, SQLite databases, backups, logs, and source folders outside the PyInstaller temporary extraction directory.
+- Preserve independent configuration/database/source paths and current path-resolution behaviour.
+- Verify every supported Windows architecture. An x64 build does not by itself prove native ARM64 support. The user's Snapdragon Windows machine is an important ARM64 acceptance target; state limitations truthfully.
+- For additional operating systems or architectures, build and test separate artifacts. Never claim one Windows EXE is cross-platform.
+- Evaluate exact licences for Python packages, native binaries, transitive libraries, language data, and fonts before bundling them. Do not add a dependency with incompatible distribution obligations without an explicit decision.
+- Measure package size, startup time, extraction/OCR time, peak memory, and temporary disk usage when adding native components.
+
+The executable updater must remain conservative and preserve the active configuration, SQLite database and sidecars, database backups, source files/folders, logs, and other user data. New bundled resources must not weaken updater protections.
+
+## Test and review rules
+
+- Run the relevant existing offline tests plus focused new tests. Use the repository's documented unittest command unless the current project has deliberately changed it.
+- Keep core unit tests deterministic and network-free. Use an OCR adapter/mock for timeout/error/disabled/language cases; separately test the actual bundled OCR engine in package integration.
+- Add fixture assertions for structure, exact row/cell position, block order, canonical text, offsets, and warnings. “Some text was extracted” is not an adequate table test.
+- Test source-profile reprocessing when bytes, size, and modification time are unchanged.
+- Test missing sources, failed extraction, restart, old-schema migration, backup/restore, cache rollback, and executable update preservation.
+- Test the Windows one-file executable when changing ingestion/runtime dependencies. Report source-mode test results separately from packaged-executable results.
+- Never claim ARM64, offline OCR, or portable deployment without an actual test on the claimed target/runtime.
+- Record meaningful evidence: commit SHA, exact test command, result, workflow run/artifact, architecture, and known limitations.
+- Keep changes small and reviewable. Prefer one phase and one primary concern per branch/PR.
+- Do not merge pull requests, publish releases, replace the user's live executable, or perform write-capable live Acer acceptance without explicit user approval.
+- Do not commit or push unrelated work or another iteration's changes. Inspect the branch and working tree first.
+- If a test or package fails, fix or report the failure honestly; do not weaken tests merely to obtain a green run.
+
+## Documentation and handover
+
+- The root-level ROADMAP.md is the canonical future plan for structured extraction, table handling, PDF tables, OCR, and portability.
+- Keep implementation status factual. Update the roadmap progress ledger only when the corresponding code and evidence exist.
+- Historical plan documents may contain old status snapshots. Prefer current code, tests, README, and dated evidence over stale headings.
+- The repository's docs/ directory is also a configurable runtime ingestion source. **Do not place engineering plans, agent instructions, test fixtures, or project documentation in docs/** unless the user explicitly wants those files indexed as knowledge. Keep repository engineering documentation at the root or in a clearly separate developer-only folder.
+- When changing a contract, update the roadmap/README and relevant tests so the next iteration does not need to infer intent from code.
+- When handing work to another iteration, state the exact branch and base commit, files changed, tests run, results, pending risks, and the single next task.
