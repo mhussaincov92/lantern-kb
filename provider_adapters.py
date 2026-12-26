@@ -193,6 +193,8 @@ GENERIC_ADAPTER = _ADAPTERS["openai_compatible"]
 
 def register_adapter(adapter: ProviderAdapter, *, replace: bool = False) -> None:
     """Register an adapter implementation from an application extension module."""
+    if not isinstance(adapter, ProviderAdapter):
+        raise TypeError("Registered adapters must inherit ProviderAdapter.")
     adapter_id = str(getattr(adapter, "adapter_id", "")).strip().casefold()
     if not adapter_id or any(
         not (character.isalnum() or character in {"_", "-"})
