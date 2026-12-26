@@ -95,6 +95,85 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     kb._validated_compaction_thresholds(*values)
 
+    def test_config_parser_repairs_comments_and_trailing_commas_only_outside_strings(self):
+        supplied = """{
+            // configuration comment
+            "paths": {
+                "document_directories": ["docs",],
+            },
+            "upstream": {
+                "ollama_url": "http://example.test/path//kept",
+            },
+            /* block comment */
+        }"""
+        parsed, actions = kb._parse_config_bytes(supplied.encode("utf-8"))
+        self.assertEqual(parsed["paths"]["document_directories"], ["docs"])
+        self.assertEqual(parsed["upstream"]["ollama_url"], "http://example.test/path//kept")
+        self.assertTrue(any("// comment" in action for action in actions))
+        self.assertTrue(any("trailing comma" in action for action in actions))
+
+    def test_config_parser_normalizes_case_only_known_keys_and_preserves_unknown_values(self):
+        supplied = {
+            "Paths": {"Document_Directories": ["docs"], "CustomOption": {"Keep": "exact"}},
+            "Ingestion": {
+                "Auto_Scan": {
+                    "Enabled": True,
+                    "Interval_Seconds": 60,
+                    "Scan_On_Startup": False,
+                }
+            },
+        }
+        normalized, actions = kb._normalise_known_config_keys(supplied)
+        self.assertEqual(normalized["paths"]["document_directories"], ["docs"])
+        self.assertEqual(
+            normalized["ingestion"]["auto_scan"],
+            {"enabled": True, "interval_seconds": 60, "scan_on_startup": False},
+        )
+        self.assertEqual(normalized["paths"]["CustomOption"], {"Keep": "exact"})
+        self.assertGreaterEqual(len(actions), 5)
+
+    def test_config_key_normalization_rejects_ambiguous_case_collisions(self):
+        supplied = {"server": {"port": 8080, "Port": 9090}}
+        with self.assertRaisesRegex(RuntimeError, "both map to 'port'"):
+            kb._normalise_known_config_keys(supplied)
+
+    def test_config_syntax_recovery_backs_up_exact_original_before_atomic_rewrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            original = (
+                b'{\n // retained only in the backup\n'
+                b' "Paths": {"Document_Directories": ["docs",],},\n'
+                b' "Ingestion": {"Auto_Scan": {"Interval_Seconds": 60,},},\n'
+                b'}\n'
+            )
+            config_path.write_bytes(original)
+            with patch.object(kb, "CONFIG_FILE", config_path):
+                kb.ensure_config_file()
+            backups = list(Path(temporary).glob("lantern_kb.json.pre-migration-*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), original)
+            repaired = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(repaired["paths"]["document_directories"], ["docs"])
+            self.assertEqual(repaired["ingestion"]["auto_scan"]["interval_seconds"], 60)
+            self.assertEqual(
+                repaired["ingestion"]["auto_scan"]["enabled"],
+                True,
+            )
+
+    def test_ambiguous_or_unrecognised_json_syntax_is_left_untouched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "lantern_kb.json"
+            original = b'{"paths": [ this is not safely repairable'
+            config_path.write_bytes(original)
+            with patch.object(kb, "CONFIG_FILE", config_path):
+                with self.assertRaises(RuntimeError):
+                    kb.ensure_config_file()
+            self.assertEqual(config_path.read_bytes(), original)
+            self.assertEqual(
+                list(Path(temporary).glob("lantern_kb.json.pre-migration-*.bak")),
+                [],
+            )
+
     def test_boolean_environment_values_are_parsed_explicitly(self):
         with patch.dict(os.environ, {"TEST_AUTO": "false"}, clear=True):
             self.assertFalse(kb._boolean_setting("ingestion", "auto_scan_enabled", "TEST_AUTO", True))
