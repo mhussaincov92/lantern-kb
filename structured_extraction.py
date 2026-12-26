@@ -310,8 +310,64 @@ def _docx_row_is_header(row) -> bool:
     return any(child.tag.rsplit("}", 1)[-1] == "tblHeader" for child in properties)
 
 
+def _docx_paragraph_images(
+    paragraph,
+    *,
+    location_prefix: str,
+    section: str,
+    context_text: str,
+) -> tuple[list[ImageBlock], dict[str, ImageAsset]]:
+    """Extract image relationship bytes and alt text from a DOCX paragraph."""
+    from docx.oxml.ns import qn
+
+    blocks: list[ImageBlock] = []
+    assets: dict[str, ImageAsset] = {}
+    relationships = paragraph.part.related_parts
+
+    for image_number, blip in enumerate(paragraph._p.iter(qn("a:blip")), start=1):
+        relationship_id = blip.get(qn("r:embed")) or blip.get(qn("r:link"))
+        if not relationship_id:
+            continue
+        part = relationships.get(relationship_id)
+        if part is None:
+            continue
+        try:
+            asset = make_image_asset(part.blob, getattr(part, "content_type", ""))
+        except (ValueError, OSError):
+            continue
+
+        alt_text = ""
+        drawing = blip
+        while drawing is not None and drawing.tag.rsplit("}", 1)[-1] not in {"inline", "anchor"}:
+            drawing = drawing.getparent()
+        if drawing is not None:
+            for properties in drawing.iter():
+                if properties.tag.rsplit("}", 1)[-1] == "docPr":
+                    alt_text = (
+                        properties.get("descr", "").strip()
+                        or properties.get("title", "").strip()
+                    )
+                    break
+
+        part_name = str(getattr(part, "partname", ""))
+        blocks.append(
+            ImageBlock(
+                alt_text=alt_text,
+                asset_id=asset.asset_id,
+                media_type=asset.media_type,
+                location=f"{location_prefix}, image {image_number}",
+                source_member=part_name,
+                section=section,
+                context_text=context_text,
+            )
+        )
+        assets.setdefault(asset.asset_id, asset)
+
+    return blocks, assets
+
+
 def extract_docx(path: Path) -> ExtractionResult:
-    """Extract DOCX paragraphs and tables in actual body reading order."""
+    """Extract DOCX paragraphs, tables, and embedded pictures in body reading order."""
     from docx import Document
     from docx.oxml.ns import qn
     from docx.table import Table
@@ -319,21 +375,47 @@ def extract_docx(path: Path) -> ExtractionResult:
 
     document = Document(str(path))
     blocks: list[ExtractionBlock] = []
+    assets: dict[str, ImageAsset] = {}
     paragraph_number = 0
     table_number = 0
+    current_section = ""
+    last_context = ""
 
     for child in document.element.body.iterchildren():
         if child.tag == qn("w:p"):
             paragraph_number += 1
             paragraph = Paragraph(child, document)
             text = paragraph.text.strip()
-            if not text:
-                continue
             style_name = getattr(paragraph.style, "name", "") or ""
             kind = "heading" if style_name.casefold().startswith("heading") else "paragraph"
-            blocks.append(
-                TextBlock(text=text, kind=kind, location=f"paragraph {paragraph_number}")
+
+            if text:
+                blocks.append(
+                    TextBlock(text=text, kind=kind, location=f"paragraph {paragraph_number}")
+                )
+                if kind == "heading":
+                    current_section = text
+                elif style_name.casefold() != "caption":
+                    last_context = text
+
+            images, paragraph_assets = _docx_paragraph_images(
+                paragraph,
+                location_prefix=f"paragraph {paragraph_number}",
+                section=current_section,
+                context_text=last_context,
             )
+
+            if style_name.casefold() == "caption" and text:
+                for index in range(len(blocks) - 1, -1, -1):
+                    if isinstance(blocks[index], ImageBlock) and not blocks[index].caption:
+                        blocks[index] = replace(blocks[index], caption=text)
+                        break
+
+            blocks.extend(images)
+            assets.update(paragraph_assets)
+            if text and style_name.casefold() == "caption":
+                last_context = text
+
         elif child.tag == qn("w:tbl"):
             table_number += 1
             table = Table(child, document)
@@ -341,22 +423,60 @@ def extract_docx(path: Path) -> ExtractionResult:
                 tuple(cell.text.strip() for cell in row.cells)
                 for row in table.rows
             ]
-            if not source_rows:
-                continue
-
-            has_header = _docx_row_is_header(table.rows[0])
-            headers = source_rows[0] if has_header else ()
-            data_rows = source_rows[1:] if has_header else source_rows
-            blocks.append(
-                TableBlock(
-                    rows=tuple(data_rows),
-                    headers=tuple(headers),
-                    header_source="source-marked" if has_header else "",
-                    location=f"table {table_number}",
+            if source_rows:
+                has_header = _docx_row_is_header(table.rows[0])
+                headers = source_rows[0] if has_header else ()
+                data_rows = source_rows[1:] if has_header else source_rows
+                blocks.append(
+                    TableBlock(
+                        rows=tuple(data_rows),
+                        headers=tuple(headers),
+                        header_source="source-marked" if has_header else "",
+                        location=f"table {table_number}",
+                    )
                 )
-            )
 
-    return ExtractionResult(tuple(blocks))
+            # Pictures inside table cells keep their original cell coordinates.
+            for row_index, row in enumerate(table.rows, start=1):
+                for column_index, cell in enumerate(row.cells, start=1):
+                    for paragraph_index, paragraph in enumerate(cell.paragraphs, start=1):
+                        images, paragraph_assets = _docx_paragraph_images(
+                            paragraph,
+                            location_prefix=(
+                                f"table {table_number}, row {row_index}, "
+                                f"column {column_index}, paragraph {paragraph_index}"
+                            ),
+                            section=current_section,
+                            context_text=cell.text.strip() or last_context,
+                        )
+                        blocks.extend(images)
+                        assets.update(paragraph_assets)
+
+    # Headers and footers have their own package parts and relationships.
+    seen_header_parts: set[str] = set()
+    for section_index, section in enumerate(document.sections, start=1):
+        for label in (
+            "header", "first_page_header", "even_page_header",
+            "footer", "first_page_footer", "even_page_footer",
+        ):
+            part_container = getattr(section, label, None)
+            if part_container is None:
+                continue
+            part_name = str(getattr(part_container.part, "partname", ""))
+            if part_name in seen_header_parts:
+                continue
+            seen_header_parts.add(part_name)
+            for paragraph_index, paragraph in enumerate(part_container.paragraphs, start=1):
+                images, paragraph_assets = _docx_paragraph_images(
+                    paragraph,
+                    location_prefix=f"section {section_index} {label}, paragraph {paragraph_index}",
+                    section="Document header/footer",
+                    context_text=paragraph.text.strip(),
+                )
+                blocks.extend(images)
+                assets.update(paragraph_assets)
+
+    return ExtractionResult(tuple(blocks), assets=tuple(assets.values()))
 
 
 def _positive_span(value: str | None, default: int = 1, maximum: int = 256) -> int:
