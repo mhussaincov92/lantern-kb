@@ -9,7 +9,7 @@ SQLite is the authoritative knowledge store. Once documents have been imported, 
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
-- `provider_adapters.py` — modular upstream provider registry and protocol adapters.
+- `provider_adapters/` — modular upstream provider registry, shared adapter contract, and individual provider implementations.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
 - `lantern_knowledge.sqlite3` — authoritative SQLite knowledge store, created automatically at the configured path.
 - The document source folders — default to `docs/`, with one or more accessible folders configurable in the JSON file.
@@ -78,7 +78,7 @@ Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the 
 
 ## Modular provider adapters
 
-Provider-specific behavior is kept in `provider_adapters.py`, separate from the generic API and retrieval engine. The selected adapter owns the default chat/model endpoints, model-catalogue decoding, provider-specific authentication headers, chat-request preparation, non-stream response normalization, SSE event translation, and multimodal image encoding.
+Provider-specific behavior is kept in the `provider_adapters/` package, separate from the generic API and retrieval engine. The selected adapter owns the default chat/model endpoints, model-catalogue decoding, provider-specific authentication headers, chat-request preparation, non-stream response normalization, SSE event translation, and multimodal image encoding.
 
 The built-in adapters are:
 
@@ -142,8 +142,8 @@ These are generic service capabilities, not per-application switches. A client t
 
 ## Optional Windows executable build (PyInstaller)
 
-The source-based runtime uses `lantern_kb.py` and its adjacent runtime
-module `provider_adapters.py`, plus the external `lantern_kb.json`
+The source-based runtime uses `lantern_kb.py` and the adjacent
+`provider_adapters/` package, plus the external `lantern_kb.json`
 configuration and `lantern_knowledge.sqlite3` database. A one-file Windows
 executable bundles the Python modules, while keeping configuration and data
 external.
