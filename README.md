@@ -78,7 +78,7 @@ Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the 
 
 ## Modular provider adapters
 
-Provider-specific behavior is kept in `provider_adapters.py`, separate from the generic API and retrieval engine. The selected adapter owns the default chat/model endpoints, model-catalogue decoding, chat-request preparation, non-stream response normalization, SSE event translation, and multimodal image encoding.
+Provider-specific behavior is kept in `provider_adapters.py`, separate from the generic API and retrieval engine. The selected adapter owns the default chat/model endpoints, model-catalogue decoding, provider-specific authentication headers, chat-request preparation, non-stream response normalization, SSE event translation, and multimodal image encoding.
 
 The built-in adapters are:
 
@@ -113,7 +113,7 @@ The three module switches are independent:
 
 Each switch defaults to `true`. The independent environment overrides are `LANTERN_KB_PROVIDER_CHAT_REQUESTS_ENABLED`, `LANTERN_KB_PROVIDER_MODEL_DISCOVERY_ENABLED`, and `LANTERN_KB_PROVIDER_MULTIMODAL_ENABLED`. The selected adapter can also be overridden with `LANTERN_KB_PROVIDER_ADAPTER`. JSON values accept true/false (or the usual boolean strings). Changes require a service restart.
 
-The provider registry is intentionally small and explicit. Adapter implementations can be registered from an extension module with `provider_adapters.register_adapter()`. An adapter for a different provider protocol must translate the full chat request, non-stream response, and streaming events; changing only the image field is not sufficient. Unknown adapter IDs fail at startup rather than silently selecting the wrong wire format. The active adapter and module switches are reported by `GET /v1/capabilities`.
+The provider registry is intentionally small and explicit. Adapter implementations can be registered from an extension module with `provider_adapters.register_adapter()`. An adapter for a different provider protocol must translate the full chat request, provider authentication headers, non-stream response, and streaming events; changing only the image field is not sufficient. The proxy's own `LANTERN_KB_API_KEY` is never handed to an adapter or forwarded upstream. Unknown adapter IDs fail at startup rather than silently selecting the wrong wire format. The active adapter and module switches are reported by `GET /v1/capabilities`.
 
 **Current boundary:** the provider adapter currently covers chat completions, model discovery, and multimodal request formatting. Document/query embeddings still use the existing Ollama `/api/embeddings` backend configured by `upstream.ollama_url`. A separate embedding-provider interface is a follow-on step before the whole retrieval engine can be moved between embedding vendors independently.
 
