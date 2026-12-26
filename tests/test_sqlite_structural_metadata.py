@@ -157,6 +157,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 (str(self.root / "old.txt"),),
             )
             legacy.execute("PRAGMA user_version = 2")
+            legacy.commit()
         finally:
             legacy.close()
 
