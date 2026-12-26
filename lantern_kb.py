@@ -6472,23 +6472,34 @@ async def stream_upstream_chat(
                 yield "data: [DONE]\n\n"
                 return
 
-            event_lines: list[str] = []
-            async for line in response.aiter_lines():
-                event_lines.append(line)
-                if line == "":
-                    translated_lines = selected_adapter.translate_stream_event(
-                        event_lines
+            if selected_adapter.stream_format == "ndjson":
+                stream_state = selected_adapter.create_stream_state(payload)
+                async for line in response.aiter_lines():
+                    translated_lines = selected_adapter.translate_stream_line(
+                        line, stream_state
                     )
                     for translated_line in translated_lines:
                         yield translated_line + "\n"
-                    event_lines = []
-
-            # Some upstreams close the stream without a final blank line.
-            if event_lines:
-                for translated_line in selected_adapter.translate_stream_event(
-                    event_lines
-                ):
+                for translated_line in selected_adapter.finish_stream(stream_state):
                     yield translated_line + "\n"
+            else:
+                event_lines: list[str] = []
+                async for line in response.aiter_lines():
+                    event_lines.append(line)
+                    if line == "":
+                        translated_lines = selected_adapter.translate_stream_event(
+                            event_lines
+                        )
+                        for translated_line in translated_lines:
+                            yield translated_line + "\n"
+                        event_lines = []
+
+                # Some upstreams close the stream without a final blank line.
+                if event_lines:
+                    for translated_line in selected_adapter.translate_stream_event(
+                        event_lines
+                    ):
+                        yield translated_line + "\n"
     except asyncio.CancelledError:
         log.info("Downstream chat stream cancelled; upstream request closed")
         raise
