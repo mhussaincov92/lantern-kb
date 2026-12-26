@@ -664,3 +664,16 @@ interruptible. During application shutdown, the lifespan handler signals
 synchronous workers; they stop before starting another embedding attempt,
 chunk, or document. An already in-flight Requests call cannot be force-cancelled
 from another thread, so shutdown may wait for its bounded read timeout.
+
+
+### Provider-combination test matrix
+
+The provider adapters are exercised with a nine-case pairwise matrix across chat,
+model discovery, embedding and reranking. Every pair of choices across the three
+adapter registries is represented, and each adapter choice is covered with
+reranking both enabled and disabled. The GitHub Actions workflow runs one
+offline matrix case per job before the Windows packaged integration job. The
+matrix also has dedicated checks for separate chat/catalogue/embedding
+credentials, disabled-module generic fallbacks, and stale model-catalogue
+fallback behaviour. The normal Windows regression suite runs all nine cases
+together as well.

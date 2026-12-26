@@ -1255,18 +1255,28 @@ try:
 except ValueError as exc:
     raise RuntimeError(str(exc)) from exc
 
-# Disabled optional modules fall back to the generic OpenAI-compatible
-# implementation rather than disabling the underlying client API.
-ACTIVE_CHAT_ADAPTER = (
-    PROVIDER_ADAPTER
-    if PROVIDER_CHAT_REQUESTS_ENABLED
-    else provider_adapters.GENERIC_ADAPTER
+# Disabled optional modules fall back to their own generic implementation
+# rather than disabling the underlying client API.
+def _select_chat_adapter(configured_adapter, enabled: bool):
+    return configured_adapter if enabled else provider_adapters.GENERIC_ADAPTER
+
+
+def _select_model_discovery_adapter(configured_adapter, enabled: bool):
+    return (
+        configured_adapter
+        if enabled
+        else model_discovery_adapters.GENERIC_ADAPTER
+    )
+
+
+ACTIVE_CHAT_ADAPTER = _select_chat_adapter(
+    PROVIDER_ADAPTER, PROVIDER_CHAT_REQUESTS_ENABLED
 )
-ACTIVE_MODEL_ADAPTER = (
-    MODEL_DISCOVERY_ADAPTER
-    if PROVIDER_MODEL_DISCOVERY_ENABLED
-    else model_discovery_adapters.GENERIC_ADAPTER
+ACTIVE_MODEL_ADAPTER = _select_model_discovery_adapter(
+    MODEL_DISCOVERY_ADAPTER, PROVIDER_MODEL_DISCOVERY_ENABLED
 )
+
+
 def _select_multimodal_adapter(chat_adapter, multimodal_enabled: bool):
     """Keep image encoding on the same wire protocol as the active chat adapter."""
     return (

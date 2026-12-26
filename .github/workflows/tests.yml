@@ -50,11 +50,48 @@ jobs:
         run: uv run python -m unittest discover -s tests -v
 
 
+  provider-combination-matrix:
+    name: Provider pairwise (${{ matrix.case_id }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case_id: case-01
+          - case_id: case-02
+          - case_id: case-03
+          - case_id: case-04
+          - case_id: case-05
+          - case_id: case-06
+          - case_id: case-07
+          - case_id: case-08
+          - case_id: case-09
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run selected provider combination
+        run: uv run python -m unittest discover -s tests -p test_provider_combination_matrix.py -v
+        env:
+          LANTERN_KB_PROVIDER_MATRIX_CASE: ${{ matrix.case_id }}
+
+
   windows-package-build:
     name: Windows PyInstaller package smoke build
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.ref == 'refs/heads/feature/hybrid-retrieval' || github.ref == 'refs/heads/feature/table-aware-ingestion' || github.ref == 'refs/heads/feature/durable-image-ingestion' || github.ref == 'refs/heads/feature/generic-client-capabilities' || github.ref == 'refs/heads/feature/provider-adapter-modularity' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
-    needs: windows-tests
+    needs: [windows-tests, provider-combination-matrix]
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
