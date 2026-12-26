@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+from adapter_contracts import (
+    AdapterContract,
+    available_adapters as _available_adapters,
+    get_adapter as _get_adapter,
+    initialise_registry,
+    register_adapter as _register_adapter,
+)
+
 from .base import RerankingAdapter
 from .reciprocal_rank_fusion import ReciprocalRankFusionAdapter
 
 
-_ADAPTERS: dict[str, RerankingAdapter] = {
-    "reciprocal_rank_fusion": ReciprocalRankFusionAdapter(),
-}
+_CONTRACT = AdapterContract(
+    pipeline="reranking",
+    base_class=RerankingAdapter,
+    required_methods=("rerank",),
+)
+_ADAPTERS: dict[str, RerankingAdapter] = initialise_registry(
+    (ReciprocalRankFusionAdapter,),
+    _CONTRACT,
+)
 
 
 def register_adapter(
@@ -17,35 +31,15 @@ def register_adapter(
     replace: bool = False,
 ) -> None:
     """Register an extension reranker after validating its contract."""
-    if not isinstance(adapter, RerankingAdapter):
-        raise TypeError("Registered reranking adapters must inherit RerankingAdapter.")
-    adapter_id = str(getattr(adapter, "adapter_id", "")).strip().casefold()
-    if not adapter_id or any(
-        not (character.isalnum() or character in {"_", "-"})
-        for character in adapter_id
-    ):
-        raise ValueError("Reranking adapter IDs must use letters, digits, '_' or '-'.")
-    if type(adapter).rerank is RerankingAdapter.rerank:
-        raise TypeError("Reranking adapters must implement rerank().")
-    if adapter_id in _ADAPTERS and not replace:
-        raise ValueError(f"Reranking adapter '{adapter_id}' is already registered.")
-    _ADAPTERS[adapter_id] = adapter
+    _register_adapter(_ADAPTERS, adapter, _CONTRACT, replace=replace)
 
 
 def available_adapters() -> tuple[str, ...]:
-    return tuple(sorted(_ADAPTERS))
+    return _available_adapters(_ADAPTERS)
 
 
 def get_adapter(adapter_id: str) -> RerankingAdapter:
-    key = str(adapter_id).strip().casefold()
-    adapter = _ADAPTERS.get(key)
-    if adapter is None:
-        raise ValueError(
-            f"Unknown reranking adapter '{adapter_id}'. Available adapters: "
-            + ", ".join(available_adapters())
-            + "."
-        )
-    return adapter
+    return _get_adapter(_ADAPTERS, adapter_id, "reranking")
 
 
 __all__ = [

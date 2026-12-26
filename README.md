@@ -163,7 +163,7 @@ The embedding switches are independent:
 
 Environment overrides are `LANTERN_KB_EMBEDDINGS_ENABLED`, `LANTERN_KB_EMBEDDING_INDEXING_ENABLED`, `LANTERN_KB_EMBEDDING_QUERY_ENABLED`, `LANTERN_KB_EMBEDDING_ADAPTER`, `LANTERN_KB_EMBEDDING_BASE_URL`, `LANTERN_KB_EMBEDDING_MODEL`, and `LANTERN_KB_RETRIEVAL_ENABLED`. The `retrieval.hybrid.enabled` setting continues to control the separate lexical/hybrid index. Changes require a service restart.
 
-New embedding backends can be added independently by implementing `EmbeddingAdapter` in `embedding_adapters/base.py` and registering an instance through `embedding_adapters.register_adapter()`. Chat adapters and embedding adapters have separate registries: adding or disabling one does not force a matching adapter to be installed for the other pipeline.
+New embedding backends can be added independently by implementing `EmbeddingAdapter` in `embedding_adapters/base.py` and registering an instance through `embedding_adapters.register_adapter()`. Chat adapters and embedding adapters have separate registries: adding or disabling one does not force a matching adapter to be installed for the other pipeline. All four pipeline registries use the shared `adapter_contracts.py` lifecycle: built-ins are constructed through the same no-argument initialisation and validation path as extension adapters, and registration applies consistent ID, metadata, duplicate, and explicit-replacement rules. Each pipeline still validates its own required protocol hooks and endpoint paths.
 
 ### Independent reranking adapters
 

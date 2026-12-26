@@ -2,17 +2,33 @@
 
 from __future__ import annotations
 
+from adapter_contracts import (
+    AdapterContract,
+    available_adapters as _available_adapters,
+    get_adapter as _get_adapter,
+    initialise_registry,
+    register_adapter as _register_adapter,
+)
+
 from .base import ModelDiscoveryAdapter
 from .ollama import OllamaModelDiscoveryAdapter
 from .ollama_native import OllamaNativeModelDiscoveryAdapter
 from .openai_compatible import OpenAICompatibleModelDiscoveryAdapter
 
 
-_ADAPTERS: dict[str, ModelDiscoveryAdapter] = {
-    "ollama": OllamaModelDiscoveryAdapter(),
-    "ollama_native": OllamaNativeModelDiscoveryAdapter(),
-    "openai_compatible": OpenAICompatibleModelDiscoveryAdapter(),
-}
+_CONTRACT = AdapterContract(
+    pipeline="model-discovery",
+    base_class=ModelDiscoveryAdapter,
+    path_attributes=("catalogue_path",),
+)
+_ADAPTERS: dict[str, ModelDiscoveryAdapter] = initialise_registry(
+    (
+        OllamaModelDiscoveryAdapter,
+        OllamaNativeModelDiscoveryAdapter,
+        OpenAICompatibleModelDiscoveryAdapter,
+    ),
+    _CONTRACT,
+)
 GENERIC_ADAPTER = _ADAPTERS["openai_compatible"]
 
 
@@ -22,38 +38,18 @@ def register_adapter(
     replace: bool = False,
 ) -> None:
     """Register a model-catalogue adapter from an extension module."""
-    if not isinstance(adapter, ModelDiscoveryAdapter):
-        raise TypeError("Registered model-discovery adapters must inherit ModelDiscoveryAdapter.")
-    adapter_id = str(getattr(adapter, "adapter_id", "")).strip().casefold()
-    if not adapter_id or any(
-        not (character.isalnum() or character in {"_", "-"})
-        for character in adapter_id
-    ):
-        raise ValueError("Model-discovery adapter IDs must use letters, digits, '_' or '-'.")
-    if not isinstance(getattr(adapter, "catalogue_path", None), str) or not adapter.catalogue_path.startswith("/"):
-        raise ValueError("Model-discovery adapters must declare an absolute catalogue_path.")
-    if adapter_id in _ADAPTERS and not replace:
-        raise ValueError(f"Model-discovery adapter '{adapter_id}' is already registered.")
-    _ADAPTERS[adapter_id] = adapter
+    global GENERIC_ADAPTER
+    adapter_id = _register_adapter(_ADAPTERS, adapter, _CONTRACT, replace=replace)
     if adapter_id == "openai_compatible":
-        global GENERIC_ADAPTER
         GENERIC_ADAPTER = adapter
 
 
 def available_adapters() -> tuple[str, ...]:
-    return tuple(sorted(_ADAPTERS))
+    return _available_adapters(_ADAPTERS)
 
 
 def get_adapter(adapter_id: str) -> ModelDiscoveryAdapter:
-    key = str(adapter_id).strip().casefold()
-    adapter = _ADAPTERS.get(key)
-    if adapter is None:
-        raise ValueError(
-            f"Unknown model-discovery adapter '{adapter_id}'. Available adapters: "
-            + ", ".join(available_adapters())
-            + "."
-        )
-    return adapter
+    return _get_adapter(_ADAPTERS, adapter_id, "model-discovery")
 
 
 __all__ = [
