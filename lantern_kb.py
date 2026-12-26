@@ -1645,7 +1645,8 @@ if not isinstance(logging.getLevelName(LOG_LEVEL), int):
     raise RuntimeError("logging.level must be DEBUG, INFO, WARNING, ERROR, or CRITICAL.")
 
 SUPPORTED_EXTS = {
-    ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm", ".epub"
+    ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm",
+    ".epub", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg"
 }
 
 _URL_IN_LOG_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -2379,7 +2380,8 @@ def _xml_local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _extract_epub_text(path: Path) -> str:
+def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
+    """Extract EPUB spine text and keep each embedded image beside its chapter context."""
     with zipfile.ZipFile(path) as archive:
         infos = archive.infolist()
         if len(infos) > 10000 or sum(info.file_size for info in infos) > 128 * 1024 * 1024:
@@ -2422,19 +2424,20 @@ def _extract_epub_text(path: Path) -> str:
             elif local == "itemref" and node.attrib.get("idref"):
                 spine.append(node.attrib["idref"])
 
-        extracted = _BoundedTextBuilder()
-        for item in metadata:
-            extracted.append(item)
-            extracted.append("\n\n")
+        blocks: list[structured_extraction.ExtractionBlock] = [
+            structured_extraction.TextBlock(item, kind="metadata")
+            for item in metadata
+        ]
+        assets: dict[str, structured_extraction.ImageAsset] = {}
+        warnings: list[str] = []
         chapters_found = False
+        unique_image_bytes = 0
 
         for index, item_id in enumerate(spine, start=1):
             href = manifest.get(item_id)
             if not href:
                 continue
-            # EPUB manifest hrefs are URI references, not raw ZIP paths:
-            # discard query/fragment components, decode escaped path characters,
-            # and reject external or archive-absolute references before joining.
+
             href_parts = urlsplit(href)
             if href_parts.scheme or href_parts.netloc or href_parts.path.startswith("/"):
                 raise ValueError(f"EPUB chapter path is invalid or missing: {href}")
@@ -2442,18 +2445,77 @@ def _extract_epub_text(path: Path) -> str:
             member = posixpath.normpath(posixpath.join(package_dir, href_path))
             if member.startswith("../") or member.startswith("/") or member not in names:
                 raise ValueError(f"EPUB chapter path is invalid or missing: {href}")
+
             chapter_html = _safe_epub_member(archive, member).decode("utf-8-sig", errors="replace")
-            chapter_text = _extract_html_text(chapter_html)
-            if chapter_text:
-                if chapters_found:
-                    extracted.append("\n\n")
-                extracted.append(f"Chapter {index}\n")
-                extracted.append(chapter_text)
+
+            def resolve_epub_image(source: str):
+                nonlocal unique_image_bytes
+                parsed = urlsplit(source)
+                if parsed.scheme or parsed.netloc or parsed.path.startswith("/") or not parsed.path:
+                    raise ValueError("External, absolute, or empty EPUB image references are not imported.")
+                decoded = unquote(parsed.path)
+                image_member = posixpath.normpath(
+                    posixpath.join(posixpath.dirname(member), decoded)
+                )
+                if (
+                    image_member.startswith("../")
+                    or image_member.startswith("/")
+                    or image_member not in names
+                ):
+                    raise ValueError("EPUB image reference escapes the archive or is missing.")
+                info = archive.getinfo(image_member)
+                if info.file_size > 16 * 1024 * 1024:
+                    raise ValueError("EPUB image exceeds the 16 MiB per-image limit.")
+                image_data = _safe_epub_member(archive, image_member)
+                asset = structured_extraction.make_image_asset(
+                    image_data,
+                    {
+                        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                        ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff",
+                        ".tiff": "image/tiff", ".webp": "image/webp", ".svg": "image/svg+xml",
+                    }.get(Path(image_member).suffix.lower(), ""),
+                )
+                if asset.asset_id not in assets:
+                    if unique_image_bytes + len(asset.data) > 64 * 1024 * 1024:
+                        raise ValueError("EPUB exceeds the 64 MiB durable image budget.")
+                    assets[asset.asset_id] = asset
+                    unique_image_bytes += len(asset.data)
+                return assets[asset.asset_id]
+
+            chapter_result = structured_extraction.extract_html(
+                chapter_html,
+                image_resolver=resolve_epub_image,
+                location_prefix=f"EPUB chapter {index} ({member})",
+            )
+            chapter_has_content = bool(chapter_result.blocks)
+            if chapter_has_content:
+                blocks.append(
+                    structured_extraction.TextBlock(
+                        f"Chapter {index}: {member}",
+                        kind="chapter",
+                        location=member,
+                    )
+                )
+                blocks.extend(chapter_result.blocks)
                 chapters_found = True
+            warnings.extend(chapter_result.warnings)
 
         if not chapters_found:
             raise ValueError("EPUB contains no readable chapters")
-        return extracted.build()
+        return structured_extraction.ExtractionResult(
+            tuple(blocks),
+            tuple(warnings),
+            tuple(assets.values()),
+        )
+
+
+def _extract_epub_text(path: Path) -> str:
+    """Backward-compatible text-only EPUB extraction wrapper."""
+    result = _extract_epub_result(path)
+    return structured_extraction.serialize_extraction(
+        result,
+        max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+    )
 
 
 PDF_MAX_PAGES = 10_000
@@ -2509,59 +2571,108 @@ def _validate_docx_archive(path: Path) -> None:
             )
 
 
-def extract_file_text(path: Path) -> str:
+IMAGE_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg"
+}
+MAX_IMAGE_ASSET_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT = 64 * 1024 * 1024
+MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
+IMAGE_EXTRACTION_VERSION = 1
+
+
+def _limit_image_extraction(
+    result: structured_extraction.ExtractionResult,
+) -> structured_extraction.ExtractionResult:
+    """Apply a per-asset, per-document, and occurrence limit without losing text."""
+    allowed: dict[str, structured_extraction.ImageAsset] = {}
+    warnings = list(result.warnings)
+    total_bytes = 0
+    for asset in result.assets:
+        if len(asset.data) > MAX_IMAGE_ASSET_BYTES:
+            warnings.append(
+                f"Image asset {asset.asset_id} exceeds the {MAX_IMAGE_ASSET_BYTES}-byte limit."
+            )
+            continue
+        if asset.asset_id not in allowed:
+            if total_bytes + len(asset.data) > MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT:
+                warnings.append("Document exceeded the durable image storage budget; later images were skipped.")
+                continue
+            allowed[asset.asset_id] = asset
+            total_bytes += len(asset.data)
+
+    blocks = []
+    occurrence_count = 0
+    for block in result.blocks:
+        if isinstance(block, structured_extraction.ImageBlock):
+            occurrence_count += 1
+            if occurrence_count > MAX_IMAGE_OCCURRENCES_PER_DOCUMENT:
+                warnings.append("Document exceeded the image occurrence limit; later occurrences were skipped.")
+                continue
+            if block.asset_id and block.asset_id not in allowed:
+                block = structured_extraction.replace(
+                    block, asset_id="", media_type=""
+                ) if hasattr(structured_extraction, "replace") else block
+        blocks.append(block)
+
+    return structured_extraction.ExtractionResult(
+        tuple(blocks),
+        tuple(warnings),
+        tuple(allowed.values()),
+    )
+
+
+def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
+    """Return ordered extraction blocks and original image bytes for SQLite ingestion."""
     extension = path.suffix.lower()
 
     if extension in {".txt", ".log"}:
-        return _read_bounded_text_file(path, "utf-8")
-
-    if extension == ".md":
-        source = _read_bounded_text_file(path, "utf-8-sig")
-        return structured_extraction.serialize_extraction(
-            structured_extraction.extract_markdown(source),
-            max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+        text = _read_bounded_text_file(path, "utf-8")
+        result = structured_extraction.ExtractionResult(
+            (structured_extraction.TextBlock(text),) if text else ()
         )
-
-    if extension in {".html", ".htm"}:
+    elif extension == ".md":
         source = _read_bounded_text_file(path, "utf-8-sig")
-        return structured_extraction.serialize_extraction(
-            structured_extraction.extract_html(source),
-            max_bytes=MAX_EXTRACTED_TEXT_BYTES,
-        )
-
-    if extension == ".epub":
-        return _extract_epub_text(path)
-
-    if extension == ".pdf":
+        result = structured_extraction.extract_markdown(source)
+    elif extension in {".html", ".htm"}:
+        source = _read_bounded_text_file(path, "utf-8-sig")
+        result = structured_extraction.extract_html(source)
+    elif extension == ".epub":
+        result = _extract_epub_result(path)
+    elif extension == ".pdf":
         result = structured_extraction.extract_pdf(
             path,
             max_pages=PDF_MAX_PAGES,
             max_bytes=MAX_EXTRACTED_TEXT_BYTES,
             reader_factory=PdfReader,
         )
-        return structured_extraction.serialize_extraction(
-            result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
-        )
-
-    if extension == ".docx":
+    elif extension == ".docx":
         _validate_docx_archive(path)
         result = structured_extraction.extract_docx(path)
-        return structured_extraction.serialize_extraction(
-            result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
-        )
-
-    if extension == ".csv":
+    elif extension == ".csv":
         result = structured_extraction.extract_csv(path, header_mode=CSV_HEADER_MODE)
-        return structured_extraction.serialize_extraction(
-            result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
+    elif extension == ".json":
+        text = _read_bounded_text_file(path, "utf-8-sig")
+        result = structured_extraction.ExtractionResult(
+            (structured_extraction.TextBlock(text),) if text else ()
         )
+    elif extension in IMAGE_EXTS:
+        result = structured_extraction.extract_standalone_image(
+            path,
+            max_bytes=MAX_IMAGE_ASSET_BYTES,
+        )
+    else:
+        result = structured_extraction.ExtractionResult(())
 
-    if extension == ".json":
-        # JSON is already text. Keep the original representation rather than
-        # building a second Python object graph and a pretty-printed copy.
-        return _read_bounded_text_file(path, "utf-8-sig")
+    return _limit_image_extraction(result)
 
-    return ""
+
+def extract_file_text(path: Path) -> str:
+    """Backward-compatible text serializer for existing callers and tests."""
+    result = extract_file_result(path)
+    return structured_extraction.serialize_extraction(
+        result,
+        max_bytes=MAX_EXTRACTED_TEXT_BYTES,
+    )
 
 
 def _is_link_or_reparse_point(metadata) -> bool:
