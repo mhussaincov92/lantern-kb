@@ -29,6 +29,14 @@ class OllamaNativeAdapter(ProviderAdapter):
     multimodal_image_formats = ("image/png", "image/jpeg")
     stream_format = "ndjson"
 
+    @staticmethod
+    def _endpoint_url(base_url: str, path: str) -> str:
+        # Native Ollama endpoints live at the API root, not under /v1.
+        base = base_url.rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+        return base + path
+
     def build_auth_headers(self, api_key: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
