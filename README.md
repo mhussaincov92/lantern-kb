@@ -75,6 +75,47 @@ Enable it in `lantern_kb.json`:
 
 Or set `LANTERN_KB_ASSET_API_ENABLED=true`. When the extension is disabled, the asset route returns 404. Set `LANTERN_KB_API_KEY` when clients need a credential; clients send it as a Bearer token. The same proxy authentication middleware applies to the capability and asset routes as to the core API. Without a configured key, keep the service behind a trusted network boundary.
 
+## Modular provider adapters
+
+Provider-specific behavior is kept in `provider_adapters.py`, separate from the generic API and retrieval engine. The selected adapter owns the default chat/model endpoints, model-catalogue decoding, chat-request preparation, non-stream response normalization, SSE event translation, and multimodal image encoding.
+
+The built-in adapters are:
+
+- `ollama` — the existing default. It uses Ollama's `/api/tags` model catalogue and its OpenAI-compatible `/v1/chat/completions` endpoint. This preserves the current default behavior.
+- `openai_compatible` — uses the standard `/v1/models` catalogue and `/v1/chat/completions` request contract.
+
+Set the provider and its modules in `lantern_kb.json`:
+
+```json
+{
+  "upstream": {
+    "base_url": ""
+  },
+  "providers": {
+    "adapter": "ollama",
+    "modules": {
+      "chat_requests": true,
+      "model_discovery": true,
+      "multimodal": true
+    }
+  }
+}
+```
+
+The empty `upstream.base_url` preserves the legacy `upstream.ollama_url` as the default base. To select a remote OpenAI-compatible chat/model endpoint, set `providers.adapter` to `openai_compatible` and set `upstream.base_url` to the provider's API root (either the host root or a root ending in `/v1`). Explicit `upstream.chat_completions_url` and `upstream.model_list_url` values continue to override the adapter's endpoint defaults. Set `UPSTREAM_API_KEY` in the process environment for server-side upstream authentication; do not put credentials in JSON.
+
+The three module switches are independent:
+
+- `chat_requests` — enables the selected adapter's chat URL and request/response/stream translation hooks. When off, requests use the generic OpenAI-compatible pass-through adapter.
+- `model_discovery` — enables the selected adapter's model-list URL and catalogue parser. When off, model discovery uses the generic `/v1/models` contract.
+- `multimodal` — enables the selected adapter's image-content encoding. When off, retrieved image bytes are not attached to chat requests; text retrieval and normal chat continue.
+
+Each switch defaults to `true`. The independent environment overrides are `LANTERN_KB_PROVIDER_CHAT_REQUESTS_ENABLED`, `LANTERN_KB_PROVIDER_MODEL_DISCOVERY_ENABLED`, and `LANTERN_KB_PROVIDER_MULTIMODAL_ENABLED`. The selected adapter can also be overridden with `LANTERN_KB_PROVIDER_ADAPTER`. JSON values accept true/false (or the usual boolean strings). Changes require a service restart.
+
+The provider registry is intentionally small and explicit. Adapter implementations can be registered from an extension module with `provider_adapters.register_adapter()`. An adapter for a different provider protocol must translate the full chat request, non-stream response, and streaming events; changing only the image field is not sufficient. Unknown adapter IDs fail at startup rather than silently selecting the wrong wire format. The active adapter and module switches are reported by `GET /v1/capabilities`.
+
+**Current boundary:** the provider adapter currently covers chat completions, model discovery, and multimodal request formatting. Document/query embeddings still use the existing Ollama `/api/embeddings` backend configured by `upstream.ollama_url`. A separate embedding-provider interface is a follow-on step before the whole retrieval engine can be moved between embedding vendors independently.
+
 ### Optional multimodal retrieval
 
 A client does not need to request images itself. When this feature is enabled, Lantern-KB can attach images belonging to retrieved passages to the last user message, using the standard OpenAI Chat Completions `image_url` data-URI content part.
