@@ -9,13 +9,15 @@ keeps the existing single-text-column/offset-based SQLite design unchanged.
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from statistics import median
-from typing import TypeAlias
+from typing import Callable, TypeAlias
 
 
 @dataclass(frozen=True)
@@ -42,8 +44,17 @@ class TableBlock:
 
 
 @dataclass(frozen=True)
+class ImageAsset:
+    """Original image bytes identified by their SHA-256 content hash."""
+
+    asset_id: str
+    media_type: str
+    data: bytes
+
+
+@dataclass(frozen=True)
 class ImageBlock:
-    """Image metadata and derived text, retained for the later image phase."""
+    """One occurrence of an image in its source reading order."""
 
     alt_text: str = ""
     caption: str = ""
@@ -53,6 +64,9 @@ class ImageBlock:
     location: str = ""
     ocr_engine: str = ""
     ocr_confidence: float | None = None
+    source_member: str = ""
+    section: str = ""
+    context_text: str = ""
 
 
 ExtractionBlock: TypeAlias = TextBlock | TableBlock | ImageBlock
@@ -60,10 +74,57 @@ ExtractionBlock: TypeAlias = TextBlock | TableBlock | ImageBlock
 
 @dataclass(frozen=True)
 class ExtractionResult:
-    """Ordered extraction blocks plus non-fatal parser diagnostics."""
+    """Ordered extraction blocks, diagnostics, and unique original image assets."""
 
     blocks: tuple[ExtractionBlock, ...]
     warnings: tuple[str, ...] = ()
+    assets: tuple[ImageAsset, ...] = ()
+
+
+@dataclass(frozen=True)
+class SerializedImageOccurrence:
+    """Character offsets for the serialized marker of one image occurrence."""
+
+    block_index: int
+    start_offset: int
+    end_offset: int
+    block: ImageBlock
+
+
+def detect_image_media_type(data: bytes, media_type_hint: str = "") -> str:
+    """Identify common raster/vector formats from bytes, not an untrusted filename."""
+    if data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+        return "image/png"
+    if data.startswith(b"\\xff\\xd8\\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    if data.startswith((b"II*\\x00", b"MM\\x00*")):
+        return "image/tiff"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    prefix = data[:2048].lstrip(b"\\xef\\xbb\\xbf\\x00\\t\\r\\n ")
+    if b"<svg" in prefix.lower():
+        return "image/svg+xml"
+    hint = str(media_type_hint or "").split(";", 1)[0].strip().lower()
+    return hint if hint.startswith("image/") else ""
+
+
+def make_image_asset(data: bytes, media_type_hint: str = "") -> ImageAsset:
+    """Create a content-addressed asset while retaining the source image bytes."""
+    raw = bytes(data)
+    if not raw:
+        raise ValueError("Image asset is empty.")
+    media_type = detect_image_media_type(raw, media_type_hint)
+    if not media_type:
+        raise ValueError("Image bytes do not match a supported image format.")
+    return ImageAsset(
+        asset_id=hashlib.sha256(raw).hexdigest(),
+        media_type=media_type,
+        data=raw,
+    )
 
 
 def _quote(value: str) -> str:
@@ -152,21 +213,50 @@ def _serialize_table(table: TableBlock, number: int) -> str:
     return "\n".join(lines)
 
 
-def serialize_extraction(
-    result: ExtractionResult, max_bytes: int | None = None
-) -> str:
-    """Serialize blocks deterministically, enforcing the UTF-8 limit incrementally."""
+def _render_image_block(block: ImageBlock, number: int) -> str:
+    lines = [f"[IMAGE {number}]"]
+    if block.alt_text.strip():
+        lines.append(f"Alternative text: {block.alt_text.strip()}")
+    if block.caption.strip():
+        lines.append(f"Caption: {block.caption.strip()}")
+    if block.section.strip():
+        lines.append(f"Section: {block.section.strip()}")
+    if block.context_text.strip():
+        lines.append(f"Nearby source text: {block.context_text.strip()}")
+    if block.ocr_text.strip():
+        lines.append(f"Recognised text (OCR): {block.ocr_text.strip()}")
+    if block.asset_id:
+        lines.append(f"Image asset SHA-256: {block.asset_id}")
+    if block.media_type:
+        lines.append(f"Media type: {block.media_type}")
+    if block.source_member:
+        lines.append(f"Source member: {block.source_member}")
+    if block.location:
+        lines.append(f"Image location: {block.location}")
+    if block.ocr_engine:
+        lines.append(f"OCR engine: {block.ocr_engine}")
+    if block.ocr_confidence is not None:
+        lines.append(f"OCR confidence: {block.ocr_confidence:.3f}")
+    return "\n".join(lines)
 
+
+def serialize_extraction_with_occurrences(
+    result: ExtractionResult,
+    max_bytes: int | None = None,
+) -> tuple[str, tuple[SerializedImageOccurrence, ...]]:
+    """Serialize ordered blocks and return stable text spans for image markers."""
     parts: list[str] = []
+    occurrences: list[SerializedImageOccurrence] = []
     bytes_written = 0
+    character_length = 0
     table_number = 0
     image_number = 0
 
-    def append_block(value: str) -> None:
-        nonlocal bytes_written
+    def append_block(value: str) -> tuple[int, int] | None:
+        nonlocal bytes_written, character_length
         value = value.strip()
         if not value:
-            return
+            return None
         separator = "\n\n" if parts else ""
         addition = separator + value
         addition_bytes = len(addition.encode("utf-8"))
@@ -175,10 +265,14 @@ def serialize_extraction(
                 "Extracted text exceeds the configured per-document limit "
                 f"of {max_bytes} UTF-8 bytes."
             )
+        start_offset = character_length + len(separator)
+        end_offset = start_offset + len(value)
         parts.append(addition)
         bytes_written += addition_bytes
+        character_length += len(addition)
+        return start_offset, end_offset
 
-    for block in result.blocks:
+    for block_index, block in enumerate(result.blocks):
         if isinstance(block, TextBlock):
             append_block(block.text)
         elif isinstance(block, TableBlock):
@@ -186,26 +280,26 @@ def serialize_extraction(
             append_block(_serialize_table(block, table_number))
         elif isinstance(block, ImageBlock):
             image_number += 1
-            lines = [f"[IMAGE {image_number}]"]
-            if block.alt_text.strip():
-                lines.append(f"Alternative text: {block.alt_text.strip()}")
-            if block.caption.strip():
-                lines.append(f"Caption: {block.caption.strip()}")
-            if block.ocr_text.strip():
-                lines.append(f"Recognised text (OCR): {block.ocr_text.strip()}")
-            if block.asset_id:
-                lines.append(f"Image asset: {block.asset_id}")
-            if block.media_type:
-                lines.append(f"Media type: {block.media_type}")
-            if block.location:
-                lines.append(f"Image location: {block.location}")
-            if block.ocr_engine:
-                lines.append(f"OCR engine: {block.ocr_engine}")
-            if block.ocr_confidence is not None:
-                lines.append(f"OCR confidence: {block.ocr_confidence:.3f}")
-            append_block("\n".join(lines))
+            span = append_block(_render_image_block(block, image_number))
+            if span is not None:
+                occurrences.append(
+                    SerializedImageOccurrence(
+                        block_index=block_index,
+                        start_offset=span[0],
+                        end_offset=span[1],
+                        block=block,
+                    )
+                )
 
-    return "".join(parts).strip()
+    return "".join(parts).strip(), tuple(occurrences)
+
+
+def serialize_extraction(
+    result: ExtractionResult,
+    max_bytes: int | None = None,
+) -> str:
+    """Serialize blocks deterministically, enforcing the UTF-8 limit incrementally."""
+    return serialize_extraction_with_occurrences(result, max_bytes=max_bytes)[0]
 
 
 def _docx_row_is_header(row) -> bool:
