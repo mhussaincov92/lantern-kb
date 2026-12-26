@@ -549,7 +549,7 @@ def _expand_html_table_rows(source_rows: list[dict]) -> tuple[
 
 
 class _StructuredHTMLParser(HTMLParser):
-    """Extract readable HTML text and semantic tables without a DOM dependency."""
+    """Extract readable text, semantic tables, and source-linked images."""
 
     _ignored = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "aside", "form"}
     _block_tags = {
@@ -558,7 +558,11 @@ class _StructuredHTMLParser(HTMLParser):
         "pre", "section", "ul",
     }
 
-    def __init__(self):
+    def __init__(
+        self,
+        image_resolver: Callable[[str], ImageAsset | None] | None = None,
+        location_prefix: str = "",
+    ):
         super().__init__(convert_charrefs=True)
         self.blocks: list[ExtractionBlock] = []
         self.normal_parts: list[str] = []
@@ -569,23 +573,35 @@ class _StructuredHTMLParser(HTMLParser):
         self.in_thead = False
         self.ignored_depth = 0
         self.nested_table_depth = 0
+        self.image_resolver = image_resolver
+        self.location_prefix = location_prefix.strip()
+        self.assets: dict[str, ImageAsset] = {}
+        self.warnings: list[str] = []
+        self.image_number = 0
+        self.current_section = ""
+        self.heading_tag = ""
+        self.heading_parts: list[str] = []
+        self.figure_depth = 0
+        self.figure_image_indexes: list[int] = []
+        self.figure_caption_parts: list[str] = []
+        self.in_figcaption = False
+        self.last_context = ""
 
     @staticmethod
     def _collapse(value: str) -> str:
-        return re.sub(r"\s+", " ", value).strip()
+        return re.sub(r"\\s+", " ", value).strip()
 
     def _flush_normal(self) -> None:
         value = self._collapse("".join(self.normal_parts))
         self.normal_parts.clear()
         if value:
             self.blocks.append(TextBlock(value))
+            self.last_context = value
 
     def _flush_cell(self) -> None:
         if self.current_row is None or self.current_cell is None:
             return
-        self.current_cell["text"] = self._collapse(
-            "".join(self.current_cell["parts"])
-        )
+        self.current_cell["text"] = self._collapse("".join(self.current_cell["parts"]))
         self.current_cell.pop("parts", None)
         self.current_row["cells"].append(self.current_cell)
         self.current_cell = None
@@ -614,11 +630,10 @@ class _StructuredHTMLParser(HTMLParser):
             data_rows = tuple(
                 row for index, row in enumerate(rows) if index not in header_index_set
             )
-            headers = header_rows[0] if len(header_rows) == 1 else ()
             self.blocks.append(
                 TableBlock(
                     rows=data_rows,
-                    headers=headers,
+                    headers=header_rows[0] if len(header_rows) == 1 else (),
                     header_rows=header_rows if len(header_rows) > 1 else (),
                     header_source="html-thead-or-th" if header_rows else "",
                     caption=self._collapse("".join(self.table["caption"])),
@@ -626,12 +641,73 @@ class _StructuredHTMLParser(HTMLParser):
                     location=f"HTML table {self.table['number']}",
                 )
             )
+            self.blocks.extend(self.table.get("images", ()))
         self.table = None
         self.current_row = None
         self.current_cell = None
         self.in_caption = False
         self.in_thead = False
         self.nested_table_depth = 0
+
+    def _add_image(self, attributes: dict[str, str]) -> None:
+        self.image_number += 1
+        source = (attributes.get("src") or attributes.get("href") or "").strip()
+        asset = None
+        if source and self.image_resolver is not None:
+            try:
+                asset = self.image_resolver(source)
+            except Exception as exc:
+                self.warnings.append(
+                    f"Could not extract embedded image {source!r} ({type(exc).__name__})."
+                )
+        if asset is not None:
+            self.assets.setdefault(asset.asset_id, asset)
+
+        if self.table is not None:
+            row_number = len(self.table["rows"]) + (1 if self.current_row is not None else 0)
+            cell_number = (
+                len(self.current_row["cells"]) + (1 if self.current_cell is not None else 0)
+                if self.current_row else 0
+            )
+            location = (
+                f"HTML table {self.table['number']}, row {row_number}, "
+                f"column {cell_number}, image {self.image_number}"
+            )
+            alt_text = attributes.get("alt", "").strip()
+            if self.current_cell is not None and alt_text:
+                self.current_cell["parts"].append(f" [Image: {alt_text}] ")
+            self.table.setdefault("images", []).append(
+                ImageBlock(
+                    alt_text=alt_text,
+                    asset_id=asset.asset_id if asset else "",
+                    media_type=asset.media_type if asset else "",
+                    source_member=source,
+                    location=location,
+                    section=self.current_section,
+                    context_text=(
+                        self._collapse("".join(self.current_cell["parts"]))
+                        if self.current_cell is not None else self.last_context
+                    ),
+                )
+            )
+            return
+
+        self._flush_normal()
+        block = ImageBlock(
+            alt_text=attributes.get("alt", "").strip(),
+            asset_id=asset.asset_id if asset else "",
+            media_type=asset.media_type if asset else "",
+            source_member=source,
+            location=(
+                f"{self.location_prefix}, image {self.image_number}"
+                if self.location_prefix else f"image {self.image_number}"
+            ),
+            section=self.current_section,
+            context_text=self.last_context,
+        )
+        self.blocks.append(block)
+        if self.figure_depth:
+            self.figure_image_indexes.append(len(self.blocks) - 1)
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
@@ -651,8 +727,24 @@ class _StructuredHTMLParser(HTMLParser):
                     "number": 1 + sum(isinstance(block, TableBlock) for block in self.blocks),
                     "rows": [],
                     "caption": [],
+                    "images": [],
                 }
                 return
+            if tag == "img":
+                self._add_image(attributes)
+                return
+            if tag == "figure":
+                self._flush_normal()
+                self.figure_depth += 1
+                self.figure_image_indexes = []
+                self.figure_caption_parts = []
+                return
+            if tag == "figcaption":
+                self.in_figcaption = True
+                return
+            if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                self.heading_tag = tag
+                self.heading_parts = []
             if tag in self._block_tags:
                 self.normal_parts.append(" ")
             return
@@ -664,7 +756,9 @@ class _StructuredHTMLParser(HTMLParser):
             if self.current_cell is not None and tag in self._block_tags:
                 self.current_cell["parts"].append(" ")
             return
-        if tag == "thead":
+        if tag == "img":
+            self._add_image(attributes)
+        elif tag == "thead":
             self.in_thead = True
         elif tag == "caption":
             self.in_caption = True
@@ -689,8 +783,29 @@ class _StructuredHTMLParser(HTMLParser):
                 self.ignored_depth = max(0, self.ignored_depth - 1)
             return
         if self.table is None:
+            if tag == "figcaption":
+                self.in_figcaption = False
+            elif tag == "figure":
+                caption = self._collapse("".join(self.figure_caption_parts))
+                for block_index in self.figure_image_indexes:
+                    block = self.blocks[block_index]
+                    if isinstance(block, ImageBlock) and caption:
+                        self.blocks[block_index] = replace(block, caption=caption)
+                self.figure_depth = max(0, self.figure_depth - 1)
+                self.figure_image_indexes = []
+                self.figure_caption_parts = []
+                self._flush_normal()
+            elif tag == self.heading_tag and self.heading_tag:
+                heading = self._collapse("".join(self.heading_parts))
+                if heading:
+                    self.current_section = heading
+                self.heading_tag = ""
+                self.heading_parts = []
+                self._flush_normal()
             if tag in self._block_tags:
                 self.normal_parts.append(" ")
+                if tag in {"p", "div", "section", "article", "li"}:
+                    self._flush_normal()
             return
 
         if tag == "table" and self.nested_table_depth:
@@ -714,6 +829,10 @@ class _StructuredHTMLParser(HTMLParser):
             return
         if self.table is None:
             self.normal_parts.append(data)
+            if self.heading_tag:
+                self.heading_parts.append(data)
+            if self.in_figcaption:
+                self.figure_caption_parts.append(data)
             return
         if self.nested_table_depth:
             if self.current_cell is not None:
@@ -729,11 +848,23 @@ class _StructuredHTMLParser(HTMLParser):
         self._flush_normal()
 
 
-def extract_html(source: str) -> ExtractionResult:
-    parser = _StructuredHTMLParser()
+def extract_html(
+    source: str,
+    *,
+    image_resolver: Callable[[str], ImageAsset | None] | None = None,
+    location_prefix: str = "",
+) -> ExtractionResult:
+    parser = _StructuredHTMLParser(
+        image_resolver=image_resolver,
+        location_prefix=location_prefix,
+    )
     parser.feed(source)
     parser.close()
-    return ExtractionResult(tuple(parser.blocks))
+    return ExtractionResult(
+        tuple(parser.blocks),
+        tuple(parser.warnings),
+        tuple(parser.assets.values()),
+    )
 
 
 def extract_csv(path: Path, header_mode: str = "none") -> ExtractionResult:
