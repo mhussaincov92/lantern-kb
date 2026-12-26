@@ -6164,6 +6164,29 @@ def service_capabilities() -> dict:
             },
             "chat_protocol": PROVIDER_ADAPTER.capabilities.chat_protocol,
         },
+        "pipelines": {
+            "chat": {
+                "enabled": True,
+                "adapter": ACTIVE_CHAT_ADAPTER.adapter_id,
+            },
+            "model_discovery": {
+                "enabled": PROVIDER_MODEL_DISCOVERY_ENABLED,
+                "adapter": ACTIVE_MODEL_ADAPTER.adapter_id,
+            },
+            "embeddings": {
+                "enabled": EMBEDDINGS_ENABLED,
+                "indexing_enabled": EMBEDDING_INDEXING_ENABLED,
+                "query_enabled": EMBEDDING_QUERY_ENABLED,
+                "adapter": EMBEDDING_ADAPTER_ID,
+                "available_adapters": list(embedding_adapters.available_adapters()),
+                "model": EMBED_MODEL,
+            },
+            "retrieval": {
+                "enabled": RETRIEVAL_ENABLED,
+                "semantic": EMBEDDING_QUERY_ENABLED,
+                "lexical_hybrid": HYBRID_RETRIEVAL_ENABLED,
+            },
+        },
         "extensions": {
             "assets": {
                 "available": ASSET_API_ENABLED,
@@ -6182,7 +6205,8 @@ def service_capabilities() -> dict:
             },
             "multimodal_retrieval": {
                 "available": (
-                    IMAGE_RETRIEVAL_ENABLED
+                    RETRIEVAL_ENABLED
+                    and IMAGE_RETRIEVAL_ENABLED
                     and PROVIDER_MULTIMODAL_ENABLED
                     and bool(ACTIVE_MULTIMODAL_ADAPTER.multimodal_image_formats)
                 ),
