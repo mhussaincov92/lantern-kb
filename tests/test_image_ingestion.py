@@ -425,7 +425,18 @@ class DurableImageIngestionTests(unittest.TestCase):
             with kb.database() as db:
                 columns = {row["name"] for row in db.execute("PRAGMA table_info(source_files)")}
                 self.assertIn("extraction_version", columns)
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertIn("extraction_profile", columns)
+                self.assertIsNotNone(
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_extractions'"
+                    ).fetchone()
+                )
+                self.assertIsNotNone(
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_blocks'"
+                    ).fetchone()
+                )
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         finally:
             kb.DATABASE_FILE = current_path
 
