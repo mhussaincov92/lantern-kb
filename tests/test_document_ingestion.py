@@ -109,7 +109,7 @@ class DocumentIngestionTests(unittest.TestCase):
 
         self.assertIn(pdf_text, PdfReader(str(pdf_path)).pages[0].extract_text())
         self.assertIn(docx_text, kb.extract_file_text(docx_path))
-        self.assertIn("Table content | also extracted", kb.extract_file_text(docx_path))
+        self.assertIn('"Column 1"="Table content" | "Column 2"="also extracted"', kb.extract_file_text(docx_path))
 
         with patch.object(kb, "EMBED_MODEL", "offline-test-embedding"), patch.object(
             kb, "embed_text", return_value=self.vector
@@ -125,7 +125,7 @@ class DocumentIngestionTests(unittest.TestCase):
             }
         self.assertIn(pdf_text, stored["reference.pdf"])
         self.assertIn(docx_text, stored["reference.docx"])
-        self.assertIn("Table content | also extracted", stored["reference.docx"])
+        self.assertIn('"Column 1"="Table content" | "Column 2"="also extracted"', stored["reference.docx"])
 
     def test_multiple_document_roots_are_recursively_imported(self):
         second_root = self.root / "second-source"

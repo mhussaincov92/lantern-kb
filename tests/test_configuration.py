@@ -23,6 +23,27 @@ def _hold_database_lock_in_child(database_path, acquired, release):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_csv_header_mode_defaults_to_no_guess_and_supports_explicit_opt_in(self):
+        merged = kb._merge_config_defaults({"ingestion": {}})
+        self.assertEqual(merged["ingestion"]["csv_header_mode"], "none")
+
+        configured = kb._merge_config_defaults(
+            {"ingestion": {"csv_header_mode": "first_row"}}
+        )
+        self.assertEqual(configured["ingestion"]["csv_header_mode"], "first_row")
+
+        with patch.dict(os.environ, {"LANTERN_KB_CSV_HEADER_MODE": "first_row"}):
+            raw = kb._setting(
+                "ingestion", "csv_header_mode", "LANTERN_KB_CSV_HEADER_MODE", "none", str
+            )
+        self.assertEqual(kb._validated_csv_header_mode(raw), "first_row")
+
+    def test_invalid_csv_header_mode_is_rejected_without_guessing(self):
+        for invalid in ("guess", "auto", "", None):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(RuntimeError, "csv_header_mode"):
+                    kb._validated_csv_header_mode(invalid)
+
     def test_config_filename_variant_is_selected_only_when_one_valid_candidate_exists(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
