@@ -1340,6 +1340,11 @@ IMAGE_MAX_PER_REQUEST = _validated_image_integer("max_per_request", 3, 1, 8)
 IMAGE_MAX_TOTAL_BYTES = _validated_image_integer(
     "max_total_bytes", 6 * 1024 * 1024, 1024, 16 * 1024 * 1024
 )
+# PNG/JPEG/WebP are the conservative common denominator for the current
+# OpenAI-compatible vision adapters used by this service.
+VISION_IMAGE_MEDIA_TYPES = frozenset({
+    "image/png", "image/jpeg", "image/webp"
+})
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
@@ -5985,6 +5990,7 @@ def service_capabilities() -> dict:
                 "configured_model_count": len(VISION_CAPABLE_MODELS),
                 "max_images_per_request": IMAGE_MAX_PER_REQUEST,
                 "max_total_image_bytes": IMAGE_MAX_TOTAL_BYTES,
+                "accepted_image_media_types": sorted(VISION_IMAGE_MEDIA_TYPES),
             },
         },
     }
@@ -6172,7 +6178,7 @@ def _retrieved_image_content_parts(context: str) -> list[dict]:
             continue
         data = asset["data"]
         if (
-            not str(asset["media_type"]).startswith("image/")
+            asset["media_type"] not in VISION_IMAGE_MEDIA_TYPES
             or total_bytes + len(data) > IMAGE_MAX_TOTAL_BYTES
         ):
             continue
