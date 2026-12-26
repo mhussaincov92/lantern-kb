@@ -519,18 +519,18 @@ def _docx_table_grid(table) -> tuple[
     reported separately.
     """
     rows: list[tuple[str, ...]] = []
-    positions: dict[int, list[tuple[int, int]]] = {}
-    first_positions: dict[int, tuple[int, int]] = {}
+    positions: dict[object, list[tuple[int, int]]] = {}
+    first_positions: dict[object, tuple[int, int]] = {}
 
     for row_index, row in enumerate(table.rows):
         values: list[str] = []
         for column_index, cell in enumerate(row.cells):
-            cell_id = id(cell._tc)
-            positions.setdefault(cell_id, []).append((row_index, column_index))
-            if cell_id in first_positions:
+            cell_key = cell._tc
+            positions.setdefault(cell_key, []).append((row_index, column_index))
+            if cell_key in first_positions:
                 values.append("")
             else:
-                first_positions[cell_id] = (row_index, column_index)
+                first_positions[cell_key] = (row_index, column_index)
                 values.append(cell.text.strip())
         rows.append(tuple(values))
 
@@ -642,14 +642,14 @@ def extract_docx(path: Path) -> ExtractionResult:
             # Pictures inside table cells keep their original cell coordinates.
             # A merged cell appears at several grid positions; visit its source
             # cell once so an image is not duplicated for every covered slot.
-            seen_cells: set[int] = set()
+            seen_cells: set[object] = set()
             for row_index, row in enumerate(table.rows, start=1):
                 for column_index, cell in enumerate(row.cells, start=1):
-                    cell_id = id(cell._tc)
-                    if cell_id in seen_cells:
+                    cell_key = cell._tc
+                    if cell_key in seen_cells:
                         continue
-                    seen_cells.add(cell_id)
-                    first_row, first_column = first_cell_positions[cell_id]
+                    seen_cells.add(cell_key)
+                    first_row, first_column = first_cell_positions[cell_key]
                     row_label = first_row + 1
                     column_label = first_column + 1
                     for paragraph_index, paragraph in enumerate(cell.paragraphs, start=1):
