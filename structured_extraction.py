@@ -1292,7 +1292,16 @@ def extract_pdf(
         # pypdf enumerates image resources for each page. Resource names are
         # provenance labels only; they are not assumed unique across the PDF.
         try:
-            image_items = page.images.items() if hasattr(page, "images") else ()
+            page_images = getattr(page, "images", ())
+            if hasattr(page_images, "items"):
+                image_items = page_images.items()
+            elif isinstance(page_images, (list, tuple)):
+                image_items = tuple(
+                    (f"image-{index}", image)
+                    for index, image in enumerate(page_images, start=1)
+                )
+            else:
+                image_items = ()
         except Exception as exc:
             image_items = ()
             warnings.append(
