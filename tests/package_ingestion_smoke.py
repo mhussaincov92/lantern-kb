@@ -81,7 +81,7 @@ def create_searchable_pdf(path: Path, text: str) -> None:
     resources = DictionaryObject()
     resources[NameObject("/Font")] = fonts
     image = DecodedStreamObject()
-    image.set_data(zlib.compress(b"\\x00\\x00\\xff"))
+    image.set_data(zlib.compress(b"\x00\x00\xff"))
     image.update({
         NameObject("/Type"): NameObject("/XObject"),
         NameObject("/Subtype"): NameObject("/Image"),
