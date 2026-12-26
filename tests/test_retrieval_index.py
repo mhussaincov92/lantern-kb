@@ -376,6 +376,150 @@ class RetrievalIndexTests(unittest.TestCase):
         self.assertEqual(tuple(state), (ri.INDEX_VERSION, "ready"))
         self.assertEqual(exact_match, 1)
 
+
+    def test_lexical_search_ranks_prose_and_exact_identifiers_with_bm25(self):
+        self.require_fts5()
+        passages = (
+            (
+                "retention.txt",
+                "SQLite is the authoritative knowledge store. Imported document text remains available after an original source file is deleted.",
+            ),
+            (
+                "wifi.txt",
+                "The Qualcomm WCN785x adapter has the PCI device identifier 17cb:1107.",
+            ),
+            ("firmware.txt", "Diagnostic firmware image qcvss8380_pa.mbn."),
+            ("dsp.txt", "The remote processor service is qcom_q6v5_pas."),
+            ("platform.txt", "The processor platform identifier is X1P42100."),
+            ("api.txt", "The compatible local proxy exposes POST /v1/chat/completions."),
+            ("package.txt", "The package identifier is com.localchat.app."),
+        )
+        for filename, text in passages:
+            self.add_document(filename, text)
+        self.assertEqual(ri.ensure_index(self.connection, "model-a")["status"], "ready")
+
+        cases = (
+            (
+                "Does deleting an original document remove knowledge already imported?",
+                "retention.txt",
+            ),
+            ("Which WCN785x Wi-Fi PCI identifier is 17cb:1107?", "wifi.txt"),
+            ("Find the firmware filename qcvss8380_pa.mbn.", "firmware.txt"),
+            ("Where is the service qcom_q6v5_pas identified?", "dsp.txt"),
+            ("Look up platform ID X1P42100.", "platform.txt"),
+            ("Find the POST endpoint /v1/chat/completions.", "api.txt"),
+            ("Find package com.localchat.app.", "package.txt"),
+        )
+        for query, expected_filename in cases:
+            result = ri.search_lexical_candidates(
+                self.connection,
+                "model-a",
+                query,
+                limit=7,
+            )
+            self.assertEqual(result["status"], "ready", query)
+            self.assertGreaterEqual(result["candidate_count"], 1, query)
+            with self.connection() as db:
+                filenames = {
+                    int(row["id"]): row["filename"]
+                    for row in db.execute("SELECT id, filename FROM documents")
+                }
+            first_document = result["candidates"][0]["document_id"]
+            self.assertEqual(filenames[first_document], expected_filename, query)
+
+    def test_lexical_match_expression_quotes_operator_like_input_and_enforces_bounds(self):
+        expression, status, token_count = ri.build_match_expression(
+            '" OR * :* --',
+            max_query_chars=64,
+            max_tokens=8,
+        )
+        self.assertEqual(status, "ready")
+        self.assertEqual(expression, '"OR"')
+        self.assertEqual(token_count, 1)
+
+        expression, status, token_count = ri.build_match_expression(
+            "   ",
+        )
+        self.assertIsNone(expression)
+        self.assertEqual(status, "empty_query")
+        self.assertEqual(token_count, 0)
+
+        expression, status, token_count = ri.build_match_expression(
+            "!!! ???",
+        )
+        self.assertIsNone(expression)
+        self.assertEqual(status, "no_search_terms")
+
+        expression, status, token_count = ri.build_match_expression(
+            "a query that is too long",
+            max_query_chars=5,
+        )
+        self.assertIsNone(expression)
+        self.assertEqual(status, "query_too_long")
+
+        expression, status, token_count = ri.build_match_expression(
+            "one two three four",
+            max_tokens=3,
+        )
+        self.assertIsNone(expression)
+        self.assertEqual(status, "too_many_tokens")
+        self.assertEqual(token_count, 4)
+
+    def test_lexical_search_requires_ready_index_and_filters_embedding_model(self):
+        self.require_fts5()
+        self.add_document(
+            "multi-model.txt",
+            "The same passage has separate embeddings for two models.",
+            models=("model-a", "model-b"),
+        )
+
+        not_ready = ri.search_lexical_candidates(
+            self.connection,
+            "model-a",
+            "separate embeddings",
+        )
+        self.assertEqual(not_ready["status"], "not_ready")
+        self.assertEqual(not_ready["candidates"], [])
+
+        self.assertEqual(ri.ensure_index(self.connection, "model-b")["status"], "ready")
+        result = ri.search_lexical_candidates(
+            self.connection,
+            "model-a",
+            "separate embeddings",
+        )
+        self.assertEqual(result["status"], "not_ready")
+
+        ready = ri.search_lexical_candidates(
+            self.connection,
+            "model-b",
+            "separate embeddings",
+        )
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual(ready["candidate_count"], 1)
+        self.assertEqual(ready["candidates"][0]["rank"], 1)
+
+        with self.assertRaises(ValueError):
+            ri.search_lexical_candidates(
+                self.connection, "model-b", "text", limit=ri.MAX_LEXICAL_CANDIDATES + 1
+            )
+
+    def test_lexical_search_degrades_safely_when_virtual_table_is_missing(self):
+        self.require_fts5()
+        self.add_document("one.txt", "A lexical index failure must not delete knowledge.")
+        self.assertEqual(ri.ensure_index(self.connection, "model-a")["status"], "ready")
+        with self.connection() as db:
+            db.execute("DROP TABLE chunks_fts")
+
+        result = ri.search_lexical_candidates(
+            self.connection,
+            "model-a",
+            "lexical index failure",
+        )
+        self.assertEqual(result["status"], "degraded")
+        self.assertEqual(result["error_category"], "lexical_query_failed")
+        self.assertEqual(self._authoritative_counts()[0:2], (1, 1))
+
+
     def _authoritative_counts(self):
         with self.connection() as db:
             return (

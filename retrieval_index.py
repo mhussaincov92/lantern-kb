@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import re
 import sqlite3
 from typing import Callable, Iterator
 
@@ -178,6 +179,190 @@ def get_status(connection_factory: Callable[[], object]) -> dict[str, object] | 
             }
     except sqlite3.Error:
         return {"status": "degraded", "error_category": "state_read_failed"}
+
+
+
+_QUERY_TOKEN_PATTERN = re.compile(r"(?u)/?[^\W_][\w]*(?:[._:/-][\w]+)*")
+MAX_LEXICAL_CANDIDATES = 256
+
+
+def build_match_expression(
+    query: str,
+    *,
+    max_query_chars: int = 512,
+    max_tokens: int = 32,
+) -> tuple[str | None, str, int]:
+    """Build a bounded, parameterisable FTS expression from untrusted query text.
+
+    Every token is double-quoted, so FTS operators and punctuation in the
+    original query cannot become executable MATCH syntax. Dotted identifiers
+    remain quoted phrases; the configured tokenizer treats dots as phrase
+    separators while preserving underscores, colons, slashes and hyphens.
+    """
+    if not isinstance(query, str):
+        return None, "invalid_query", 0
+    if (
+        isinstance(max_query_chars, bool)
+        or not isinstance(max_query_chars, int)
+        or max_query_chars < 1
+    ):
+        raise ValueError("max_query_chars must be a positive integer")
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+        raise ValueError("max_tokens must be a positive integer")
+
+    cleaned = query.strip()
+    if not cleaned:
+        return None, "empty_query", 0
+    if len(cleaned) > max_query_chars:
+        return None, "query_too_long", 0
+
+    tokens = _QUERY_TOKEN_PATTERN.findall(cleaned)
+    if not tokens:
+        return None, "no_search_terms", 0
+    if len(tokens) > max_tokens:
+        return None, "too_many_tokens", len(tokens)
+
+    unique_tokens = []
+    seen = set()
+    for token in tokens:
+        folded = token.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            unique_tokens.append(token)
+
+    expression = " OR ".join(
+        '"' + token.replace('"', '""') + '"'
+        for token in unique_tokens
+    )
+    return expression, "ready", len(unique_tokens)
+
+
+def search_lexical_candidates(
+    connection_factory: Callable[[], object],
+    embedding_model: str,
+    query: str,
+    *,
+    limit: int = 30,
+    max_query_chars: int = 512,
+    max_tokens: int = 32,
+) -> dict[str, object]:
+    """Return a bounded BM25-ranked candidate list from a ready FTS5 index.
+
+    The caller should supply a short-lived read-only connection factory. This
+    function never writes to SQLite and never logs or returns the raw query.
+    Candidate identity is the model-independent passage span, not the
+    model-specific chunk rowid.
+    """
+    if not isinstance(embedding_model, str) or not embedding_model.strip():
+        raise ValueError("embedding_model must be a non-empty string")
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= MAX_LEXICAL_CANDIDATES
+    ):
+        raise ValueError(
+            f"limit must be an integer between 1 and {MAX_LEXICAL_CANDIDATES}"
+        )
+
+    expression, query_status, token_count = build_match_expression(
+        query,
+        max_query_chars=max_query_chars,
+        max_tokens=max_tokens,
+    )
+    if expression is None:
+        return {
+            "status": query_status,
+            "candidates": [],
+            "candidate_count": 0,
+            "token_count": token_count,
+            "error_category": None,
+        }
+
+    model_name = embedding_model.strip()
+    try:
+        with connection_factory() as db:
+            state = _state_row(db)
+            if (
+                state is None
+                or int(state["index_version"]) != INDEX_VERSION
+                or state["embedding_model"] != model_name
+                or state["status"] != "ready"
+                or int(state["indexed_rows"]) != int(state["expected_rows"])
+            ):
+                return {
+                    "status": "not_ready",
+                    "candidates": [],
+                    "candidate_count": 0,
+                    "token_count": token_count,
+                    "error_category": "index_not_ready",
+                }
+
+            rows = db.execute(
+                f"""
+                SELECT
+                    c.id AS chunk_id,
+                    c.document_id,
+                    c.chunk_number,
+                    c.start_offset,
+                    c.end_offset,
+                    bm25({FTS_TABLE}) AS bm25_score
+                FROM {FTS_TABLE}
+                JOIN chunks AS c ON c.id = {FTS_TABLE}.rowid
+                WHERE {FTS_TABLE} MATCH ?
+                  AND c.embedding_model = ?
+                  AND CAST({FTS_TABLE}.document_id AS INTEGER) = c.document_id
+                  AND CAST({FTS_TABLE}.chunk_number AS INTEGER) = c.chunk_number
+                  AND CAST({FTS_TABLE}.start_offset AS INTEGER) = c.start_offset
+                  AND CAST({FTS_TABLE}.end_offset AS INTEGER) = c.end_offset
+                ORDER BY bm25_score ASC,
+                         c.document_id ASC,
+                         c.chunk_number ASC,
+                         c.start_offset ASC,
+                         c.end_offset ASC
+                LIMIT ?
+                """,
+                (expression, model_name, limit),
+            ).fetchall()
+
+        candidates = []
+        for rank, row in enumerate(rows, start=1):
+            document_id = int(row["document_id"])
+            chunk_number = int(row["chunk_number"])
+            start_offset = int(row["start_offset"])
+            end_offset = int(row["end_offset"])
+            candidates.append(
+                {
+                    "chunk_id": int(row["chunk_id"]),
+                    "document_id": document_id,
+                    "chunk_number": chunk_number,
+                    "start_offset": start_offset,
+                    "end_offset": end_offset,
+                    "passage_key": (
+                        document_id,
+                        chunk_number,
+                        start_offset,
+                        end_offset,
+                    ),
+                    "rank": rank,
+                    "bm25_score": float(row["bm25_score"]),
+                }
+            )
+
+        return {
+            "status": "ready",
+            "candidates": candidates,
+            "candidate_count": len(candidates),
+            "token_count": token_count,
+            "error_category": None,
+        }
+    except sqlite3.Error:
+        return {
+            "status": "degraded",
+            "candidates": [],
+            "candidate_count": 0,
+            "token_count": token_count,
+            "error_category": "lexical_query_failed",
+        }
 
 
 def _create_fts_table(db: sqlite3.Connection) -> None:
