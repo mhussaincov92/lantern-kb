@@ -574,3 +574,30 @@ Next: add health endpoint tests and a packaged chat-request test that verifies h
 ### Packaged hybrid-chat verification strengthened
 
 Actions run #228 passed 245 Windows Python tests, including the health-state and query-path regression tests, plus the Windows PyInstaller package smoke job. The existing packaged harness exercises the actual streaming chat path after a SQLite backup/restart with hybrid enabled. The latest test change adds explicit assertions that the packaged service reports the FTS index ready before and after restart, and that the restarted chat request emits a Hybrid RRF retrieval log entry. This distinguishes an actual fused retrieval request from merely proving that an FTS table exists. The strengthened package assertion is awaiting its own CI run.
+
+
+### End-to-end Windows package verification — complete
+
+GitHub Actions run #229, ID 51947626764, on commit d9323a3dcb1c684091cce74d830cc6061ed0655b, completed successfully:
+
+- Windows Python 3.11 suite: 245 tests passed.
+- Windows PyInstaller one-file EXE build: passed.
+- Packaged integration: first-launch hybrid defaults persisted; with hybrid explicitly enabled the packaged EXE created a ready FTS index, and /health reported enabled/ready state and correct indexed/expected row counts.
+- After shutdown, a separate SQLite backup was created and the original source files were deleted. The packaged EXE restarted against the backup; /health again reported a ready hybrid index.
+- A proxied streaming chat request then ran through the restored packaged EXE. The smoke test verified the upstream system context contained imported SQLite knowledge and that the restarted app log contained a Hybrid RRF retrieval entry.
+- Packaged PDF/DOCX ingestion, SQLite integrity/restart, in-flight request shutdown, and updater-preservation tests all passed.
+- CI smoke-build artifact: LanternKB-windows-smoke-build, artifact ID 17911244947, SHA-256 6d96c13b8119e14954cf605758679d43146dcadd5f33f14e4734a24ccd6b0590. This is a test artifact, not a signed public release.
+
+### Current rollout boundary and next acceptance work
+
+The hybrid chat path is implemented and package-tested, but it remains opt-in. The generated defaults add retrieval.hybrid.enabled=false; changing it to true is an explicit user decision, followed by application restart and a derived FTS5 index build. No existing user installation or database has been migrated as part of this work.
+
+Before enabling hybrid in the user's normal Acer installation:
+
+1. Make a stopped-service, verified SQLite backup and test only against a disposable installation copy. Confirm the config migration has added the nested hybrid defaults while preserving all existing settings.
+2. Enable hybrid only in that disposable copy. Confirm /health reports hybrid_retrieval_enabled=true, hybrid_retrieval_index_status=ready and indexed_rows=expected_rows.
+3. Compare a labelled sample of the user's own questions against semantic-only and hybrid retrieval using the copy. Include exact hardware/firmware identifiers, filenames, endpoints, conceptual questions and multi-document queries; review source attribution and excerpt correctness.
+4. Record index build duration, DB/WAL growth, retrieval p50/p95, memory use and quality metrics. Check the actual SQLite sidecar suffix before making any judgement about WAL size; never manually remove sidecars.
+5. Only after those results are reviewed should hybrid be enabled in the normal install. Keep the original DB and configuration backups until the user accepts the result.
+
+No default-on change, main merge, PR merge, release, or live-install update is authorised or included. The optional local reranker remains deferred until the larger, device-representative benchmark shows a worthwhile quality gain within Acer latency/RAM limits.
