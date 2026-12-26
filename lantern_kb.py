@@ -152,12 +152,13 @@ def _strict_json_loads(text: str):
 
 
 def _strip_json_comments(text: str) -> tuple[str, int, int]:
-    """Remove // and /* */ comments only when outside JSON strings."""
+    """Remove // and /* */ comments only outside straight- or smart-quoted strings."""
     output: list[str] = []
     line_comments = 0
     block_comments = 0
     index = 0
     in_string = False
+    in_smart_string = False
     escaped = False
 
     while index < len(text):
@@ -166,10 +167,17 @@ def _strip_json_comments(text: str) -> tuple[str, int, int]:
             output.append(character)
             if escaped:
                 escaped = False
-            elif character == "\\":
+            elif character == chr(92):
                 escaped = True
             elif character == '"':
                 in_string = False
+            index += 1
+            continue
+
+        if in_smart_string:
+            output.append(character)
+            if character == "”":
+                in_smart_string = False
             index += 1
             continue
 
@@ -179,12 +187,18 @@ def _strip_json_comments(text: str) -> tuple[str, int, int]:
             index += 1
             continue
 
+        if character == "“":
+            in_smart_string = True
+            output.append(character)
+            index += 1
+            continue
+
         if character == "/" and index + 1 < len(text):
             following = text[index + 1]
             if following == "/":
                 line_comments += 1
                 index += 2
-                while index < len(text) and text[index] not in "\r\n":
+                while index < len(text) and text[index] not in "\\r\\n":
                     output.append(" ")
                     index += 1
                 continue
@@ -194,7 +208,7 @@ def _strip_json_comments(text: str) -> tuple[str, int, int]:
                     raise ValueError("unterminated /* */ comment")
                 block_comments += 1
                 comment = text[index : end + 2]
-                output.extend("\n" if item in "\r\n" else " " for item in comment)
+                output.extend("\\n" if item in "\\r\\n" else " " for item in comment)
                 index = end + 2
                 continue
 
@@ -202,7 +216,6 @@ def _strip_json_comments(text: str) -> tuple[str, int, int]:
         index += 1
 
     return "".join(output), line_comments, block_comments
-
 
 def _remove_json_trailing_commas(text: str) -> tuple[str, int]:
     """Remove commas before a closing brace/bracket, outside JSON strings."""
