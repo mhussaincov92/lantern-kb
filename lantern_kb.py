@@ -4820,6 +4820,28 @@ def health() -> dict:
         "cache_dirty": dirty or (cache_gen is not None and not model_matches),
         "cache_built_at": cache_gen.built_at if cache_gen else None,
     }
+    if HYBRID_RETRIEVAL_ENABLED:
+        index_status = retrieval_index.get_status(database) or {
+            "status": "not_built",
+            "indexed_rows": 0,
+            "expected_rows": 0,
+            "error_category": None,
+        }
+        payload.update({
+            "hybrid_retrieval_enabled": True,
+            "hybrid_retrieval_index_status": index_status.get("status", "unknown"),
+            "hybrid_retrieval_indexed_rows": int(index_status.get("indexed_rows", 0) or 0),
+            "hybrid_retrieval_expected_rows": int(index_status.get("expected_rows", 0) or 0),
+            "hybrid_retrieval_index_error": index_status.get("error_category"),
+        })
+    else:
+        payload.update({
+            "hybrid_retrieval_enabled": False,
+            "hybrid_retrieval_index_status": "disabled",
+            "hybrid_retrieval_indexed_rows": 0,
+            "hybrid_retrieval_expected_rows": 0,
+            "hybrid_retrieval_index_error": None,
+        })
     with _scan_state_lock:
         scan_snapshot = {
             "last_scan_started_at": _scan_state.started_at,

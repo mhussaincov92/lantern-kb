@@ -226,6 +226,17 @@ class HybridRetrievalPathTests(unittest.TestCase):
         semantic_search.assert_called_once()
         lexical_search.assert_not_called()
 
+
+    def test_health_reports_index_state_without_revealing_database_path(self):
+        payload = kb.health()
+
+        self.assertTrue(payload["hybrid_retrieval_enabled"])
+        self.assertEqual(payload["hybrid_retrieval_index_status"], "ready")
+        self.assertEqual(payload["hybrid_retrieval_indexed_rows"], 3)
+        self.assertEqual(payload["hybrid_retrieval_expected_rows"], 3)
+        self.assertIsNone(payload["hybrid_retrieval_index_error"])
+        self.assertNotIn(str(kb.DATABASE_FILE.resolve()), repr(payload))
+
     def test_lexical_candidates_remain_eligible_below_semantic_threshold(self):
         lexical = kb._safe_lexical_candidates(
             "Find the firmware filename qcvss8380_pa.mbn."

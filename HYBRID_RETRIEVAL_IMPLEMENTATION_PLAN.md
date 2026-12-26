@@ -550,3 +550,22 @@ The FTS module now has a bounded query builder and BM25 candidate retrieval:
 - The helper accepts a short-lived connection factory; service integration will use a read-only SQLite connection so lexical queries cannot mutate the knowledge DB.
 
 New unit tests exercise prose plus seven exact identifier lookups, token/character bounds, operator-like input, index-not-ready/model mismatch, deterministic BM25 rank, and graceful failure when the derived virtual table is missing. This commit is still a standalone lexical search layer; chat responses have not yet been switched to hybrid mode.
+
+
+### Step 3 — optional hybrid retrieval path integrated
+
+Production retrieval now uses FTS5/BM25 plus RRF when retrieval.hybrid.enabled is true. Numeric settings are validated and the default remains enabled=false, so older installations continue through the unchanged semantic-only path until explicitly opted in.
+
+Semantic candidates come from the immutable vector cache. The existing minimum_similarity setting applies only to semantic candidates; it does not filter lexical matches. Chat-time FTS retrieval uses a short-lived SQLite read-only connection and starts in a worker thread before asynchronous query embedding, allowing both retrieval paths to overlap.
+
+Candidate lists are merged by stable (document_id, chunk_number, start_offset, end_offset) identity. Raw cosine and BM25 scores are never added together. Only the final top-K excerpts are fetched from documents.extracted_text using SQLite substr. Existing source labels, HTTP routes and Android-facing API behaviour are retained.
+
+If FTS is unavailable, not ready or fails, the original semantic-only retriever is used. If embedding fails while FTS is healthy, a bounded lexical-only context can still be returned. Cancellation propagates; an already-started lexical worker is read-only and candidate-bounded. The synchronous retrieve() compatibility path also supports hybrid retrieval.
+
+The /health endpoint now reports hybrid enabled state, FTS status, indexed/expected row counts and generic error category without exposing the database path or user query.
+
+Measured synthetic offline comparison: on the same six labelled queries and six synthetic passages, semantic-only Recall@5 was 1/6, BM25-only Recall@5 was 6/6, and hybrid RRF Recall@5 was 6/6. All five exact-identifier queries were recovered within the hybrid top five. This is an intentionally adversarial small fixture with fixed synthetic vectors; it is a regression test, not a prediction of recall on the actual knowledge base.
+
+Windows verification: Actions run #226 verified the three-way comparison (237 Windows Python tests passed). Run #227 on commit 547a9c20184e4d657347b063687806c37e7c70af passed 244 Windows Python tests and the full Windows PyInstaller package smoke job. The package built the one-file executable and passed packaged FTS5, PDF/DOCX ingestion, SQLite backup/restart and updater-preservation checks. The package smoke does not yet send a chat completion through the frozen hybrid path; that remains to be added.
+
+Next: add health endpoint tests and a packaged chat-request test that verifies hybrid context injection end-to-end. Then benchmark candidate-pool sizes and p50/p95 latency on a larger disposable synthetic corpus before deciding whether a local reranker is justified.
