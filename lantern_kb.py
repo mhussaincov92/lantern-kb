@@ -53,6 +53,7 @@ import numpy as np
 import requests
 import retrieval_index
 import retrieval_fusion
+import structured_extraction
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -2519,25 +2520,10 @@ def extract_file_text(path: Path) -> str:
 
     if extension == ".docx":
         _validate_docx_archive(path)
-        doc = Document(str(path))
-        extracted = _BoundedTextBuilder()
-        wrote_text = False
-        for paragraph in doc.paragraphs:
-            if paragraph.text.strip():
-                if wrote_text:
-                    extracted.append("\n")
-                extracted.append(paragraph.text)
-                wrote_text = True
-        for table in doc.tables:
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells]
-                row_text = " | ".join(cell for cell in cells if cell)
-                if row_text:
-                    if wrote_text:
-                        extracted.append("\n")
-                    extracted.append(row_text)
-                    wrote_text = True
-        return extracted.build()
+        result = structured_extraction.extract_docx(path)
+        return structured_extraction.serialize_extraction(
+            result, max_bytes=MAX_EXTRACTED_TEXT_BYTES
+        )
 
     if extension == ".csv":
         extracted = _BoundedTextBuilder()
