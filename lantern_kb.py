@@ -1249,14 +1249,25 @@ _embedding_settings = CONFIG.get("embeddings", {})
 if not isinstance(_embedding_settings, dict):
     raise RuntimeError("embeddings must be a configuration object.")
 
-EMBEDDINGS_ENABLED = _boolean_setting(
-    "embeddings", "enabled", "LANTERN_KB_EMBEDDINGS_ENABLED", True
+def _embedding_module_enabled(
+    name: str,
+    env_name: str,
+    default: bool = True,
+) -> bool:
+    raw = os.getenv(env_name)
+    if raw is None:
+        raw = _embedding_settings.get(name, default)
+    return _parse_boolean_value(raw, f"embeddings.{name} ({env_name})")
+
+
+EMBEDDINGS_ENABLED = _embedding_module_enabled(
+    "enabled", "LANTERN_KB_EMBEDDINGS_ENABLED", True
 )
-EMBEDDING_INDEXING_ENABLED = EMBEDDINGS_ENABLED and _boolean_setting(
-    "embeddings", "indexing_enabled", "LANTERN_KB_EMBEDDING_INDEXING_ENABLED", True
+EMBEDDING_INDEXING_ENABLED = EMBEDDINGS_ENABLED and _embedding_module_enabled(
+    "indexing_enabled", "LANTERN_KB_EMBEDDING_INDEXING_ENABLED", True
 )
-EMBEDDING_QUERY_ENABLED = EMBEDDINGS_ENABLED and _boolean_setting(
-    "embeddings", "query_enabled", "LANTERN_KB_EMBEDDING_QUERY_ENABLED", True
+EMBEDDING_QUERY_ENABLED = EMBEDDINGS_ENABLED and _embedding_module_enabled(
+    "query_enabled", "LANTERN_KB_EMBEDDING_QUERY_ENABLED", True
 )
 EMBEDDING_ADAPTER_ID = str(
     os.getenv(
