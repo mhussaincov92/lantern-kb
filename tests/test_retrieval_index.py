@@ -73,9 +73,6 @@ class RetrievalIndexTests(unittest.TestCase):
                 )
         return document_id
 
-    def connection_factory(self):
-        return self.connection
-
     def require_fts5(self):
         with self.connection() as db:
             if not ri._fts5_available(db):
@@ -94,7 +91,7 @@ class RetrievalIndexTests(unittest.TestCase):
             models=("model-a",),
         )
 
-        result = ri.ensure_index(self.connection_factory, "model-a", batch_size=1)
+        result = ri.ensure_index(self.connection, "model-a", batch_size=1)
 
         self.assertEqual(result["status"], "ready")
         self.assertEqual(result["indexed_rows"], 2)
@@ -114,8 +111,8 @@ class RetrievalIndexTests(unittest.TestCase):
     def test_backfill_is_idempotent_when_index_is_ready(self):
         self.require_fts5()
         self.add_document("one.txt", "One durable synthetic passage.")
-        first = ri.ensure_index(self.connection_factory, "model-a")
-        second = ri.ensure_index(self.connection_factory, "model-a")
+        first = ri.ensure_index(self.connection, "model-a")
+        second = ri.ensure_index(self.connection, "model-a")
 
         self.assertEqual(first["status"], "ready")
         self.assertEqual(second["status"], "ready")
@@ -129,7 +126,7 @@ class RetrievalIndexTests(unittest.TestCase):
             self.add_document(f"note-{index}.txt", f"Synthetic passage number {index}.")
 
         first = ri.ensure_index(
-            self.connection_factory,
+            self.connection,
             "model-a",
             batch_size=1,
             max_batches=1,
@@ -138,7 +135,7 @@ class RetrievalIndexTests(unittest.TestCase):
         self.assertEqual(first["indexed_rows"], 1)
 
         resumed = ri.ensure_index(
-            self.connection_factory,
+            self.connection,
             "model-a",
             batch_size=1,
         )
@@ -156,8 +153,8 @@ class RetrievalIndexTests(unittest.TestCase):
             models=("model-a", "model-b"),
         )
 
-        first = ri.ensure_index(self.connection_factory, "model-a")
-        second = ri.ensure_index(self.connection_factory, "model-b")
+        first = ri.ensure_index(self.connection, "model-a")
+        second = ri.ensure_index(self.connection, "model-b")
 
         self.assertEqual(first["status"], "ready")
         self.assertEqual(second["status"], "ready")
@@ -175,7 +172,7 @@ class RetrievalIndexTests(unittest.TestCase):
     def test_mark_dirty_can_be_committed_or_rolled_back_with_chunk_mutation(self):
         self.require_fts5()
         self.add_document("one.txt", "Original chunk text.")
-        built = ri.ensure_index(self.connection_factory, "model-a")
+        built = ri.ensure_index(self.connection, "model-a")
         self.assertEqual(built["status"], "ready")
 
         with self.assertRaisesRegex(RuntimeError, "rollback marker"):
@@ -187,7 +184,7 @@ class RetrievalIndexTests(unittest.TestCase):
                     ("model-a",),
                 )
                 raise RuntimeError("rollback marker")
-        self.assertEqual(ri.get_status(self.connection_factory)["status"], "ready")
+        self.assertEqual(ri.get_status(self.connection)["status"], "ready")
 
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -196,9 +193,9 @@ class RetrievalIndexTests(unittest.TestCase):
                 "UPDATE chunks SET end_offset = end_offset - 1 WHERE embedding_model = ?",
                 ("model-a",),
             )
-        self.assertEqual(ri.get_status(self.connection_factory)["status"], "dirty")
+        self.assertEqual(ri.get_status(self.connection)["status"], "dirty")
 
-        rebuilt = ri.ensure_index(self.connection_factory, "model-a")
+        rebuilt = ri.ensure_index(self.connection, "model-a")
         self.assertEqual(rebuilt["status"], "ready")
         self.assertEqual(rebuilt["indexed_rows"], 1)
         with self.connection() as db:
@@ -212,10 +209,10 @@ class RetrievalIndexTests(unittest.TestCase):
             "The active model is still searchable.",
             models=("model-a", "model-b"),
         )
-        self.assertEqual(ri.ensure_index(self.connection_factory, "model-a")["status"], "ready")
+        self.assertEqual(ri.ensure_index(self.connection, "model-a")["status"], "ready")
         with self.connection() as db:
             self.assertFalse(ri.mark_dirty(db, "model-b"))
-        self.assertEqual(ri.get_status(self.connection_factory)["status"], "ready")
+        self.assertEqual(ri.get_status(self.connection)["status"], "ready")
 
     def test_fts5_unavailable_is_reported_without_mutating_knowledge(self):
         self.add_document("one.txt", "Existing knowledge must remain intact.")
@@ -223,7 +220,7 @@ class RetrievalIndexTests(unittest.TestCase):
         real_probe = ri._fts5_available
         ri._fts5_available = lambda _db: False
         try:
-            result = ri.ensure_index(self.connection_factory, "model-a")
+            result = ri.ensure_index(self.connection, "model-a")
         finally:
             ri._fts5_available = real_probe
 
@@ -240,12 +237,12 @@ class RetrievalIndexTests(unittest.TestCase):
             )
         original_counts = self._authoritative_counts()
 
-        result = ri.ensure_index(self.connection_factory, "model-a")
+        result = ri.ensure_index(self.connection, "model-a")
 
         self.assertEqual(result["status"], "degraded")
         self.assertEqual(result["error_category"], "RuntimeError")
         self.assertEqual(self._authoritative_counts(), original_counts)
-        self.assertEqual(ri.get_status(self.connection_factory)["status"], "degraded")
+        self.assertEqual(ri.get_status(self.connection)["status"], "degraded")
 
 
     def test_lanternkb_initialises_state_and_chunk_upsert_marks_index_dirty(self):
