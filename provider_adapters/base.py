@@ -30,6 +30,7 @@ class ProviderAdapter:
 
     adapter_id = "base"
     display_name = "Base adapter"
+    upstream_chat_protocol = "openai-chat-completions"
     chat_completions_path = "/v1/chat/completions"
     model_catalogue_path = "/v1/models"
     multimodal_image_formats: tuple[str, ...] = ()
@@ -42,7 +43,7 @@ class ProviderAdapter:
         return AdapterCapabilities(
             adapter_id=self.adapter_id,
             display_name=self.display_name,
-            chat_protocol="openai-chat-completions",
+            chat_protocol=self.upstream_chat_protocol,
             model_catalogue=True,
             multimodal_image_formats=self.multimodal_image_formats,
         )
