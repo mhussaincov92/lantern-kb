@@ -19,7 +19,6 @@ Missing source files are never treated as deletions.
 from __future__ import annotations
 
 import asyncio
-import base64
 import csv
 import copy
 import ctypes
@@ -481,7 +480,7 @@ def _validate_config_object(loaded, source_path: Path) -> dict:
         )
     for section in (
         "paths", "server", "ingestion", "maintenance", "upstream",
-        "retrieval", "timeouts", "logging",
+        "providers", "retrieval", "timeouts", "logging",
     ):
         if section in loaded and not isinstance(loaded[section], dict):
             raise RuntimeError(
@@ -1414,11 +1413,6 @@ def _validated_image_integer(name: str, default: int, minimum: int, maximum: int
 IMAGE_MAX_PER_REQUEST = _validated_image_integer("max_per_request", 3, 1, 8)
 IMAGE_MAX_TOTAL_BYTES = _validated_image_integer(
     "max_total_bytes", 6 * 1024 * 1024, 1024, 16 * 1024 * 1024
-)
-# PNG/JPEG/WebP are the conservative common denominator for the current
-# OpenAI-compatible vision adapters used by this service.
-VISION_IMAGE_MEDIA_TYPES = frozenset(
-    PROVIDER_ADAPTER.multimodal_image_formats
 )
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
