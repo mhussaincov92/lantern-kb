@@ -9,6 +9,7 @@ SQLite is the authoritative knowledge store. Once documents have been imported, 
 ## Files
 
 - `lantern_kb.py` — canonical API server, controlled importer, and SQLite-backed cache.
+- `provider_adapters.py` — modular upstream provider registry and protocol adapters.
 - `lantern_kb.json` — editable runtime configuration, including document and database paths.
 - `lantern_knowledge.sqlite3` — authoritative SQLite knowledge store, created automatically at the configured path.
 - The document source folders — default to `docs/`, with one or more accessible folders configurable in the JSON file.
