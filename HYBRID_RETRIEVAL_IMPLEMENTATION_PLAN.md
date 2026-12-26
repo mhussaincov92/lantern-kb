@@ -466,3 +466,25 @@ Windows GitHub Actions run **#214**, run ID `51942779803`, completed successfull
 - Source audit of the current `lantern_kb.py` found two production SQL chunk-mutation paths: `_flush_chunk_batch()` performs the UPSERT; `_prune_obsolete_chunks_if_complete()` performs guarded deletion. Step 1 must update/mark dirty the derived index in both paths and preserve their existing transaction semantics.
 
 **Next:** complete the transaction/index-state design and FTS5 tokenizer capability probes, then implement Step 1 as its own commit with migration, failure-injection and no-reembedding tests. Keep the package workflow disabled for this branch until the FTS5 package checks are ready; then enable it and verify the bundled Windows SQLite runtime.
+
+
+### Step 1 design refinement — ingestion and index consistency audit
+
+The current ingestion lifecycle was inspected after the initial plan was committed:
+
+- `import_documents()` creates content-addressed `documents` rows. When a source file changes, a new document row is inserted; the old immutable extracted text is not overwritten. The `source_files` mapping is then updated to the new document ID.
+- The active model's chunk rows are created/repaired through `_flush_chunk_batch()` and obsolete rows are deleted through `_prune_obsolete_chunks_if_complete()`.
+- `_execute_reindex()` owns the non-blocking `_ingest_lock` across ingestion, cache repair/publication and subsequent maintenance. Startup loads the existing cache before launching the automatic scan loop.
+- These facts make the correct first implementation a **ready/dirty derived-index lifecycle**, not an FTS table that is assumed valid merely because it exists.
+
+The implementation must therefore:
+
+1. Create/feature-probe the derived FTS schema and state metadata without changing authoritative rows.
+2. Mark the FTS state dirty in the same SQLite transaction as any active-model chunk upsert or obsolete-row deletion. An interrupted transaction must not be able to commit a chunk change while leaving the state falsely marked ready.
+3. Leave the FTS index unavailable to lexical search while its state is `dirty` or `building`.
+4. After a complete successful ingestion pass, rebuild/backfill in bounded batches from `documents.extracted_text` joined to the active embedding model's `chunks`; do not use the source folders and do not call Ollama.
+5. Mark the index ready only after the completed row count and integrity validation match the expected active-model chunk set.
+6. If ingestion was partial, FTS creation/backfill failed, or FTS5 is unavailable, keep the index degraded and retain the existing semantic retrieval path. Do not fail chat startup solely because the derived lexical index is unavailable.
+7. Keep all build and mutation work under the existing ingestion exclusion guard. Do not hold a read transaction open while waiting for embeddings.
+
+This also means Step 1 can test schema/backfill and transactional invalidation independently of the later lexical query and RRF stages. The index is not considered query-enabled until the later retrieval integration commit.
