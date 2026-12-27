@@ -173,7 +173,7 @@ class RowAwareChunkingTests(unittest.TestCase):
             self.assertGreater(end, start)
             row_text = table_text[start:end]
             self.assertTrue(row_text.startswith("Row "))
-            self.assertNotIn("\\n", row_text)
+            self.assertNotIn("\n", row_text)
             previous_end = end
         self.assertIn("Merged cells:", suffix)
 
