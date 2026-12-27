@@ -4,9 +4,9 @@
 >
 > **Status date:** 2026-12-27.
 >
-> **Current implementation baseline:** `feature/native-pipeline-adapters`, Priority 4 implementation commit `30f7559874f64aea1e6e5ef9498672a2b91f8b71`, with README handover `f2635df015b6bd9471e1b55beff3980b7415571f`; Priority 4 acceptance evidence is pending.
+> **Current implementation baseline:** `feature/native-pipeline-adapters`, latest Priority 4 code/test commit `b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea`, with README handover `3fd1be267862aa6341935204c483306fefa284d7`; Priority 4 acceptance evidence is pending.
 >
-> **Latest successful CI for completed Priorities 1–3:** run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218). Priority 4 runs #425, #437, #438 and #440 failed before any job step or runner was allocated; the Priority 4 tests and package checks have not yet executed.
+> **Latest successful CI for completed Priorities 1–3:** run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218). Priority 4 runs #425, #437, #438, #440, #442, #445 and #448 all failed before any job step or runner was allocated; the Priority 4 tests and package checks have not yet executed.
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
@@ -169,7 +169,7 @@ All tests and package checks used disposable temporary documents, folders, and d
 
 #### Priority 4 — Row-aware chunking
 
-**Status: IN PROGRESS; NOT VERIFIED (27 December 2026).** Implementation is present on feature/native-pipeline-adapters, currently at commit 30f7559874f64aea1e6e5ef9498672a2b91f8b71. README offset/context handover is commit f2635df015b6bd9471e1b55beff3980b7415571f. Do not mark Priority 4 complete until all focused, regression, provider and packaged gates pass.
+**Status: IN PROGRESS; NOT VERIFIED (27 December 2026).** Latest code commit: `b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea`. README offset/context handover: `3fd1be267862aa6341935204c483306fefa284d7`. Do not mark Priority 4 complete until all focused, regression, provider and packaged gates pass.
 
 **Representation decision — canonical offsets remain unchanged.** Each stored chunk has a contiguous start_offset/end_offset range into the original documents.extracted_text. Repeated information is stored separately in chunks.chunk_context. The passage given to both semantic embeddings and FTS keyword indexing is the chunk context, followed by two newline characters, followed by the canonical source slice. When context is empty, the passage is only the canonical text slice. No repeated header or caption is inserted into canonical extracted text, and no offset is invented for context.
 
@@ -178,14 +178,14 @@ All tests and package checks used disposable temporary documents, folders, and d
 1. structured_extraction.serialize_table_for_chunking() returns exact character spans for each serialized data-row line. The existing table serializer delegates to the same function, keeping canonical table serialization stable.
 2. SQLite schema version 4 additively adds chunks.chunk_context (empty for older rows), chunks.chunk_layout_version (version 1 for older character chunks), and chunk_rebuild_staging. The Priority 3 source block/extraction tables are reused; no new database is introduced.
 3. The planner reads table blocks from source_blocks joined with source_extractions. Prose outside a table keeps the existing character-window chunker. Small tables remain one contiguous source range. Large tables are grouped into consecutive, complete data rows. Each large-table group carries the original caption, genuine source header or explicit headerless/column-position notice, section/page/location, blank-cell guidance and merged-cell context.
-4. A merged-cell row group also repeats the originating merged-cell value and the merge's row/column span, so a later row does not lose the value from a cell spanning multiple rows. Blank cells and positional labels remain in serialized row data. No source header is inferred for a headerless table.
+4. A merged-cell row group also repeats the originating merged-cell value and the merge's row/column span, so a later row does not lose the value from a cell spanning multiple rows. Merge coordinates are interpreted against the original header-plus-data grid, even though header rows are stored separately from data rows. Small merged tables also retain the originating value in their separate chunk context. Blank cells and positional labels remain in serialized row data. No source header is inferred for a headerless table.
 5. An individual row larger than the configured chunk target is kept whole; values are not truncated. Table-context length, total chunk expansion and per-document chunk count have explicit bounds. If a bound or metadata-validation check fails, the candidate rebuild is rejected and previous chunks remain.
 6. Chunk layout is versioned: version 1 is legacy/plain character-window content; version 2 is the row-aware table layout. Increment ROW_AWARE_CHUNK_LAYOUT_VERSION whenever row grouping or table-context materialisation rules change.
-7. Embeddings are generated from the complete materialised context-plus-source passage. The FTS index builder and the atomic in-place FTS update use the same materialisation rule. The FTS physical schema version remains 2: pre-existing FTS rows remain valid for legacy chunks whose context is empty; updated documents' FTS rows are changed in the same transaction as their chunk rows.
+7. Embeddings are generated from the complete materialised context-plus-source passage. The FTS full-index builder and atomic in-place FTS update use the same materialisation rule; the full builder validates combined passage length separately from canonical offsets, and the incremental update runs an FTS integrity-check before commit. The FTS physical schema version remains 2: pre-existing FTS rows remain valid for legacy chunks whose context is empty; updated documents' FTS rows are changed in the same transaction as their chunk rows.
 8. Replacement chunks and embedding blobs are first written to chunk_rebuild_staging. The complete candidate is checked for row count, order, canonical offsets, context/layout metadata, embedding dimensions and vector validity. Only then are live chunk rows and ready FTS rows replaced together in a SQLite transaction. A failed embedding or FTS write rolls that transaction back. Abandoned staging rows are non-authoritative and cleared during database initialisation.
 9. The cache stores per-chunk context beside each embedding vector and validates the current row-aware chunk plan before publication. Cache publication remains atomic; a failed cache build does not replace the currently published generation. During a dirty rebuild, the existing semantic generation remains available as the last-known-good fallback, while hybrid lexical candidates are withheld to avoid mixing different chunk sets.
 
-**Focused test suite added:** tests/test_row_aware_chunking.py contains 11 tests for exact table row spans; small/large tables; marked headers and headerless tables; blank cells, merged relationships and merged source values; captions, sections and pages; oversized rows; prose outside tables; restart/source deletion; semantic/keyword passage alignment; embedding failure; and failed atomic FTS replacement. Existing migration/cache tests were updated for schema version 4 and staging semantics. The Windows packaged smoke fixture now contains a source-marked 24-row DOCX table and checks row grouping, provenance, offsets and persistence after restart and source-file deletion.
+**Focused test suite added:** `tests/test_row_aware_chunking.py` contains 12 tests for exact table row spans; small/large tables; marked headers and headerless tables; blank cells, merged relationships and merged source values; captions, sections and pages; oversized rows; prose outside tables; restart/source deletion; separate provenance for multiple source files sharing one deduplicated document; semantic/keyword passage alignment; embedding failure; and failed atomic FTS replacement. Existing migration/cache tests were updated for schema version 4 and staging semantics. The Windows packaged smoke fixture now contains a source-marked 24-row DOCX table and checks row grouping, provenance, offsets and persistence after restart and source-file deletion.
 
 **Required Windows workflow commands/gates:** the workflow includes uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v, existing focused document/extraction tests, uv run python -m unittest discover -s tests -v, all nine provider-pairwise jobs, and the Windows PyInstaller packaged ingestion/restart/update checks. These commands are configured but have NOT yet executed for Priority 4 because the GitHub jobs failed before runner/step allocation.
 
@@ -195,9 +195,12 @@ All tests and package checks used disposable temporary documents, folders, and d
 - Run [#437](https://github.com/mhussaincov92/lantern-kb/actions/runs/52038321504), commit 0b7224c8efd340e3a884e5e91ff980dc09520b28: same no-step failure; the Windows job was manually rerun and again produced no steps/logs.
 - Run [#438](https://github.com/mhussaincov92/lantern-kb/actions/runs/52038809573), commit 32de52f4c18f5f2241372bc0f9ccc24a0dfa76c2: Windows and nine provider jobs again failed without step records/logs; the Windows job was manually rerun with the same result; package job skipped.
 - Run [#440](https://github.com/mhussaincov92/lantern-kb/actions/runs/52039243562), commit 30f7559874f64aea1e6e5ef9498672a2b91f8b71: same no-step failure pattern; package job skipped.
+- Run [#442](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040074282), commit 914741d667bc08e01339e5746a407d38dd88bd4a: same no-step failure across Windows/provider jobs; package job skipped.
+- Run [#445](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040410361), commit f94f7487f652600cec9c65632df2fc337b92ed63: same no-step failure across Windows/provider jobs; package job skipped.
+- Run [#448](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040767223), commit b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea: same no-step failure across Windows/provider jobs; package job skipped.
 - The workflow-log endpoint reports missing log blobs for these jobs. Because no job step ran, these are not test assertion failures and are not successful test results. The cause is not established from the available GitHub evidence. Priority 4 remains unverified until GitHub can allocate runners and the required jobs complete successfully.
 
-**Priority 4 implementation commits (chronological):**
+**Priority 4 implementation commits (chronological; follow-up review fixes included):**
 
 - f80ed473ca76cac83f0c1668c7aa6cdf9a75374a — expose canonical table-row spans.
 - 0a0ef65b5a65453c61b05fc8704cac1bcfb191a2 — add schema version 4 chunk context and rebuild staging.
@@ -215,6 +218,12 @@ All tests and package checks used disposable temporary documents, folders, and d
 - 6a2fe693a07db0322b2cc5bc958862803f371baf, 7ba6cd339ea4be97c01da8635dcfc29cbf779142, d698b8d98fd69563860a25859714619642937b83 and c4a22030c85c94c772887a90b55e0afa5caf577c — update interrupted-rebuild, migration-preservation and row-group fixtures.
 - 75982ff2e944134d89bb2c4f2fa7b296b83d571e, 849faff174f896472c706e8a48f23fc5dcfe732d and cdebb8b6659188d358188c7d687ea7bfc1b4e8b2 — bound repeated context, keep untrusted/overlapping table ranges indivisible, and account for cached context memory.
 - 56423a68f0bb91f4b87d3ca2b4f9e3ff63ec5df2 and 30f7559874f64aea1e6e5ef9498672a2b91f8b71 — repeat merged-cell source values in row contexts and assert that the value survives into later row chunks.
+- c2ce068c0be824c8c2ea527fd6b78dfda4f7cf71 and 914741d667bc08e01339e5746a407d38dd88bd4a — preserve and test distinct source filename/section/page context when multiple original files share a deduplicated canonical table.
+- bb36a47e840d0c44a8c51e989e4a21ddd17b5110 — validate full FTS passage length using separate context and canonical offset lengths.
+- b5e97fa7fe9a142d209f7538e1fabe467216937e and f94f7487f652600cec9c65632df2fc337b92ed63 — carry merged-cell source values into small-table context and test the small merged-table case.
+- 4c92e56c3d6dfeeccdb02d54bb583c3ff15ac2f8 and d6f66a9589096d8717ccb3a1f516284df7430d92 — resolve merged-cell values against original header-plus-data row coordinates and align the source-grid fixtures.
+- b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea — run the FTS5 integrity-check during atomic in-place replacement before the surrounding transaction commits.
+- 3fd1be267862aa6341935204c483306fefa284d7 — document deduplicated source labels and section/page context in README.
 - f2635df015b6bd9471e1b55beff3980b7415571f — document the canonical range plus separate context contract in README.
 
 **Boundaries:** all fixtures and package checks are designed for disposable documents and SQLite databases; the live Acer database was not accessed. No separate database, native PDF table engine, OCR feasibility work, local OCR, main merge or release is included. Priority 5 remains not started and requires the user's next instruction.
@@ -1160,7 +1169,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Phase 0 — baseline fixtures/evidence | Foundation present and exercised in CI; retain/add fixtures as remaining gaps are found |
 | Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
-| Priority 4 — Row-aware chunking | IN PROGRESS; NOT VERIFIED at 30f7559874f64aea1e6e5ef9498672a2b91f8b71; 11 focused tests and packaged 24-row DOCX fixture added; CI runs #425/#437/#438/#440 failed before steps/runners, so no test result is claimed |
+| Priority 4 — Row-aware chunking | IN PROGRESS; NOT VERIFIED at b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea; 12 focused tests and packaged 24-row DOCX fixture added; CI runs #425/#437/#438/#440/#442/#445/#448 failed before steps/runners, so no test result is claimed |
 | Priority 5 — Native PDF tables | Partial heuristic for repeated aligned native-text rows; a dedicated evaluated table implementation and multi-page continuity remain |
 | Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
 | Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
