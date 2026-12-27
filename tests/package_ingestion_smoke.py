@@ -449,7 +449,7 @@ def main() -> int:
                     if "Document section: Packaged DOCX illustration" not in context:
                         raise AssertionError("A row-aware DOCX chunk lost its section heading.")
                     seen_rows.extend(
-                        line.split('"', 2)[1]
+                        line.split('"', 4)[3]
                         for line in excerpt.splitlines()
                         if line.startswith("Row ")
                     )
