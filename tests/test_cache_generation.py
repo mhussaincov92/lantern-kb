@@ -330,19 +330,16 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(observed["document_cursor"], 1)
         self.assertEqual(observed["rows_iterated"], 3)
 
-    def test_existing_embedding_blobs_are_streamed_during_backfill_and_pruning(self):
+    def test_existing_embedding_blobs_are_streamed_into_staging_without_fetchall(self):
         text = "An existing indexed passage remains valid."
         vector = [1.0, 0.0, 0.0]
         document_id = self.add_document(text, vector)
         expected_queries = {
-            "select chunk_number, start_offset, end_offset, embedding from chunks where document_id = ? and embedding_model = ? order by chunk_number": "backfill",
-            "select id, chunk_number, start_offset, end_offset, embedding from chunks where document_id = ? and embedding_model = ? order by chunk_number": "prune",
+            "select chunk_number, start_offset, end_offset, chunk_context, chunk_layout_version, embedding from chunks where document_id = ? and embedding_model = ? order by chunk_number": "existing",
         }
         observed = {
-            "backfill_queries": 0,
-            "prune_queries": 0,
-            "backfill_rows": 0,
-            "prune_rows": 0,
+            "existing_queries": 0,
+            "existing_rows": 0,
         }
 
         class IterationOnlyCursor:
@@ -386,10 +383,8 @@ class CacheGenerationTests(unittest.TestCase):
             )
 
         self.assertEqual(result, (False, 0, 0, 3))
-        self.assertEqual(observed["backfill_queries"], 1)
-        self.assertEqual(observed["prune_queries"], 1)
-        self.assertEqual(observed["backfill_rows"], 1)
-        self.assertEqual(observed["prune_rows"], 1)
+        self.assertEqual(observed["existing_queries"], 1)
+        self.assertEqual(observed["existing_rows"], 1)
 
     def test_import_skips_files_above_the_configured_size_limit(self):
         docs_dir = Path(self.temp_dir.name) / "docs"
@@ -1261,15 +1256,13 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertFalse(generation.matrix.flags.writeable)
 
 
-    def test_restart_recovers_from_interrupted_embedding_batches(self):
+    def test_restart_discards_incomplete_staging_and_preserves_active_chunk_set(self):
         docs_dir = Path(self.temp_dir.name) / "docs"
         docs_dir.mkdir()
         source = docs_dir / "interrupted.txt"
         source.write_text("0123456789abcdefghijKLMNO", encoding="utf-8")
         vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
 
-        # One chunk per commit lets this test model a process interruption
-        # after durable progress but before the document is fully indexed.
         with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
             kb, "EMBED_MODEL", "test-embed"
         ), patch.object(kb, "CHUNK_SIZE", 10), patch.object(
@@ -1285,29 +1278,26 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertGreater(interrupted_payload["indexing_failures"], 0)
         self.assertTrue(interrupted_payload["cache_dirty"])
         with kb.database() as db:
-            persisted = db.execute(
-                "SELECT chunk_number FROM chunks WHERE embedding_model = ? "
-                "ORDER BY chunk_number",
+            live_chunks = db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?",
                 ("test-embed",),
-            ).fetchall()
-        self.assertEqual([int(row["chunk_number"]) for row in persisted], [1])
+            ).fetchone()[0]
+            staged_chunks = db.execute(
+                "SELECT COUNT(*) FROM chunk_rebuild_staging"
+            ).fetchone()[0]
+        self.assertEqual(live_chunks, 0)
+        self.assertEqual(staged_chunks, 0)
 
-        # The original source is no longer available; SQLite must still be
-        # sufficient to repair the incomplete index after restart.
+        # The source may disappear immediately after a failed rebuild. SQLite
+        # still retains the document text; the next process can repair indexing.
         source.unlink()
-
-        # A new process has no in-memory cache generation. Startup must reject
-        # the incomplete SQLite index rather than publish a partial cache.
         kb._cache_state = kb.CacheRuntimeState()
-        with patch.object(kb, "CHUNK_SIZE", 10), patch.object(
-            kb, "CHUNK_STEP", 10
-        ):
-            with self.assertRaisesRegex(ValueError, "stored chunk"):
-                kb.rebuild_and_publish_cache("test-embed")
+        kb.initialise_database()
+        with self.assertRaisesRegex(ValueError, "no stored chunks"):
+            kb.rebuild_and_publish_cache("test-embed")
         self.assertIsNone(kb.get_active_cache()[0])
 
-        # A later reindex must reuse the committed first chunk, embed only the
-        # missing chunks, and publish a complete generation.
+        # A later reindex rebuilds every chunk from the canonical text in SQLite.
         with patch.object(kb, "DOCS_DIR", docs_dir), patch.object(
             kb, "EMBED_MODEL", "test-embed"
         ), patch.object(kb, "CHUNK_SIZE", 10), patch.object(
@@ -1322,10 +1312,11 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertTrue(repaired_payload["cache_published"])
         self.assertTrue(repaired_payload["cache_ready"])
         self.assertFalse(repaired_payload["cache_dirty"])
-        self.assertEqual(embed.call_count, 2)
+        self.assertEqual(embed.call_count, 3)
         generation = kb.get_active_cache()[0]
         self.assertIsNotNone(generation)
         self.assertEqual(generation.row_count, 3)
+
 
 
     def test_database_context_rolls_back_all_uncommitted_changes(self):
