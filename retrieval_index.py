@@ -662,6 +662,7 @@ def ensure_index(
                         c.chunk_number,
                         c.start_offset,
                         c.end_offset,
+                        COALESCE(c.chunk_context, '') AS chunk_context,
                         COALESCE(c.chunk_context, '')
                         || CASE
                             WHEN COALESCE(c.chunk_context, '') = '' THEN ''
@@ -717,11 +718,17 @@ def ensure_index(
                     start_offset = int(row["start_offset"])
                     end_offset = int(row["end_offset"])
                     chunk_text = row["chunk_text"]
+                    chunk_context = str(row["chunk_context"] or "")
+                    expected_passage_length = (
+                        end_offset - start_offset
+                        + len(chunk_context)
+                        + (2 if chunk_context else 0)
+                    )
                     if (
                         start_offset < 0
                         or end_offset <= start_offset
                         or not isinstance(chunk_text, str)
-                        or len(chunk_text) != end_offset - start_offset
+                        or len(chunk_text) != expected_passage_length
                     ):
                         raise RuntimeError("invalid_chunk_offsets")
 
