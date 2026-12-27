@@ -1414,7 +1414,7 @@ MAX_CHUNK_TEXT_EXPANSION_RATIO = 4
 # Increment ROW_AWARE_CHUNK_LAYOUT_VERSION when table grouping/context rules change.
 ROW_AWARE_CHUNK_LAYOUT_VERSION = 2
 MAX_TABLE_CHUNK_CONTEXT_CHARS = 64 * 1024
-CHUNK_CONTEXT_SEPARATOR = "\\n\\n"
+CHUNK_CONTEXT_SEPARATOR = "\n\n"
 MAX_BACKGROUND_WAIT_SECONDS = 3600
 SCAN_CONFIG_RELOAD_POLL_SECONDS = 2.0
 
@@ -2410,6 +2410,30 @@ def _uses_client_scoped_model_list(request: Request) -> bool:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
+class ChunkSpec:
+    """One logical passage mapped to a real contiguous canonical-text range.
+
+    chunk_context is separately stored repeated context (for example, a
+    table's caption/header/section). It is never included in the source offsets.
+    """
+
+    start_offset: int
+    end_offset: int
+    chunk_context: str = ""
+    chunk_layout_version: int = 1
+
+    def materialize(self, canonical_text: str) -> str:
+        if not 0 <= self.start_offset < self.end_offset <= len(canonical_text):
+            raise ValueError("ChunkSpec offsets are outside canonical document text.")
+        excerpt = canonical_text[self.start_offset:self.end_offset]
+        return (
+            self.chunk_context + CHUNK_CONTEXT_SEPARATOR + excerpt
+            if self.chunk_context
+            else excerpt
+        )
+
+
+@dataclass(frozen=True)
 class CacheGeneration:
     generation: int
     embedding_model: str  # Legacy field name; value is the persistent embedding identity.
@@ -2423,6 +2447,7 @@ class CacheGeneration:
     row_count: int
     skipped_corrupt_rows: int
     built_at: str
+    chunk_contexts: tuple[str, ...] = ()
 
     @property
     def embedding_identity(self) -> str:
