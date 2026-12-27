@@ -381,6 +381,7 @@ def prepare_document_chunk_replacement(
         and state["embedding_model"] == embedding_model
         and state["status"] == "ready"
         and int(state["indexed_rows"]) == int(state["expected_rows"])
+        and _chunk_row_count(db, embedding_model) == int(state["expected_rows"])
         and _table_exists(db, FTS_TABLE)
         and _fts_row_count(db) == int(state["indexed_rows"])
     ):
