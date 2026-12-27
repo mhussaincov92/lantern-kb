@@ -14,7 +14,10 @@ import re
 import sqlite3
 from typing import Callable, Iterator
 
-INDEX_VERSION = 3
+# The FTS5 physical schema is unchanged. Existing version-2 rows remain valid
+# for legacy chunks (their chunk_context is empty); row-aware replacements
+# update their FTS rows atomically alongside the new SQLite chunk rows.
+INDEX_VERSION = 2
 FTS_TABLE = "chunks_fts"
 STATE_TABLE = "retrieval_index_state"
 
