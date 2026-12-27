@@ -4859,26 +4859,25 @@ def _ensure_document_chunks(
     force: bool = False,
     reference_dim: int | None = None,
 ) -> tuple[bool, int, int, int | None]:
-    """
-    Ensure every expected chunk for document_id exists and has a valid,
-    finite, non-zero, dimension-consistent embedding under model_name.
+    """Build and validate a complete candidate set before replacing active chunks.
 
-    Commits in small batches so interrupted imports preserve completed work.
-    Returns (did_work, chunks_written, chunk_failures, updated_reference_dim).
+    Candidate embeddings are written to the disposable staging table. Existing
+    chunks and their vectors remain untouched until every expected passage has
+    a valid, finite, dimension-consistent embedding and exact metadata. The
+    final chunk/FTS swap is one SQLite transaction.
     """
-    pieces = split_into_chunks(extracted_text)
-    if not pieces:
+    specs = build_document_chunk_specs(db, document_id, extracted_text)
+    if not specs:
         return (False, 0, 0, reference_dim)
 
-    # Keep only offsets and a validity flag in memory. Embedding BLOBs are
-    # decoded one at a time and released instead of retaining every vector for
-    # a large document in both a SQLite fetchall list and a dictionary.
-    existing_by_num: dict[int, tuple[int, int, bool]] = {}
+    existing_by_num: dict[int, tuple[int, int, str, int, bool]] = {}
+    existing_count = 0
     dim_ref = reference_dim
     if not force:
         cursor = db.execute(
             """
-            SELECT chunk_number, start_offset, end_offset, embedding
+            SELECT chunk_number, start_offset, end_offset,
+                   chunk_context, chunk_layout_version, embedding
             FROM chunks
             WHERE document_id = ? AND embedding_model = ?
             ORDER BY chunk_number
@@ -4887,116 +4886,287 @@ def _ensure_document_chunks(
         )
         try:
             for row in cursor:
+                existing_count += 1
                 number = int(row["chunk_number"])
-                if number > len(pieces) and dim_ref is not None:
-                    continue
-
-                norm_vec = decode_and_normalize_blob(
-                    row["embedding"],
-                    dim_ref,
-                    f"#{number}",
-                    document_id,
+                vector = decode_and_normalize_blob(
+                    row["embedding"], dim_ref, f"#{number}", document_id
                 )
-                is_valid = norm_vec is not None
-                if is_valid and dim_ref is None:
-                    dim_ref = int(norm_vec.shape[0])
-
-                if number <= len(pieces):
-                    existing_by_num[number] = (
-                        int(row["start_offset"]),
-                        int(row["end_offset"]),
-                        is_valid,
-                    )
+                valid = vector is not None
+                if valid and dim_ref is None:
+                    dim_ref = int(vector.shape[0])
+                existing_by_num[number] = (
+                    int(row["start_offset"]),
+                    int(row["end_offset"]),
+                    str(row["chunk_context"] or ""),
+                    int(row["chunk_layout_version"]),
+                    valid,
+                )
         finally:
             cursor.close()
 
-    batch: list[tuple[int, int, int, int, bytes, str]] = []
-    written = 0
-    chunk_failures = 0
-
-    for number, (start_offset, end_offset, piece) in enumerate(pieces, start=1):
-        raise_if_shutting_down()
+    def matches_existing(number: int, spec: ChunkSpec) -> bool:
         current = existing_by_num.get(number)
-        needs_embed = force or current is None
-        if not needs_embed and current is not None:
-            current_start, current_end, current_is_valid = current
-            needs_embed = (
-                current_start != start_offset
-                or current_end != end_offset
-                or not current_is_valid
-            )
-
-        if not needs_embed:
-            continue
-
-        try:
-            vec = embed_text(piece).astype("<f4")
-            if dim_ref is None:
-                dim_ref = int(vec.shape[0])
-            elif vec.shape[0] != dim_ref:
-                raise ValueError(
-                    f"Embedding dimension mismatch: expected {dim_ref}, "
-                    f"received {vec.shape[0]} for doc={document_id}, "
-                    f"chunk={number}"
-                )
-            batch.append(
-                (
-                    document_id,
-                    number,
-                    start_offset,
-                    end_offset,
-                    vec.tobytes(),
-                    model_name,
-                )
-            )
-            if len(batch) >= EMBED_COMMIT_BATCH_SIZE:
-                _flush_chunk_batch(db, batch)
-                written += len(batch)
-                batch.clear()
-        except ServiceShuttingDown:
-            raise
-        except Exception:
-            chunk_failures += 1
-            log.exception(
-                "Failed embedding chunk %d for doc=%d (%s) model=%s",
-                number,
-                document_id,
-                filename,
-                model_name,
-            )
-            if batch:
-                try:
-                    _flush_chunk_batch(db, batch)
-                    written += len(batch)
-                    batch.clear()
-                except Exception:
-                    log.exception(
-                        "Failed flushing partial batch for doc=%d (%s)",
-                        document_id,
-                        filename,
-                    )
-
-    if batch:
-        try:
-            _flush_chunk_batch(db, batch)
-            written += len(batch)
-            batch.clear()
-        except Exception:
-            chunk_failures += len(batch)
-            log.exception(
-                "Failed flushing final batch for doc=%d (%s)",
-                document_id,
-                filename,
-            )
-
-    pruned = False
-    if chunk_failures == 0:
-        pruned = _prune_obsolete_chunks_if_complete(
-            db, document_id, model_name, pieces, dim_ref
+        return bool(
+            not force
+            and current is not None
+            and current[0] == spec.start_offset
+            and current[1] == spec.end_offset
+            and current[2] == spec.chunk_context
+            and current[3] == spec.chunk_layout_version
+            and current[4]
         )
 
-    return (written > 0 or pruned, written, chunk_failures, dim_ref)
+    if (
+        not force
+        and existing_count == len(specs)
+        and all(matches_existing(number, spec) for number, spec in enumerate(specs, 1))
+    ):
+        return (False, 0, 0, dim_ref)
 
+    build_id = uuid.uuid4().hex
+    staged_count = 0
+    written = 0
+    chunk_failures = 0
+    stage_batch_size = max(1, EMBED_COMMIT_BATCH_SIZE)
+    generated_rows: list[tuple[str, int, int, int, int, str, int, bytes, str]] = []
+    reused_numbers: list[int] = []
+
+    def flush_stage_batch() -> None:
+        nonlocal staged_count
+        if not generated_rows and not reused_numbers:
+            return
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if generated_rows:
+                db.executemany(
+                    """
+                    INSERT INTO chunk_rebuild_staging (
+                        build_id, document_id, chunk_number, start_offset,
+                        end_offset, chunk_context, chunk_layout_version,
+                        embedding, embedding_model
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    generated_rows,
+                )
+                staged_count += len(generated_rows)
+
+            for number in reused_numbers:
+                cursor = db.execute(
+                    """
+                    INSERT INTO chunk_rebuild_staging (
+                        build_id, document_id, chunk_number, start_offset,
+                        end_offset, chunk_context, chunk_layout_version,
+                        embedding, embedding_model
+                    )
+                    SELECT ?, document_id, chunk_number, start_offset,
+                           end_offset, chunk_context, chunk_layout_version,
+                           embedding, embedding_model
+                    FROM chunks
+                    WHERE document_id = ? AND chunk_number = ?
+                      AND embedding_model = ?
+                    """,
+                    (build_id, document_id, number, model_name),
+                )
+                if cursor.rowcount != 1:
+                    raise sqlite3.DatabaseError(
+                        f"Existing chunk {number} disappeared during candidate staging."
+                    )
+                staged_count += 1
+        except Exception:
+            db.rollback()
+            raise
+        else:
+            db.commit()
+        generated_rows.clear()
+        reused_numbers.clear()
+
+    try:
+        for number, spec in enumerate(specs, start=1):
+            raise_if_shutting_down()
+            if matches_existing(number, spec):
+                reused_numbers.append(number)
+            else:
+                passage_text = spec.materialize(extracted_text)
+                vector = np.asarray(
+                    embed_text(passage_text),
+                    dtype="<f4",
+                )
+                if vector.ndim != 1 or vector.size <= 0:
+                    raise ValueError(
+                        f"Embedding provider returned an invalid vector for doc={document_id}, "
+                        f"chunk={number}."
+                    )
+                if dim_ref is None:
+                    dim_ref = int(vector.shape[0])
+                elif vector.shape[0] != dim_ref:
+                    raise ValueError(
+                        f"Embedding dimension mismatch: expected {dim_ref}, "
+                        f"received {vector.shape[0]} for doc={document_id}, chunk={number}"
+                    )
+                if decode_and_normalize_blob(
+                    vector.tobytes(), dim_ref, f"candidate-{number}", document_id
+                ) is None:
+                    raise ValueError(
+                        f"Embedding provider returned a zero or non-finite vector "
+                        f"for doc={document_id}, chunk={number}."
+                    )
+                generated_rows.append(
+                    (
+                        build_id,
+                        document_id,
+                        number,
+                        spec.start_offset,
+                        spec.end_offset,
+                        spec.chunk_context,
+                        spec.chunk_layout_version,
+                        vector.tobytes(),
+                        model_name,
+                    )
+                )
+                written += 1
+
+            if len(generated_rows) + len(reused_numbers) >= stage_batch_size:
+                flush_stage_batch()
+
+        flush_stage_batch()
+
+        staged = db.execute(
+            """
+            SELECT document_id, chunk_number, start_offset, end_offset,
+                   chunk_context, chunk_layout_version, embedding
+            FROM chunk_rebuild_staging
+            WHERE build_id = ?
+            ORDER BY chunk_number
+            """,
+            (build_id,),
+        )
+        validated = 0
+        try:
+            for number, (row, spec) in enumerate(zip(staged, specs), start=1):
+                actual = (
+                    int(row["document_id"]),
+                    int(row["chunk_number"]),
+                    int(row["start_offset"]),
+                    int(row["end_offset"]),
+                    str(row["chunk_context"] or ""),
+                    int(row["chunk_layout_version"]),
+                )
+                expected = (
+                    document_id,
+                    number,
+                    spec.start_offset,
+                    spec.end_offset,
+                    spec.chunk_context,
+                    spec.chunk_layout_version,
+                )
+                if actual != expected:
+                    raise ValueError(
+                        f"Staged chunk metadata mismatch for doc={document_id}, "
+                        f"chunk={number}: stored={actual}, expected={expected}."
+                    )
+                vector = decode_and_normalize_blob(
+                    row["embedding"], dim_ref, f"staged-{number}", document_id
+                )
+                if vector is None:
+                    raise ValueError(
+                        f"Staged embedding failed validation for doc={document_id}, chunk={number}."
+                    )
+                validated += 1
+        finally:
+            staged.close()
+
+        if validated != len(specs) or staged_count != len(specs):
+            raise ValueError(
+                f"Staged chunk candidate is incomplete for doc={document_id}: "
+                f"validated={validated}, staged={staged_count}, expected={len(specs)}."
+            )
+
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            update_ready_fts = retrieval_index.prepare_document_chunk_replacement(
+                db, model_name
+            )
+            if update_ready_fts:
+                retrieval_index.remove_document_from_ready_index(
+                    db, document_id, model_name
+                )
+
+            db.execute(
+                "DELETE FROM chunks WHERE document_id = ? AND embedding_model = ?",
+                (document_id, model_name),
+            )
+            db.execute(
+                """
+                INSERT INTO chunks (
+                    document_id, chunk_number, start_offset, end_offset,
+                    chunk_context, chunk_layout_version, embedding, embedding_model
+                )
+                SELECT
+                    document_id, chunk_number, start_offset, end_offset,
+                    chunk_context, chunk_layout_version, embedding, embedding_model
+                FROM chunk_rebuild_staging
+                WHERE build_id = ? AND document_id = ?
+                ORDER BY chunk_number
+                """,
+                (build_id, document_id),
+            )
+            replaced_count = int(
+                db.execute(
+                    "SELECT COUNT(*) FROM chunks "
+                    "WHERE document_id = ? AND embedding_model = ?",
+                    (document_id, model_name),
+                ).fetchone()[0]
+            )
+            if replaced_count != len(specs):
+                raise sqlite3.DatabaseError(
+                    f"Chunk replacement wrote {replaced_count} rows; expected {len(specs)}."
+                )
+
+            if update_ready_fts:
+                retrieval_index.index_document_chunks_in_transaction(
+                    db, document_id, model_name
+                )
+            else:
+                retrieval_index.mark_dirty(db, model_name)
+
+            db.execute(
+                "DELETE FROM chunk_rebuild_staging WHERE build_id = ?",
+                (build_id,),
+            )
+            commit_database_change(db)
+        except Exception:
+            db.rollback()
+            raise
+
+        return (True, written, 0, dim_ref)
+    except ServiceShuttingDown:
+        chunk_failures += 1
+        log.warning(
+            "Cancelled candidate chunk rebuild for doc=%d; previous chunks remain active.",
+            document_id,
+        )
+    except Exception:
+        chunk_failures += 1
+        log.exception(
+            "Failed building candidate row-aware chunks for doc=%d (%s); "
+            "previous chunks and embeddings remain active.",
+            document_id,
+            filename,
+        )
+    finally:
+        # Staging rows never represent live knowledge and can safely be removed
+        # after a failed or interrupted candidate attempt.
+        try:
+            db.execute("DELETE FROM chunk_rebuild_staging WHERE build_id = ?", (build_id,))
+            db.commit()
+        except sqlite3.Error:
+            try:
+                db.rollback()
+            except sqlite3.Error:
+                pass
+
+    return (False, written, chunk_failures, dim_ref)
 
 def _store_image_extraction(
     db: sqlite3.Connection,
