@@ -14,7 +14,7 @@ import re
 import sqlite3
 from typing import Callable, Iterator
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 FTS_TABLE = "chunks_fts"
 STATE_TABLE = "retrieval_index_state"
 
