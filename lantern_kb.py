@@ -3835,14 +3835,20 @@ def _source_table_chunk_descriptors(
                 previous_end = row_end
 
             merged_value_lines: list[str] = []
+            source_header_rows = (
+                table.header_rows
+                if table.header_rows
+                else ((table.headers,) if table.headers else ())
+            )
+            source_grid_rows = [*source_header_rows, *table.rows]
             for merge_row, merge_column, merge_rowspan, merge_colspan in table.merged_cells:
                 if merge_rowspan <= 1 and merge_colspan <= 1:
                     continue
                 if (
-                    0 <= merge_row < len(table.rows)
-                    and 0 <= merge_column < len(table.rows[merge_row])
+                    0 <= merge_row < len(source_grid_rows)
+                    and 0 <= merge_column < len(source_grid_rows[merge_row])
                 ):
-                    merged_value = table.rows[merge_row][merge_column]
+                    merged_value = source_grid_rows[merge_row][merge_column]
                 else:
                     merged_value = ""
                 merged_value_lines.append(
