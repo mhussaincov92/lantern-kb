@@ -29,6 +29,8 @@ class RetrievalIndexTests(unittest.TestCase):
                     chunk_number INTEGER NOT NULL,
                     start_offset INTEGER NOT NULL,
                     end_offset INTEGER NOT NULL,
+                    chunk_context TEXT NOT NULL DEFAULT '',
+                    chunk_layout_version INTEGER NOT NULL DEFAULT 1,
                     embedding BLOB NOT NULL,
                     embedding_model TEXT NOT NULL,
                     UNIQUE(document_id, chunk_number, embedding_model)
