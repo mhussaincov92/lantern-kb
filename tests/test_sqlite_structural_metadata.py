@@ -166,7 +166,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         kb.initialise_database()
 
         with kb.database() as migrated:
-            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM source_files").fetchone()[0], 1)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 1)
