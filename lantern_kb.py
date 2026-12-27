@@ -3799,6 +3799,7 @@ def _source_table_chunk_descriptors(
             "section_context": section_context,
             "source_contexts": [section_context] if section_context else [],
             "table_context": "",
+            "merged_context": "",
             "prefix": "",
             "suffix": "",
             "row_spans": (),
@@ -3851,8 +3852,9 @@ def _source_table_chunk_descriptors(
                     + json.dumps(merged_value, ensure_ascii=False)
                 )
 
+            merged_context = "\n".join(merged_value_lines)
             table_context_parts = [
-                item for item in (prefix, suffix, *merged_value_lines) if item
+                item for item in (prefix, suffix, merged_context) if item
             ]
             table_context = "\n".join(table_context_parts)
             repeated_context_parts = [
@@ -3862,6 +3864,7 @@ def _source_table_chunk_descriptors(
             descriptor.update({
                 "context": repeated_context,
                 "table_context": table_context,
+                "merged_context": merged_context,
                 "prefix": prefix,
                 "suffix": suffix,
                 "row_spans": row_spans,
@@ -4032,7 +4035,12 @@ def build_document_chunk_specs(
             # headers, data rows and merge/location lines stay in source order.
             # For a single-table chunk the complete serialized table already
             # contains its caption/header/suffix; repeat only document context.
-            document_context = str(descriptor["section_context"])
+            document_context = "\n".join(
+                item for item in (
+                    str(descriptor["section_context"]),
+                    str(descriptor.get("merged_context") or ""),
+                ) if item
+            )
             append(
                 ChunkSpec(
                     table_start,
