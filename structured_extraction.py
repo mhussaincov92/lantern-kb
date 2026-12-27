@@ -327,15 +327,26 @@ def _table_header_rows(table: TableBlock) -> tuple[tuple[str, ...], ...]:
     return (table.headers,) if table.headers else ()
 
 
-def _serialize_table(table: TableBlock, number: int) -> str:
+def serialize_table_for_chunking(
+    table: TableBlock,
+    number: int,
+) -> tuple[str, str, tuple[tuple[int, int], ...], str]:
+    """Return the unchanged canonical table text and exact data-row spans.
+
+    The returned prefix contains the table caption, source-confirmed headers
+    (or the explicit headerless/column-position notice), and other pre-row
+    metadata. The suffix contains merged-cell relationships and table location.
+    Row offsets are relative to the returned full text and point only at the
+    actual serialized row lines.
+    """
     header_rows = _table_header_rows(table)
     all_rows = [*header_rows, *table.rows]
     if not all_rows:
-        return ""
+        return "", "", (), ""
 
     column_count = max((len(row) for row in all_rows), default=0)
     if column_count == 0:
-        return ""
+        return "", "", (), ""
 
     labels_by_column: list[str] = []
     for column in range(column_count):
@@ -346,34 +357,34 @@ def _serialize_table(table: TableBlock, number: int) -> str:
                 labels.append(value)
         labels_by_column.append(" / ".join(labels) if labels else f"Column {column + 1}")
 
-    lines = [
+    prefix_lines = [
         f"[TABLE {number}: {len(table.rows)} data rows x {column_count} columns]"
     ]
     if table.caption.strip():
-        lines.append(f"Caption: {table.caption.strip()}")
+        prefix_lines.append(f"Caption: {table.caption.strip()}")
 
     if header_rows:
         source = table.header_source or "source-marked"
-        lines.append(f"Headers (source-confirmed: {source}):")
+        prefix_lines.append(f"Headers (source-confirmed: {source}):")
         for index, header_row in enumerate(header_rows, start=1):
             cells = [
                 _quote(header_row[column] if column < len(header_row) else "")
                 for column in range(column_count)
             ]
-            lines.append(f"Header row {index}: " + " | ".join(cells))
+            prefix_lines.append(f"Header row {index}: " + " | ".join(cells))
     else:
-        lines.append(
+        prefix_lines.append(
             "No source-confirmed header row; cells are identified by column position."
         )
 
-    lines.append('Empty cells are represented by "" and retain their column positions.')
+    prefix_lines.append('Empty cells are represented by "" and retain their column positions.')
 
     if table.alignments:
         alignment_names = [
             table.alignments[index] if index < len(table.alignments) else "unspecified"
             for index in range(column_count)
         ]
-        lines.append(
+        prefix_lines.append(
             "Column alignment: "
             + " | ".join(
                 f"Column {index + 1}={alignment}"
@@ -381,13 +392,15 @@ def _serialize_table(table: TableBlock, number: int) -> str:
             )
         )
 
+    row_lines: list[str] = []
     for row_number, row in enumerate(table.rows, start=1):
         cells = []
         for index, label in enumerate(labels_by_column):
             value = row[index] if index < len(row) else ""
             cells.append(f"{_quote(label)}={_quote(value)}")
-        lines.append(f"Row {row_number}: " + " | ".join(cells))
+        row_lines.append(f"Row {row_number}: " + " | ".join(cells))
 
+    suffix_lines: list[str] = []
     if table.merged_cells:
         merge_descriptions = []
         for row, column, rowspan, colspan in table.merged_cells:
@@ -395,11 +408,28 @@ def _serialize_table(table: TableBlock, number: int) -> str:
                 f"row {row + 1}, column {column + 1}, "
                 f"spans {rowspan} row(s) x {colspan} column(s)"
             )
-        lines.append("Merged cells: " + "; ".join(merge_descriptions))
+        suffix_lines.append("Merged cells: " + "; ".join(merge_descriptions))
 
     if table.location:
-        lines.append(f"Table location: {table.location}")
-    return "\n".join(lines)
+        suffix_lines.append(f"Table location: {table.location}")
+
+    prefix_text = "\\n".join(prefix_lines)
+    suffix_text = "\\n".join(suffix_lines)
+    all_lines = [*prefix_lines, *row_lines, *suffix_lines]
+    full_text = "\\n".join(all_lines)
+
+    row_spans: list[tuple[int, int]] = []
+    cursor = len(prefix_text) + (1 if prefix_lines and row_lines else 0)
+    for row_line in row_lines:
+        row_spans.append((cursor, cursor + len(row_line)))
+        cursor += len(row_line) + 1
+
+    return full_text, prefix_text, tuple(row_spans), suffix_text
+
+
+def _serialize_table(table: TableBlock, number: int) -> str:
+    """Serialize a table using the stable canonical text representation."""
+    return serialize_table_for_chunking(table, number)[0]
 
 
 def _render_image_block(block: ImageBlock, number: int) -> str:
