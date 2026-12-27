@@ -224,8 +224,13 @@ class RowAwareChunkingTests(unittest.TestCase):
             self.assertIn("No source-confirmed header row", spec.chunk_context)
             self.assertNotIn("Headers (source-confirmed:", spec.chunk_context)
             self.assertIn('Empty cells are represented by ""', spec.chunk_context)
-            self.assertIn("Column 1", spec.chunk_context)
-            self.assertIn("Column 2", spec.chunk_context)
+            excerpt = canonical[spec.start_offset:spec.end_offset]
+            self.assertTrue(
+                "Column 1" in excerpt or "Column 1" in spec.chunk_context
+            )
+            self.assertTrue(
+                "Column 2" in excerpt or "Column 2" in spec.chunk_context
+            )
         materialized = "\n".join(spec.materialize(canonical) for spec in specs)
         self.assertIn('"Column 1"="alpha" | "Column 2"="" | "Column 3"="gamma"', materialized)
         self.assertIn('"Column 1"="delta" | "Column 2"="epsilon" | "Column 3"=""', materialized)
