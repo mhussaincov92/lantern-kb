@@ -197,7 +197,7 @@ All tests and package checks used disposable temporary documents, folders, and d
 - Run [#440](https://github.com/mhussaincov92/lantern-kb/actions/runs/52039243562), commit 30f7559874f64aea1e6e5ef9498672a2b91f8b71: same no-step failure pattern; package job skipped.
 - Run [#442](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040074282), commit 914741d667bc08e01339e5746a407d38dd88bd4a: same no-step failure across Windows/provider jobs; package job skipped.
 - Run [#445](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040410361), commit f94f7487f652600cec9c65632df2fc337b92ed63: same no-step failure across Windows/provider jobs; package job skipped.
-- Run [#448](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040767223), commit b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea: same no-step failure across Windows/provider jobs; package job skipped.
+- Run [#448](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040767223), commit b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea: same no-step failure across Windows/provider jobs; package job skipped. A manual rerun of its Windows job also failed before recording any steps; no test command ran.
 - The workflow-log endpoint reports missing log blobs for these jobs. Because no job step ran, these are not test assertion failures and are not successful test results. The cause is not established from the available GitHub evidence. Priority 4 remains unverified until GitHub can allocate runners and the required jobs complete successfully.
 
 **Priority 4 implementation commits (chronological; follow-up review fixes included):**
