@@ -274,6 +274,8 @@ class RowAwareChunkingTests(unittest.TestCase):
             self.assertIn("Source page: 7", spec.chunk_context)
             self.assertIn("Source location: page 7, table 3", spec.chunk_context)
             self.assertIn("Merged cells:", spec.chunk_context)
+            self.assertIn("Merged cell source value at row 1, column 1", spec.chunk_context)
+            self.assertIn('"ROW-001"', spec.chunk_context)
             self.assertIn('Empty cells are represented by ""', spec.chunk_context)
         for spec in specs:
             self.assertEqual(
