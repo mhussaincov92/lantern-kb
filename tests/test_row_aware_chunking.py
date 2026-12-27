@@ -158,6 +158,25 @@ class RowAwareChunkingTests(unittest.TestCase):
         with kb.database() as db:
             return kb.build_document_chunk_specs(db, document_id, canonical)
 
+    def test_table_serializer_exposes_exact_canonical_row_spans(self):
+        table = self.table(row_count=3, merged_cells=((0, 1, 2, 1),))
+        table_text, prefix, row_spans, suffix = (
+            structured_extraction.serialize_table_for_chunking(table, 3)
+        )
+        self.assertTrue(table_text.startswith(prefix))
+        if suffix:
+            self.assertTrue(table_text.endswith(suffix))
+        self.assertEqual(len(row_spans), 3)
+        previous_end = len(prefix)
+        for start, end in row_spans:
+            self.assertGreaterEqual(start, previous_end)
+            self.assertGreater(end, start)
+            row_text = table_text[start:end]
+            self.assertTrue(row_text.startswith("Row "))
+            self.assertNotIn("\\n", row_text)
+            previous_end = end
+        self.assertIn("Merged cells:", suffix)
+
     def test_small_table_stays_as_one_real_canonical_range(self):
         table = self.table(row_count=2)
         document_id, canonical, table_text, _rows, _source = self.add_table_document(table)
