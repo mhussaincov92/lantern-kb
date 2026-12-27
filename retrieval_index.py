@@ -484,6 +484,8 @@ def index_document_chunks_in_transaction(
     finally:
         cursor.close()
 
+    db.execute(f"INSERT INTO {FTS_TABLE}({FTS_TABLE}) VALUES('integrity-check')")
+
     expected_rows = _chunk_row_count(db, embedding_model)
     indexed_rows = _fts_row_count(db)
     if expected_rows != indexed_rows:
