@@ -436,7 +436,7 @@ class DurableImageIngestionTests(unittest.TestCase):
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_blocks'"
                     ).fetchone()
                 )
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
         finally:
             kb.DATABASE_FILE = current_path
 
