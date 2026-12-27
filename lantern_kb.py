@@ -3845,7 +3845,10 @@ def _source_table_chunk_descriptors(
         existing = by_interval.get(interval)
         if existing is None or (
             bool(descriptor["parsed"]) and not bool(existing["parsed"])
-        ) or int(descriptor["richness"]) > int(existing["richness"]):
+        ) or (
+            bool(descriptor["parsed"]) == bool(existing["parsed"])
+            and int(descriptor["richness"]) > int(existing["richness"])
+        ):
             by_interval[interval] = descriptor
 
     descriptors = sorted(
@@ -5141,11 +5144,11 @@ def _ensure_document_chunks(
 
         return (True, written, 0, dim_ref)
     except ServiceShuttingDown:
-        chunk_failures += 1
         log.warning(
             "Cancelled candidate chunk rebuild for doc=%d; previous chunks remain active.",
             document_id,
         )
+        raise
     except Exception:
         chunk_failures += 1
         log.exception(
