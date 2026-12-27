@@ -178,7 +178,7 @@ class RowAwareChunkingTests(unittest.TestCase):
         self.assertIn("Merged cells:", suffix)
 
     def test_small_table_stays_as_one_real_canonical_range(self):
-        table = self.table(row_count=2, merged_cells=((0, 0, 2, 1),))
+        table = self.table(row_count=2, merged_cells=((1, 0, 2, 1),))
         document_id, canonical, table_text, _rows, _source = self.add_table_document(table)
         kb.CHUNK_SIZE = 4096
         specs = self.specs_for(document_id, canonical)
@@ -329,7 +329,7 @@ class RowAwareChunkingTests(unittest.TestCase):
     def test_merged_cells_blank_cells_caption_heading_and_page_provenance_are_repeated(self):
         table = self.table(
             row_count=8,
-            merged_cells=((0, 0, 2, 1), (2, 1, 1, 2)),
+            merged_cells=((1, 0, 2, 1), (2, 1, 1, 2)),
             caption="Merged-cell layout",
             section_path=("Service manual", "Repair data"),
             page_number=7,
