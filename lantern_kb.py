@@ -3828,8 +3828,28 @@ def _source_table_chunk_descriptors(
                     raise ValueError("Stored table row spans are invalid.")
                 previous_end = row_end
 
+            merged_value_lines: list[str] = []
+            for merge_row, merge_column, merge_rowspan, merge_colspan in table.merged_cells:
+                if merge_rowspan <= 1 and merge_colspan <= 1:
+                    continue
+                if (
+                    0 <= merge_row < len(table.rows)
+                    and 0 <= merge_column < len(table.rows[merge_row])
+                ):
+                    merged_value = table.rows[merge_row][merge_column]
+                else:
+                    merged_value = ""
+                merged_value_lines.append(
+                    "Merged cell source value at row "
+                    f"{merge_row + 1}, column {merge_column + 1} "
+                    f"(spans {merge_rowspan} row(s) x {merge_colspan} column(s)): "
+                    + json.dumps(merged_value, ensure_ascii=False)
+                )
+
             repeated_context_parts = [
-                item for item in (section_context, prefix, suffix) if item
+                item for item in (
+                    section_context, prefix, suffix, *merged_value_lines
+                ) if item
             ]
             repeated_context = "\n".join(repeated_context_parts)
             descriptor.update({
