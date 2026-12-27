@@ -307,6 +307,7 @@ def search_lexical_candidates(
                     c.chunk_number,
                     c.start_offset,
                     c.end_offset,
+                    c.chunk_context,
                     bm25({FTS_TABLE}) AS bm25_score
                 FROM {FTS_TABLE}
                 JOIN chunks AS c ON c.id = {FTS_TABLE}.rowid
@@ -339,6 +340,7 @@ def search_lexical_candidates(
                     "chunk_number": chunk_number,
                     "start_offset": start_offset,
                     "end_offset": end_offset,
+                    "chunk_context": str(row["chunk_context"] or ""),
                     "passage_key": (
                         document_id,
                         chunk_number,
@@ -524,7 +526,12 @@ def ensure_index(
                         c.chunk_number,
                         c.start_offset,
                         c.end_offset,
-                        substr(
+                        COALESCE(c.chunk_context, '')
+                        || CASE
+                            WHEN COALESCE(c.chunk_context, '') = '' THEN ''
+                            ELSE char(10) || char(10)
+                           END
+                        || substr(
                             d.extracted_text,
                             c.start_offset + 1,
                             c.end_offset - c.start_offset
