@@ -616,6 +616,32 @@ class RowAwareChunkingTests(unittest.TestCase):
                 ).fetchone()["chunk_text"]
                 self.assertEqual(fts_text, expected_text)
 
+        # Exercise the final retrieval formatting path, not just the two
+        # candidate indexes. A matching row must arrive with the table meaning
+        # needed to interpret its value (caption, headings and provenance).
+        matching = [
+            candidate for candidate in lexical["candidates"]
+            if "ROW-011" in canonical[
+                candidate["start_offset"]:candidate["end_offset"]
+            ]
+        ]
+        self.assertTrue(matching, "The lexical search did not find the requested table row.")
+        formatted, generation = kb._format_ranked_candidates(
+            matching[:1],
+            top_k=1,
+            generation=cache.generation,
+            ranking_name="row-aware acceptance",
+        )
+        self.assertEqual(generation, cache.generation)
+        self.assertIn("Measured component values", formatted)
+        self.assertIn('"Part"', formatted)
+        self.assertIn('"Value"', formatted)
+        self.assertIn('"Notes"', formatted)
+        self.assertIn("ROW-011", formatted)
+        self.assertIn("Document section: Hardware > Measurements", formatted)
+        self.assertIn("Source page: 2", formatted)
+        self.assertIn("Source location: chapter 2, table 1", formatted)
+
     def test_embedding_failure_keeps_previous_chunks_embeddings_cache_and_fts(self):
         table = self.table(row_count=18)
         document_id, canonical, _table_text, _rows, source = self.add_table_document(table)
