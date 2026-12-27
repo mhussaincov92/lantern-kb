@@ -21,7 +21,7 @@ from typing import Callable, TypeAlias
 
 
 EXTRACTION_BLOCK_SCHEMA_VERSION = 1
-CANONICAL_TEXT_SERIALIZER_VERSION = 2
+CANONICAL_TEXT_SERIALIZER_VERSION = 3
 
 
 def _normalise_section_path(value: tuple[str, ...] | list[str] | str) -> tuple[str, ...]:
@@ -322,6 +322,9 @@ def _quote(value: str) -> str:
 
 
 def _table_header_rows(table: TableBlock) -> tuple[tuple[str, ...], ...]:
+    """Return header rows only when the extractor records their source provenance."""
+    if not str(table.header_source or "").strip():
+        return ()
     if table.header_rows:
         return table.header_rows
     return (table.headers,) if table.headers else ()
@@ -364,7 +367,7 @@ def serialize_table_for_chunking(
         prefix_lines.append(f"Caption: {table.caption.strip()}")
 
     if header_rows:
-        source = table.header_source or "source-marked"
+        source = str(table.header_source).strip()
         prefix_lines.append(f"Headers (source-confirmed: {source}):")
         for index, header_row in enumerate(header_rows, start=1):
             cells = [

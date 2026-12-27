@@ -307,6 +307,26 @@ class StructuredExtractionTests(unittest.TestCase):
         self.assertIn('"Name"="O\\"Brien"', text)
         self.assertIn('"Notes"="first line\\nsecond line | with a pipe"', text)
 
+    def test_unconfirmed_header_labels_are_not_serialized_as_source_headers(self):
+        result = extraction.ExtractionResult(
+            blocks=(
+                extraction.TableBlock(
+                    rows=(("alpha", ""),),
+                    headers=("Unverified name", "Unverified notes"),
+                    header_rows=(("Unverified name", "Unverified notes"),),
+                ),
+            )
+        )
+
+        text = extraction.serialize_extraction(result)
+        self.assertIn("No source-confirmed header row", text)
+        self.assertNotIn("Headers (source-confirmed:", text)
+        self.assertNotIn("Unverified", text)
+        self.assertIn(
+            'Row 1: "Column 1"="alpha" | "Column 2"=""',
+            text,
+        )
+
     def test_serialized_output_obeys_utf8_byte_limit(self):
         result = extraction.ExtractionResult(
             blocks=(extraction.TextBlock("A short document."),)

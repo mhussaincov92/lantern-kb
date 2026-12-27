@@ -229,7 +229,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(stored["source_sha256"], source_digest)
         self.assertEqual(stored["source_identity"], path.resolve().as_posix())
         self.assertEqual(stored["block_schema_version"], 1)
-        self.assertEqual(stored["serializer_version"], 2)
+        self.assertEqual(stored["serializer_version"], 3)
         self.assertEqual([item["block_index"] for item in stored["blocks"]],
                          list(range(len(stored["blocks"]))))
         block_types = [item["block_type"] for item in stored["blocks"]]
@@ -323,7 +323,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         first_result = self.import_documents()
         self.assertEqual(first_result["reprocessed_sources"], 1)
         current = self.source_record(path)
-        self.assertEqual(current["serializer_version"], 2)
+        self.assertEqual(current["serializer_version"], 3)
         current_profile = kb.extraction_profile_fingerprint()
 
         with patch.object(
@@ -372,7 +372,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(before["source_sha256"], after["source_sha256"])
         self.assertNotEqual(before["extraction_profile"], after["extraction_profile"])
         self.assertEqual(after["extraction_profile"], current_profile)
-        self.assertEqual(after["serializer_version"], 2)
+        self.assertEqual(after["serializer_version"], 3)
         self.assertEqual(before["document_id"], after["document_id"])
 
     def test_failed_extraction_and_failed_structural_write_keep_previous_knowledge(self):
