@@ -1293,7 +1293,7 @@ class CacheGenerationTests(unittest.TestCase):
         source.unlink()
         kb._cache_state = kb.CacheRuntimeState()
         kb.initialise_database()
-        with self.assertRaisesRegex(ValueError, "no stored chunks"):
+        with self.assertRaisesRegex(ValueError, "missing stored chunk 1"):
             kb.rebuild_and_publish_cache("test-embed")
         self.assertIsNone(kb.get_active_cache()[0])
 

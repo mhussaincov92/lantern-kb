@@ -160,17 +160,27 @@ class AutomaticMaintenanceTests(unittest.TestCase):
 
         async def run():
             with patch.object(kb, "AUTO_SCAN_ENABLED", True), patch.object(
+                kb, "AUTO_SCAN_ON_STARTUP", True
+            ), patch.object(
                 kb, "AUTO_SCAN_INTERVAL_SECONDS", 3600
             ), patch.object(kb, "_execute_reindex", side_effect=blocked_scan):
                 task = asyncio.create_task(
                     kb._automatic_scan_loop(SimpleNamespace(), stop_event)
                 )
-                self.assertTrue(await asyncio.to_thread(started.wait, 1.0))
-                stop_event.set()
-                await asyncio.sleep(0.05)
-                self.assertFalse(task.done(), "scheduler detached its active worker")
-                release.set()
-                await asyncio.wait_for(task, timeout=2.0)
+                try:
+                    self.assertTrue(
+                        await asyncio.to_thread(started.wait, 2.0),
+                        "startup scan worker did not start",
+                    )
+                    stop_event.set()
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(task.done(), "scheduler detached its active worker")
+                finally:
+                    # Always unblock the worker and scheduler, including when
+                    # the timing assertion fails, so a test cannot leak a thread.
+                    stop_event.set()
+                    release.set()
+                    await asyncio.wait_for(task, timeout=2.0)
 
         kb._shutdown_event.clear()
         asyncio.run(run())

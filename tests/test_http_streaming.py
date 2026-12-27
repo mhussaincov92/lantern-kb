@@ -1123,7 +1123,7 @@ class UpstreamStreamingTests(unittest.TestCase):
             self.assertEqual(vector.tolist(), [1.0, 0.0])
             response.close.assert_called_once_with()
             session.post.assert_called_once_with(
-                "http://127.0.0.1:11434/api/embeddings",
+                kb.EMBEDDING_ADAPTER.embedding_url(kb.EMBEDDING_BASE_URL),
                 json={"model": kb.EMBED_MODEL, "prompt": "document chunk"},
                 headers={"Accept-Encoding": "identity"},
                 stream=True,
