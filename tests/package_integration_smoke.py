@@ -48,6 +48,59 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+# These legacy environment variables can override the disposable JSON config.
+# All LANTERN_KB_* variables are cleared separately because that namespace is
+# reserved for application settings and secrets.
+_PACKAGED_APP_ENV_OVERRIDES = frozenset(
+    {
+        "CHAT_COMPLETIONS_URL",
+        "CHUNK_SIZE",
+        "CHUNK_STEP",
+        "DEFAULT_MODEL",
+        "DOCS_DIR",
+        "DOCUMENT_EMBED_READ_TIMEOUT",
+        "EMBED_COMMIT_BATCH_SIZE",
+        "EMBED_MAX_RETRIES",
+        "EMBED_MODEL",
+        "EMBED_RETRY_BACKOFF",
+        "EMBEDDING_API_KEY",
+        "KB_DATABASE",
+        "LOG_LEVEL",
+        "MIN_SIMILARITY_SCORE",
+        "MODEL_DISCOVERY_API_KEY",
+        "MODEL_LIST_CACHE_TTL",
+        "MODEL_LIST_TIMEOUT",
+        "MODEL_LIST_URL",
+        "OLLAMA_CONNECT_TIMEOUT",
+        "OLLAMA_READ_TIMEOUT",
+        "OLLAMA_URL",
+        "QUERY_EMBED_TIMEOUT",
+        "TOP_K",
+        "UPSTREAM_API_KEY",
+        "UPSTREAM_BASE_URL",
+    }
+)
+
+
+def packaged_process_environment(
+    port: int, config_path: Path | None = None
+) -> dict[str, str]:
+    """Give the frozen app only the settings owned by this disposable test."""
+    environment = os.environ.copy()
+    for name in tuple(environment):
+        if (
+            name.upper().startswith("LANTERN_KB_")
+            or name.upper() in _PACKAGED_APP_ENV_OVERRIDES
+        ):
+            environment.pop(name, None)
+
+    environment["LANTERN_KB_HOST"] = "127.0.0.1"
+    environment["LANTERN_KB_PORT"] = str(port)
+    if config_path is not None:
+        environment["LANTERN_KB_CONFIG"] = str(config_path.resolve())
+    return environment
+
+
 def create_searchable_pdf(path: Path, text: str) -> None:
     writer = PdfWriter()
     page = writer.add_blank_page(width=300, height=300)
@@ -230,10 +283,7 @@ def main() -> int:
     default_exe = default_app_dir / "LanternKB.exe"
     shutil.copy2(exe, default_exe)
     default_port = free_port()
-    default_env = os.environ.copy()
-    default_env.pop("LANTERN_KB_CONFIG", None)
-    default_env["LANTERN_KB_HOST"] = "127.0.0.1"
-    default_env["LANTERN_KB_PORT"] = str(default_port)
+    default_env = packaged_process_environment(default_port)
     default_log = work_dir / "packaged-default-server.log"
     default_process = None
     with default_log.open("w", encoding="utf-8") as default_handle:
@@ -345,9 +395,11 @@ def main() -> int:
     log_handle = log_path.open("w", encoding="utf-8")
     process = None
     try:
+        runtime_env = packaged_process_environment(app_port, config_path=config_path)
         process = subprocess.Popen(
             [str(staged_exe)],
             cwd=str(app_dir),
+            env=runtime_env,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
