@@ -167,6 +167,21 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
 
         with kb.database() as migrated:
             self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+            chunk_columns = {
+                row["name"] for row in migrated.execute("PRAGMA table_info(chunks)")
+            }
+            self.assertIn("chunk_context", chunk_columns)
+            self.assertIn("chunk_layout_version", chunk_columns)
+            self.assertIsNotNone(
+                migrated.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_rebuild_staging'"
+                ).fetchone()
+            )
+            preserved_chunk = migrated.execute(
+                "SELECT chunk_context, chunk_layout_version FROM chunks WHERE id = 7"
+            ).fetchone()
+            self.assertEqual(preserved_chunk["chunk_context"], "")
+            self.assertEqual(preserved_chunk["chunk_layout_version"], 1)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM source_files").fetchone()[0], 1)
             self.assertEqual(migrated.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 1)
