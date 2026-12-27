@@ -3747,8 +3747,9 @@ def _source_table_chunk_descriptors(
     rows = db.execute(
         """
         SELECT
-            sb.source_path, sb.block_index, sb.start_offset, sb.end_offset,
-            sb.page_number, sb.section_path_json, sb.location, sb.block_json
+            sb.source_path, se.source_identity, sb.block_index,
+            sb.start_offset, sb.end_offset, sb.page_number,
+            sb.section_path_json, sb.location, sb.block_json
         FROM source_blocks AS sb
         JOIN source_extractions AS se ON se.source_path = sb.source_path
         WHERE se.document_id = ? AND sb.block_type = 'table'
@@ -3780,7 +3781,9 @@ def _source_table_chunk_descriptors(
         )
         page_number = row["page_number"]
         location = str(row["location"] or "")
-        context_lines: list[str] = []
+        source_identity = str(row["source_identity"] or row["source_path"])
+        source_label = source_identity.replace("\\", "/").rsplit("/", 1)[-1]
+        context_lines: list[str] = [f"Source document: {source_label}"]
         if section_path:
             context_lines.append("Document section: " + " > ".join(section_path))
         if page_number is not None:
@@ -3794,6 +3797,8 @@ def _source_table_chunk_descriptors(
             "end": end,
             "context": section_context,
             "section_context": section_context,
+            "source_contexts": [section_context] if section_context else [],
+            "table_context": "",
             "prefix": "",
             "suffix": "",
             "row_spans": (),
@@ -3846,14 +3851,17 @@ def _source_table_chunk_descriptors(
                     + json.dumps(merged_value, ensure_ascii=False)
                 )
 
+            table_context_parts = [
+                item for item in (prefix, suffix, *merged_value_lines) if item
+            ]
+            table_context = "\n".join(table_context_parts)
             repeated_context_parts = [
-                item for item in (
-                    section_context, prefix, suffix, *merged_value_lines
-                ) if item
+                item for item in (section_context, table_context) if item
             ]
             repeated_context = "\n".join(repeated_context_parts)
             descriptor.update({
                 "context": repeated_context,
+                "table_context": table_context,
                 "prefix": prefix,
                 "suffix": suffix,
                 "row_spans": row_spans,
@@ -3871,13 +3879,35 @@ def _source_table_chunk_descriptors(
 
         interval = (start, end)
         existing = by_interval.get(interval)
-        if existing is None or (
-            bool(descriptor["parsed"]) and not bool(existing["parsed"])
-        ) or (
-            bool(descriptor["parsed"]) == bool(existing["parsed"])
-            and int(descriptor["richness"]) > int(existing["richness"])
-        ):
+        if existing is None:
             by_interval[interval] = descriptor
+        else:
+            # Multiple original source files can map to the same deduplicated
+            # document and canonical table range. Retain every distinct
+            # section/page/source context while selecting one verified row map.
+            source_contexts = list(existing.get("source_contexts", []))
+            for source_context in descriptor.get("source_contexts", []):
+                if source_context and source_context not in source_contexts:
+                    source_contexts.append(source_context)
+
+            replace_existing = (
+                bool(descriptor["parsed"]) and not bool(existing["parsed"])
+            ) or (
+                bool(descriptor["parsed"]) == bool(existing["parsed"])
+                and int(descriptor["richness"]) > int(existing["richness"])
+            )
+            chosen = descriptor if replace_existing else existing
+            chosen["source_contexts"] = source_contexts
+            chosen["section_context"] = "\n\n".join(source_contexts)
+            context_parts = [
+                item for item in (
+                    str(chosen["section_context"]),
+                    str(chosen.get("table_context") or ""),
+                ) if item
+            ]
+            chosen["context"] = "\n".join(context_parts)
+            chosen["richness"] = len(str(chosen["context"])) + len(chosen["row_spans"])
+            by_interval[interval] = chosen
 
     if invalid_table_metadata:
         return [{
