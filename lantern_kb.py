@@ -5619,7 +5619,14 @@ def _search_cache(
                 continue
 
             filename = row["filename"]
-            excerpt = row["excerpt"]
+            excerpt = str(row["excerpt"] or "")
+            context = (
+                cache_gen.chunk_contexts[idx]
+                if idx < len(cache_gen.chunk_contexts)
+                else ""
+            )
+            if context:
+                excerpt = context + CHUNK_CONTEXT_SEPARATOR + excerpt
             log.info(
                 "  KEEP %.3f | %s | chunk %s",
                 float(scores[idx]),
@@ -5636,7 +5643,19 @@ def _search_cache(
 
 
 def _safe_lexical_candidates(clean_query: str) -> dict[str, object]:
-    """Run bounded lexical retrieval without ever exposing query text in logs."""
+    """Run bounded lexical retrieval only when it matches the active semantic set."""
+    active_cache, cache_dirty, _cache_error = get_active_cache()
+    if (
+        active_cache is not None
+        and active_cache.embedding_identity == _current_embedding_identity()
+        and cache_dirty
+    ):
+        return {
+            "status": "degraded",
+            "candidates": [],
+            "candidate_count": 0,
+            "error_category": "semantic_cache_rebuild_pending",
+        }
     try:
         return retrieval_index.search_lexical_candidates(
             read_only_database,
@@ -5699,6 +5718,11 @@ def _rank_semantic_candidates(
                 "chunk_number": chunk_number,
                 "start_offset": start_offset,
                 "end_offset": end_offset,
+                "chunk_context": (
+                    cache_gen.chunk_contexts[index]
+                    if index < len(cache_gen.chunk_contexts)
+                    else ""
+                ),
                 "cosine_score": score,
                 "passage_key": (
                     document_id,
@@ -5744,6 +5768,9 @@ def _format_ranked_candidates(
                 continue
             filename = str(row["filename"])
             excerpt = str(row["excerpt"] or "")
+            context = str(candidate.get("chunk_context") or "")
+            if context:
+                excerpt = context + CHUNK_CONTEXT_SEPARATOR + excerpt
             score = candidate.get("rrf_score")
             if score is None:
                 score = candidate.get("bm25_score")
