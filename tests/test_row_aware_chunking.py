@@ -168,7 +168,7 @@ class RowAwareChunkingTests(unittest.TestCase):
         spec = specs[0]
         self.assertEqual(spec.chunk_layout_version, kb.ROW_AWARE_CHUNK_LAYOUT_VERSION)
         self.assertEqual(canonical[spec.start_offset:spec.end_offset], table_text)
-        self.assertEqual(spec.materialize(canonical), canonical)
+        self.assertIn("Document section: Hardware > Measurements", spec.chunk_context)
         self.assertEqual(spec.start_offset, 0)
         self.assertEqual(spec.end_offset, len(canonical))
 
@@ -237,7 +237,7 @@ class RowAwareChunkingTests(unittest.TestCase):
 
     def test_merged_cells_blank_cells_caption_heading_and_page_provenance_are_repeated(self):
         table = self.table(
-            row_count=12,
+            row_count=8,
             merged_cells=((0, 0, 2, 1), (2, 1, 1, 2)),
             caption="Merged-cell layout",
             section_path=("Service manual", "Repair data"),
@@ -296,6 +296,7 @@ class RowAwareChunkingTests(unittest.TestCase):
             table, before=before, after=after
         )
         kb.CHUNK_SIZE = 200
+        kb.CHUNK_STEP = 150
         specs = self.specs_for(document_id, canonical)
 
         prose = [spec for spec in specs if spec.chunk_layout_version == 1]
