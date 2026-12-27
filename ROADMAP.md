@@ -1,12 +1,12 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priorities 1 (fix packaged hybrid retrieval test), 2 (finish structured extraction), and 3 (SQLite structural metadata) are complete on `feature/native-pipeline-adapters`. Priority 4 (row-aware chunking) remains not started.
+> **Status:** Active roadmap. Priorities 1–3 are complete on `feature/native-pipeline-adapters`. Priority 4 (row-aware chunking) is IN PROGRESS: code and focused tests are present, but Windows/provider/package CI has not started its test steps, so Priority 4 is not verified or complete. Priority 5 and all later priorities remain not started.
 >
-> **Status date:** 2026-12-26.
+> **Status date:** 2026-12-27.
 >
-> **Current implementation baseline:** `feature/native-pipeline-adapters`, Priority 3 final implementation and verification commit `7d6554000adcf86a889363a8bf4cf1d8b7e09130` (followed by the final documentation handover).
+> **Current implementation baseline:** `feature/native-pipeline-adapters`, Priority 4 implementation commit `30f7559874f64aea1e6e5ef9498672a2b91f8b71`, with README handover `f2635df015b6bd9471e1b55beff3980b7415571f`; Priority 4 acceptance evidence is pending.
 >
-> **Latest verified CI:** GitHub Actions run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218) — 408 Windows tests, 9/9 provider-combination jobs, and the Windows one-file executable build, structural-metadata restart checks, and safe-update checks all passed.
+> **Latest successful CI for completed Priorities 1–3:** run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218). Priority 4 runs #425, #437, #438 and #440 failed before any job step or runner was allocated; the Priority 4 tests and package checks have not yet executed.
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
@@ -47,13 +47,13 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 1. **Fix packaged hybrid retrieval test — COMPLETE on `feature/native-pipeline-adapters`.** The packaged Hybrid RRF regression was fixed during adapter-development Stage 6 (`cc88a59c444a3bd964d6d044c16cfb2e14e52cb3`) and is covered by successful Windows CI run #384. Adapter modularity itself is a separate supporting milestone, not a numbered priority.
 2. **Finish structured extraction — COMPLETE on `feature/native-pipeline-adapters`.** The common in-memory result/block contract, source identity/hash and contract versions, available page/section provenance, consistent warnings, and format-specific structural acceptance work are complete and verified by Windows run #389. See Section 3.3.
 3. **SQLite structural metadata — COMPLETE on `feature/native-pipeline-adapters`.** Additive SQLite schema version 3 persists ordered source-specific blocks, extraction provenance, warnings and page spans; profile fingerprints drive automatic reprocessing. See Section 3.3 and the Priority 3 ledger entry. Image-specific asset/occurrence records already exist.
-4. **Row-aware chunking — NOT STARTED.** The current chunker still uses character windows; it does not use persisted table-row boundaries or preserve row context across chunks.
+4. **Row-aware chunking — IN PROGRESS; NOT VERIFIED.** Schema version 4, canonical-range chunk specifications, repeated table context, complete-row grouping, staged replacements and focused tests have been implemented on this branch. Windows CI has not yet allocated runners, so the required test and packaged gates remain outstanding. See the Priority 4 progress record below.
 5. **Native PDF tables — PARTIAL FOUNDATION.** The current implementation conservatively recognises repeated aligned native-text rows. A dedicated, evaluated PDF-table implementation and multi-page continuity remain outstanding.
 6. **OCR feasibility — NOT STARTED.** A documented evaluation of local OCR engines, licences, Windows packaging, architecture support, resource use, and a throwaway packaged proof remains to be done.
 7. **Local OCR — NOT STARTED.** No OCR engine is invoked or bundled. Any implementation must remain local/offline, bounded, provenance-aware, and native-text-first; mixed-page refinement follows the basic local OCR path.
 8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed again in Priority 3 run #405. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
-Priority status is evidence-based and branch-specific. Priorities 1, 2 and 3 are complete on this development branch. Priority 4 is the next listed item and remains not started. Completing Priority 3 does not authorise work on Priority 4; the detailed plans remain implementation guidance subordinate to this exact list.
+Priority status is evidence-based and branch-specific. Priorities 1, 2 and 3 are complete on this development branch. Priority 4 is in progress but is not complete until focused tests, the full Windows regression, provider-combination checks, and packaged executable checks pass. Priority 5 remains not started and is outside the current authorisation.
 
 ## 3. Verified current baseline
 
@@ -145,7 +145,7 @@ Completed work:
 5. **Extraction-profile fingerprint.** The importer now uses a deterministic SHA-256 profile fingerprint, covering the profile format, manual parser implementation revision, structured block and serializer versions, Python major/minor, pypdf and python-docx versions, and output-affecting extraction settings/limits (CSV header mode, text and PDF limits, all four DOCX archive safety limits—member count, total bytes, per-member bytes, and compression ratio—and image-extension/size/occurrence limits). When parser changes are not represented by a versioned dependency/configuration input, increment `EXTRACTION_PROFILE_REVISION`. The old `source_files.extraction_version` column remains only for additive compatibility; the fingerprint in `extraction_profile` is now the authoritative scan marker.
 6. **Profile-aware automatic scanning.** An unchanged size/mtime source is skipped only when its stored profile equals the current fingerprint. A profile mismatch forces extraction again even when source bytes, size, modification time, and canonical text remain unchanged. Existing rows receive an empty profile during migration, so the next eligible scan refreshes their structure.
 7. **Safe reprocessing and failure preservation.** Extraction completes before a source's update transaction begins. The source mapping, structural record, and source-specific image occurrences/assets are updated together in a SQLite transaction; a failure during those database writes rolls the current source update back. A parser failure leaves its old stored source record intact. A failed embedding attempt does not prune the previously imported document or its existing chunk/embedding rows; the failure is reported, and any previous indexed knowledge remains stored. The new document version is not treated as successfully embedded merely because extraction succeeded.
-8. **Compatibility boundaries.** No API route, Ollama/proxy endpoint, separate database, character chunking rule, chunk-offset meaning, dedicated PDF table engine, or OCR code was introduced. Priority 4 remains responsible for row-aware chunking and is still not started.
+8. **Compatibility boundaries.** No API route, Ollama/proxy endpoint, separate database, character chunking rule, chunk-offset meaning, dedicated PDF table engine, or OCR code was introduced. Priority 4 is the next delivery and is currently in progress; its implementation and CI evidence are recorded below. It is not complete until the required gates pass.
 
 #### Focused and full test evidence
 
@@ -167,6 +167,58 @@ Completed work:
 
 All tests and package checks used disposable temporary documents, folders, and databases. The user's live Acer database was not accessed. Native Windows ARM64 and host-specific Acer acceptance were not performed. No merge to `main` or release was made.
 
+#### Priority 4 — Row-aware chunking
+
+**Status: IN PROGRESS; NOT VERIFIED (27 December 2026).** Implementation is present on feature/native-pipeline-adapters, currently at commit 30f7559874f64aea1e6e5ef9498672a2b91f8b71. README offset/context handover is commit f2635df015b6bd9471e1b55beff3980b7415571f. Do not mark Priority 4 complete until all focused, regression, provider and packaged gates pass.
+
+**Representation decision — canonical offsets remain unchanged.** Each stored chunk has a contiguous start_offset/end_offset range into the original documents.extracted_text. Repeated information is stored separately in chunks.chunk_context. The passage given to both semantic embeddings and FTS keyword indexing is the chunk context, followed by two newline characters, followed by the canonical source slice. When context is empty, the passage is only the canonical text slice. No repeated header or caption is inserted into canonical extracted text, and no offset is invented for context.
+
+**Implemented code and migration:**
+
+1. structured_extraction.serialize_table_for_chunking() returns exact character spans for each serialized data-row line. The existing table serializer delegates to the same function, keeping canonical table serialization stable.
+2. SQLite schema version 4 additively adds chunks.chunk_context (empty for older rows), chunks.chunk_layout_version (version 1 for older character chunks), and chunk_rebuild_staging. The Priority 3 source block/extraction tables are reused; no new database is introduced.
+3. The planner reads table blocks from source_blocks joined with source_extractions. Prose outside a table keeps the existing character-window chunker. Small tables remain one contiguous source range. Large tables are grouped into consecutive, complete data rows. Each large-table group carries the original caption, genuine source header or explicit headerless/column-position notice, section/page/location, blank-cell guidance and merged-cell context.
+4. A merged-cell row group also repeats the originating merged-cell value and the merge's row/column span, so a later row does not lose the value from a cell spanning multiple rows. Blank cells and positional labels remain in serialized row data. No source header is inferred for a headerless table.
+5. An individual row larger than the configured chunk target is kept whole; values are not truncated. Table-context length, total chunk expansion and per-document chunk count have explicit bounds. If a bound or metadata-validation check fails, the candidate rebuild is rejected and previous chunks remain.
+6. Chunk layout is versioned: version 1 is legacy/plain character-window content; version 2 is the row-aware table layout. Increment ROW_AWARE_CHUNK_LAYOUT_VERSION whenever row grouping or table-context materialisation rules change.
+7. Embeddings are generated from the complete materialised context-plus-source passage. The FTS index builder and the atomic in-place FTS update use the same materialisation rule. The FTS physical schema version remains 2: pre-existing FTS rows remain valid for legacy chunks whose context is empty; updated documents' FTS rows are changed in the same transaction as their chunk rows.
+8. Replacement chunks and embedding blobs are first written to chunk_rebuild_staging. The complete candidate is checked for row count, order, canonical offsets, context/layout metadata, embedding dimensions and vector validity. Only then are live chunk rows and ready FTS rows replaced together in a SQLite transaction. A failed embedding or FTS write rolls that transaction back. Abandoned staging rows are non-authoritative and cleared during database initialisation.
+9. The cache stores per-chunk context beside each embedding vector and validates the current row-aware chunk plan before publication. Cache publication remains atomic; a failed cache build does not replace the currently published generation. During a dirty rebuild, the existing semantic generation remains available as the last-known-good fallback, while hybrid lexical candidates are withheld to avoid mixing different chunk sets.
+
+**Focused test suite added:** tests/test_row_aware_chunking.py contains 11 tests for exact table row spans; small/large tables; marked headers and headerless tables; blank cells, merged relationships and merged source values; captions, sections and pages; oversized rows; prose outside tables; restart/source deletion; semantic/keyword passage alignment; embedding failure; and failed atomic FTS replacement. Existing migration/cache tests were updated for schema version 4 and staging semantics. The Windows packaged smoke fixture now contains a source-marked 24-row DOCX table and checks row grouping, provenance, offsets and persistence after restart and source-file deletion.
+
+**Required Windows workflow commands/gates:** the workflow includes uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v, existing focused document/extraction tests, uv run python -m unittest discover -s tests -v, all nine provider-pairwise jobs, and the Windows PyInstaller packaged ingestion/restart/update checks. These commands are configured but have NOT yet executed for Priority 4 because the GitHub jobs failed before runner/step allocation.
+
+**GitHub Actions execution blocker (recorded honestly):**
+
+- Run [#425](https://github.com/mhussaincov92/lantern-kb/actions/runs/52037280754), workflow commit c350d50c76eaca4596d9824e9dc680c7a95c0cb8: Windows and provider jobs concluded failure with no step records/logs; package job skipped.
+- Run [#437](https://github.com/mhussaincov92/lantern-kb/actions/runs/52038321504), commit 0b7224c8efd340e3a884e5e91ff980dc09520b28: same no-step failure; the Windows job was manually rerun and again produced no steps/logs.
+- Run [#438](https://github.com/mhussaincov92/lantern-kb/actions/runs/52038809573), commit 32de52f4c18f5f2241372bc0f9ccc24a0dfa76c2: Windows and nine provider jobs again failed without step records/logs; the Windows job was manually rerun with the same result; package job skipped.
+- Run [#440](https://github.com/mhussaincov92/lantern-kb/actions/runs/52039243562), commit 30f7559874f64aea1e6e5ef9498672a2b91f8b71: same no-step failure pattern; package job skipped.
+- The workflow-log endpoint reports missing log blobs for these jobs. Because no job step ran, these are not test assertion failures and are not successful test results. The cause is not established from the available GitHub evidence. Priority 4 remains unverified until GitHub can allocate runners and the required jobs complete successfully.
+
+**Priority 4 implementation commits (chronological):**
+
+- f80ed473ca76cac83f0c1668c7aa6cdf9a75374a — expose canonical table-row spans.
+- 0a0ef65b5a65453c61b05fc8704cac1bcfb191a2 — add schema version 4 chunk context and rebuild staging.
+- 0ec362ff76eccb9fd88d80521c794ac0a6be9441 — add canonical-range chunk specifications and cache context.
+- 901bdebdb2d98aa8e8039f27be4a094fc0aede7c — plan row-aware chunks from Priority 3 source blocks.
+- 8b7e8d61bb75ffd0dc05a3ac6809bde28e372ac7 — validate and cache chunk specs/context.
+- 80c860c5fc5bd229e1ce846e1a48a8a2c282539e and f8be897c8af80cb6709ee33aca56aec54f9eb3df — align FTS, semantic and hybrid result materialisation.
+- 916d932b8019240adc44dea26c36c099e558d89a and 9f1c3b297ecdbfd3fcf9e1b1253abc82c5d6e222 — add transaction-safe FTS updates and complete-set staging/validation.
+- 184846e2b9c3ba79462ac6ab7c8e24469d971d3e — correct FTS newline materialisation.
+- f25e445c2acf761d51cb075ae5356496e0f43405, d36393508ea2c2bf0aedc2e8d194d19d3baa9334, 9dbdac3d8aa26c0efe0d2fc8431bbe71d31c2f39 and ddc4692831847f294aec668db3de8a0bd16589e7 — update migration, retrieval tests, cache query checks and lexical-only compatibility.
+- fb56ad5b4a4ab512fb3b97dff98bd5f04c591843, 4acd413d38789adbb95dfc0351dd653eeee03bec, 061502c7d3f39ff277a64257f238dc26a9e98d1d and 0b7224c8efd340e3a884e5e91ff980dc09520b28 — add and correct focused row-aware tests for headerless positions and exact canonical row spans.
+- ebe7746a6b4a21cfc5b5a2ff9a354e9042fc3d68, c350d50c76eaca4596d9824e9dc680c7a95c0cb8, 9679b22d205bf6cf2bc274ff367b70b52f660bd6 and 7b4743876b43d03534c2c376882581cab0666eb5 — migration regression, Windows focused-test workflow step, and packaged 24-row DOCX acceptance fixture/corrections.
+- 3a17ef9b5cc3b286d4d6b2813cb7a2e542e7ad68 and d88fe9067b4065e940bcaa84f0ffbc7c12107c21 — table-metadata preference/shutdown handling and FTS replacement row-count validation.
+- 7fa183693c6c6f4f3f1f2b3787eac2ff27f2c — experimental FTS version bump; reverted by 32de52f4c18f5f2241372bc0f9ccc24a0dfa76c2 after confirming the physical FTS schema is unchanged and legacy empty-context rows remain valid.
+- 6a2fe693a07db0322b2cc5bc958862803f371baf, 7ba6cd339ea4be97c01da8635dcfc29cbf779142, d698b8d98fd69563860a25859714619642937b83 and c4a22030c85c94c772887a90b55e0afa5caf577c — update interrupted-rebuild, migration-preservation and row-group fixtures.
+- 75982ff2e944134d89bb2c4f2fa7b296b83d571e, 849faff174f896472c706e8a48f23fc5dcfe732d and cdebb8b6659188d358188c7d687ea7bfc1b4e8b2 — bound repeated context, keep untrusted/overlapping table ranges indivisible, and account for cached context memory.
+- 56423a68f0bb91f4b87d3ca2b4f9e3ff63ec5df2 and 30f7559874f64aea1e6e5ef9498672a2b91f8b71 — repeat merged-cell source values in row contexts and assert that the value survives into later row chunks.
+- f2635df015b6bd9471e1b55beff3980b7415571f — document the canonical range plus separate context contract in README.
+
+**Boundaries:** all fixtures and package checks are designed for disposable documents and SQLite databases; the live Acer database was not accessed. No separate database, native PDF table engine, OCR feasibility work, local OCR, main merge or release is included. Priority 5 remains not started and requires the user's next instruction.
+
 #### Focused test evidence
 
 - Priority 2's six extraction-related Windows test groups passed: structured extraction (36), HTML/EPUB ingestion (10), DOCX archive safety (8), PDF safety (3), image ingestion (13), and document ingestion (9), for **79 tests**. Priority 3 added a focused seven-test structural-metadata suite, making **86 focused tests** in the final Windows run.
@@ -180,6 +232,7 @@ uv run python -m unittest discover -s tests -p "test_pdf_safety.py" -v
 uv run python -m unittest discover -s tests -p "test_image_ingestion.py" -v
 uv run python -m unittest discover -s tests -p "test_document_ingestion.py" -v
 uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v
+uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 uv run python -m unittest discover -s tests -v
 ```
 
@@ -1107,7 +1160,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Phase 0 — baseline fixtures/evidence | Foundation present and exercised in CI; retain/add fixtures as remaining gaps are found |
 | Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
-| Priority 4 — Row-aware chunking | Not started; generic character-window chunking remains |
+| Priority 4 — Row-aware chunking | IN PROGRESS; NOT VERIFIED at 30f7559874f64aea1e6e5ef9498672a2b91f8b71; 11 focused tests and packaged 24-row DOCX fixture added; CI runs #425/#437/#438/#440 failed before steps/runners, so no test result is claimed |
 | Priority 5 — Native PDF tables | Partial heuristic for repeated aligned native-text rows; a dedicated evaluated table implementation and multi-page continuity remain |
 | Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
 | Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
