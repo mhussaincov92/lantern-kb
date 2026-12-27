@@ -369,6 +369,138 @@ def search_lexical_candidates(
         }
 
 
+def prepare_document_chunk_replacement(
+    db: sqlite3.Connection,
+    embedding_model: str,
+) -> bool:
+    """Return whether the active FTS rows can be updated in the caller's transaction."""
+    state = _state_row(db)
+    if (
+        state is not None
+        and int(state["index_version"]) == INDEX_VERSION
+        and state["embedding_model"] == embedding_model
+        and state["status"] == "ready"
+        and int(state["indexed_rows"]) == int(state["expected_rows"])
+        and _table_exists(db, FTS_TABLE)
+        and _fts_row_count(db) == int(state["indexed_rows"])
+    ):
+        return True
+
+    # An interrupted FTS build cannot remain marked ready while authoritative
+    # chunk rows are being swapped. The caller will safely rebuild it later.
+    if state is not None and state["embedding_model"] == embedding_model:
+        db.execute(
+            f"""
+            UPDATE {STATE_TABLE}
+            SET status = 'dirty', updated_at = ?, error_category = 'chunk_layout_changed'
+            WHERE singleton_id = 1
+            """,
+            (_utc_now(),),
+        )
+    return False
+
+
+def remove_document_from_ready_index(
+    db: sqlite3.Connection,
+    document_id: int,
+    embedding_model: str,
+) -> None:
+    """Remove old FTS rows before their authoritative chunk rows are replaced."""
+    db.execute(
+        f"""
+        DELETE FROM {FTS_TABLE}
+        WHERE rowid IN (
+            SELECT id FROM chunks
+            WHERE document_id = ? AND embedding_model = ?
+        )
+        """,
+        (int(document_id), embedding_model),
+    )
+
+
+def index_document_chunks_in_transaction(
+    db: sqlite3.Connection,
+    document_id: int,
+    embedding_model: str,
+) -> None:
+    """Insert replacement chunk passages into an already-ready FTS index.
+
+    This must run in the same SQLite transaction that replaced the chunk rows.
+    It raises on any mismatch so the caller can roll back both FTS and chunks.
+    """
+    state = _state_row(db)
+    if (
+        state is None
+        or int(state["index_version"]) != INDEX_VERSION
+        or state["embedding_model"] != embedding_model
+        or state["status"] != "ready"
+        or not _table_exists(db, FTS_TABLE)
+    ):
+        raise RuntimeError("lexical_index_not_ready_for_atomic_replacement")
+
+    cursor = db.execute(
+        """
+        SELECT
+            c.id, c.document_id, c.chunk_number, c.start_offset, c.end_offset,
+            COALESCE(c.chunk_context, '') AS chunk_context,
+            substr(
+                d.extracted_text,
+                c.start_offset + 1,
+                c.end_offset - c.start_offset
+            ) AS excerpt
+        FROM chunks AS c
+        JOIN documents AS d ON d.id = c.document_id
+        WHERE c.document_id = ? AND c.embedding_model = ?
+        ORDER BY c.chunk_number
+        """,
+        (int(document_id), embedding_model),
+    )
+    try:
+        for row in cursor:
+            start = int(row["start_offset"])
+            end = int(row["end_offset"])
+            excerpt = str(row["excerpt"] or "")
+            if start < 0 or end <= start or len(excerpt) != end - start:
+                raise RuntimeError("invalid_chunk_offsets")
+            context = str(row["chunk_context"] or "")
+            chunk_text = context + ("\\n\\n" if context else "") + excerpt
+            db.execute(
+                f"""
+                INSERT INTO {FTS_TABLE} (
+                    rowid, chunk_text, document_id, chunk_number,
+                    start_offset, end_offset
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(row["id"]), chunk_text, int(row["document_id"]),
+                    int(row["chunk_number"]), start, end,
+                ),
+            )
+    finally:
+        cursor.close()
+
+    expected_rows = _chunk_row_count(db, embedding_model)
+    indexed_rows = _fts_row_count(db)
+    if expected_rows != indexed_rows:
+        raise RuntimeError("lexical_index_row_count_mismatch")
+    max_id = int(
+        db.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM chunks WHERE embedding_model = ?",
+            (embedding_model,),
+        ).fetchone()[0]
+    )
+    db.execute(
+        f"""
+        UPDATE {STATE_TABLE}
+        SET last_chunk_id = ?, indexed_rows = ?, expected_rows = ?,
+            updated_at = ?, ready_at = ?
+        WHERE singleton_id = 1
+        """,
+        (max_id, indexed_rows, expected_rows, _utc_now(), _utc_now()),
+    )
+
+
 def _create_fts_table(db: sqlite3.Connection) -> None:
     db.execute(f"DROP TABLE IF EXISTS {FTS_TABLE}")
     db.execute(
