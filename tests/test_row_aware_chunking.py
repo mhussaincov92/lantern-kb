@@ -178,7 +178,7 @@ class RowAwareChunkingTests(unittest.TestCase):
         self.assertIn("Merged cells:", suffix)
 
     def test_small_table_stays_as_one_real_canonical_range(self):
-        table = self.table(row_count=2)
+        table = self.table(row_count=2, merged_cells=((0, 0, 2, 1),))
         document_id, canonical, table_text, _rows, _source = self.add_table_document(table)
         kb.CHUNK_SIZE = 4096
         specs = self.specs_for(document_id, canonical)
@@ -188,6 +188,8 @@ class RowAwareChunkingTests(unittest.TestCase):
         self.assertEqual(spec.chunk_layout_version, kb.ROW_AWARE_CHUNK_LAYOUT_VERSION)
         self.assertEqual(canonical[spec.start_offset:spec.end_offset], table_text)
         self.assertIn("Document section: Hardware > Measurements", spec.chunk_context)
+        self.assertIn("Merged cell source value at row 1, column 1", spec.chunk_context)
+        self.assertIn('"ROW-001"', spec.chunk_context)
         self.assertEqual(spec.start_offset, 0)
         self.assertEqual(spec.end_offset, len(canonical))
 
