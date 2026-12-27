@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 import tempfile
@@ -51,9 +51,21 @@ class RowAwareChunkingTests(unittest.TestCase):
         filename: str = "table.md",
         before: str = "",
         after: str = "",
+        table_text_override: str | None = None,
+        source_serializer_version: int | None = None,
     ) -> tuple[int, str, str, tuple[tuple[int, int], ...], Path]:
-        table_text, _prefix, row_spans, _suffix = (
+        serialized_table_text, _prefix, row_spans, _suffix = (
             structured_extraction.serialize_table_for_chunking(table, 1)
+        )
+        table_text = (
+            serialized_table_text
+            if table_text_override is None
+            else table_text_override
+        )
+        stored_serializer_version = (
+            structured_extraction.CANONICAL_TEXT_SERIALIZER_VERSION
+            if source_serializer_version is None
+            else source_serializer_version
         )
         parts = []
         if before:
@@ -96,7 +108,8 @@ class RowAwareChunkingTests(unittest.TestCase):
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    source_path, document_id, source_path, digest, "a" * 64, 1, 1,
+                    source_path, document_id, source_path, digest, "a" * 64,
+                    1, stored_serializer_version,
                 ),
             )
             db.execute(
@@ -163,19 +176,114 @@ class RowAwareChunkingTests(unittest.TestCase):
         table_text, prefix, row_spans, suffix = (
             structured_extraction.serialize_table_for_chunking(table, 3)
         )
+        line_separator = "\n"
+        expected_rows = [
+            line for line in table_text.split(line_separator)
+            if line.startswith("Row ")
+        ]
+
         self.assertTrue(table_text.startswith(prefix))
-        if suffix:
-            self.assertTrue(table_text.endswith(suffix))
+        self.assertIn(line_separator, prefix)
+        self.assertNotIn("\\n", prefix)
+        self.assertTrue(suffix.startswith("Merged cells:"))
+        self.assertIn(line_separator, suffix)
+        self.assertNotIn("\\n", suffix)
         self.assertEqual(len(row_spans), 3)
-        previous_end = len(prefix)
-        for start, end in row_spans:
-            self.assertGreaterEqual(start, previous_end)
-            self.assertGreater(end, start)
+        self.assertEqual(len(expected_rows), 3)
+        self.assertEqual(
+            table_text,
+            line_separator.join([
+                *prefix.split(line_separator),
+                *expected_rows,
+                *suffix.split(line_separator),
+            ]),
+        )
+
+        cursor = len(prefix) + len(line_separator)
+        for expected_row, (start, end) in zip(expected_rows, row_spans):
+            self.assertEqual(start, cursor)
+            self.assertEqual(end, start + len(expected_row))
             row_text = table_text[start:end]
+            self.assertEqual(row_text, expected_row)
             self.assertTrue(row_text.startswith("Row "))
-            self.assertNotIn("\n", row_text)
-            previous_end = end
-        self.assertIn("Merged cells:", suffix)
+            self.assertNotIn(line_separator, row_text)
+            self.assertEqual(
+                table_text[start - len(line_separator):start],
+                line_separator,
+            )
+            self.assertEqual(table_text[end:end + len(line_separator)], line_separator)
+            cursor = end + len(line_separator)
+
+        self.assertEqual(table_text[cursor:], suffix)
+
+
+    def test_table_serializer_keeps_embedded_cell_newlines_inside_one_row(self):
+        cell_value = "first line\nsecond line"
+        table = structured_extraction.TableBlock(
+            rows=((cell_value, "42"), ("third", "99")),
+            headers=("Description", "Value"),
+            header_rows=(("Description", "Value"),),
+            header_source="fixture-marked",
+            caption="Embedded newline fixture",
+            location="fixture table",
+        )
+        table_text, prefix, row_spans, suffix = (
+            structured_extraction.serialize_table_for_chunking(table, 4)
+        )
+
+        expected_first_row = (
+            'Row 1: "Description"="first line\\nsecond line" | "Value"="42"'
+        )
+        self.assertEqual(len(row_spans), 2)
+        start, end = row_spans[0]
+        self.assertEqual(table_text[start:end], expected_first_row)
+        self.assertIn("\\n", table_text[start:end])
+        self.assertNotIn("\n", table_text[start:end])
+        self.assertEqual(
+            table_text,
+            "\n".join([
+                *prefix.split("\n"),
+                expected_first_row,
+                table_text[row_spans[1][0]:row_spans[1][1]],
+                *suffix.split("\n"),
+            ]),
+        )
+        second_start, second_end = row_spans[1]
+        self.assertEqual(
+            table_text[second_start:second_end],
+            'Row 2: "Description"="third" | "Value"="99"',
+        )
+
+    def test_legacy_table_without_its_source_uses_indivisible_canonical_fallback(self):
+        table = self.table(row_count=12)
+        current_text, _prefix, _row_spans, _suffix = (
+            structured_extraction.serialize_table_for_chunking(table, 1)
+        )
+        legacy_text = current_text.replace("\n", "\\n")
+        document_id, canonical, _table_text, _rows, source = self.add_table_document(
+            table,
+            table_text_override=legacy_text,
+            source_serializer_version=1,
+        )
+        source.unlink()
+
+        kb.CHUNK_SIZE = 96
+        specs = self.specs_for(document_id, canonical)
+
+        self.assertFalse(source.exists())
+        self.assertEqual(len(specs), 1)
+        spec = specs[0]
+        self.assertEqual(spec.chunk_layout_version, kb.ROW_AWARE_CHUNK_LAYOUT_VERSION)
+        self.assertEqual(spec.start_offset, 0)
+        self.assertEqual(spec.end_offset, len(legacy_text))
+        self.assertEqual(canonical[spec.start_offset:spec.end_offset], legacy_text)
+        self.assertIn("Document section: Hardware > Measurements", spec.chunk_context)
+        with kb.database() as db:
+            stored = db.execute(
+                "SELECT extracted_text FROM documents WHERE id = ?",
+                (document_id,),
+            ).fetchone()
+        self.assertEqual(stored["extracted_text"], legacy_text)
 
     def test_small_table_stays_as_one_real_canonical_range(self):
         table = self.table(row_count=2, merged_cells=((1, 0, 2, 1),))
@@ -188,7 +296,7 @@ class RowAwareChunkingTests(unittest.TestCase):
         self.assertEqual(spec.chunk_layout_version, kb.ROW_AWARE_CHUNK_LAYOUT_VERSION)
         self.assertEqual(canonical[spec.start_offset:spec.end_offset], table_text)
         self.assertIn("Document section: Hardware > Measurements", spec.chunk_context)
-        self.assertIn("Merged cell source value at row 1, column 1", spec.chunk_context)
+        self.assertIn("Merged cell source value at row 2, column 1", spec.chunk_context)
         self.assertIn('"ROW-001"', spec.chunk_context)
         self.assertEqual(spec.start_offset, 0)
         self.assertEqual(spec.end_offset, len(canonical))
@@ -256,12 +364,13 @@ class RowAwareChunkingTests(unittest.TestCase):
                 INSERT INTO source_extractions(
                     source_path, document_id, source_identity, source_sha256,
                     extraction_profile, block_schema_version, serializer_version
-                ) VALUES (?, ?, ?, ?, ?, 1, 1)
+                ) VALUES (?, ?, ?, ?, ?, 1, ?)
                 """,
                 (
                     second_path, document_id, second_path,
                     hashlib.sha256(second_source.read_bytes()).hexdigest(),
                     "b" * 64,
+                    structured_extraction.CANONICAL_TEXT_SERIALIZER_VERSION,
                 ),
             )
             db.execute(
@@ -335,6 +444,13 @@ class RowAwareChunkingTests(unittest.TestCase):
             page_number=7,
             location="page 7, table 3",
         )
+        source_rows = list(table.rows)
+        source_rows[1] = (
+            source_rows[1][0],
+            "ROW-002",
+            source_rows[1][2],
+        )
+        table = replace(table, rows=tuple(source_rows))
         document_id, canonical, _table_text, _rows, _source = self.add_table_document(table)
         kb.CHUNK_SIZE = 400
         specs = self.specs_for(document_id, canonical)
@@ -346,8 +462,10 @@ class RowAwareChunkingTests(unittest.TestCase):
             self.assertIn("Source page: 7", spec.chunk_context)
             self.assertIn("Source location: page 7, table 3", spec.chunk_context)
             self.assertIn("Merged cells:", spec.chunk_context)
-            self.assertIn("Merged cell source value at row 1, column 1", spec.chunk_context)
+            self.assertIn("Merged cell source value at row 2, column 1", spec.chunk_context)
             self.assertIn('"ROW-001"', spec.chunk_context)
+            self.assertIn("Merged cell source value at row 3, column 2", spec.chunk_context)
+            self.assertIn('"ROW-002"', spec.chunk_context)
             self.assertIn('Empty cells are represented by ""', spec.chunk_context)
         for spec in specs:
             self.assertEqual(

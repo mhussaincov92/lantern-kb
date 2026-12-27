@@ -21,7 +21,7 @@ from typing import Callable, TypeAlias
 
 
 EXTRACTION_BLOCK_SCHEMA_VERSION = 1
-CANONICAL_TEXT_SERIALIZER_VERSION = 1
+CANONICAL_TEXT_SERIALIZER_VERSION = 2
 
 
 def _normalise_section_path(value: tuple[str, ...] | list[str] | str) -> tuple[str, ...]:
@@ -413,16 +413,19 @@ def serialize_table_for_chunking(
     if table.location:
         suffix_lines.append(f"Table location: {table.location}")
 
-    prefix_text = "\\n".join(prefix_lines)
-    suffix_text = "\\n".join(suffix_lines)
+    line_separator = "\n"
+    prefix_text = line_separator.join(prefix_lines)
+    suffix_text = line_separator.join(suffix_lines)
     all_lines = [*prefix_lines, *row_lines, *suffix_lines]
-    full_text = "\\n".join(all_lines)
+    full_text = line_separator.join(all_lines)
 
     row_spans: list[tuple[int, int]] = []
-    cursor = len(prefix_text) + (1 if prefix_lines and row_lines else 0)
+    cursor = len(prefix_text) + (
+        len(line_separator) if prefix_lines and row_lines else 0
+    )
     for row_line in row_lines:
         row_spans.append((cursor, cursor + len(row_line)))
-        cursor += len(row_line) + 1
+        cursor += len(row_line) + len(line_separator)
 
     return full_text, prefix_text, tuple(row_spans), suffix_text
 

@@ -229,7 +229,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(stored["source_sha256"], source_digest)
         self.assertEqual(stored["source_identity"], path.resolve().as_posix())
         self.assertEqual(stored["block_schema_version"], 1)
-        self.assertEqual(stored["serializer_version"], 1)
+        self.assertEqual(stored["serializer_version"], 2)
         self.assertEqual([item["block_index"] for item in stored["blocks"]],
                          list(range(len(stored["blocks"]))))
         block_types = [item["block_type"] for item in stored["blocks"]]
@@ -313,34 +313,66 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 with patch.object(kb, setting, value + 1):
                     self.assertNotEqual(kb.extraction_profile_fingerprint(), baseline)
 
-    def test_profile_change_reprocesses_automatic_scan_without_source_file_changes(self):
+    def test_serializer_version_change_reprocesses_unchanged_source_automatically(self):
         path = self.docs / "unchanged.txt"
-        path.write_text("The source bytes do not change when the parser profile changes.", encoding="utf-8")
+        path.write_text(
+            "The source bytes do not change when the serializer version changes.",
+            encoding="utf-8",
+        )
         before_stat = path.stat()
         first_result = self.import_documents()
         self.assertEqual(first_result["reprocessed_sources"], 1)
-        before = self.source_record(path)
-        original_extract = kb.extract_file_result
+        current = self.source_record(path)
+        self.assertEqual(current["serializer_version"], 2)
+        current_profile = kb.extraction_profile_fingerprint()
 
-        with (
-            patch.object(
-                kb, "EXTRACTION_PROFILE_REVISION", kb.EXTRACTION_PROFILE_REVISION + 1
-            ),
-            patch.object(kb, "extract_file_result", wraps=original_extract) as extractor,
+        with patch.object(
+            kb.structured_extraction,
+            "CANONICAL_TEXT_SERIALIZER_VERSION",
+            1,
         ):
+            legacy_profile = kb.extraction_profile_fingerprint()
+        self.assertNotEqual(legacy_profile, current_profile)
+        self.assertEqual(kb.EXTRACTION_PROFILE_REVISION, 1)
+        self.assertEqual(kb.structured_extraction.EXTRACTION_BLOCK_SCHEMA_VERSION, 1)
+
+        # Model a database written by serializer v1 without altering the source.
+        # A profile mismatch must defeat the automatic size/mtime fast path.
+        with kb.database() as db:
+            db.execute(
+                "UPDATE source_files SET extraction_profile = ? WHERE path = ?",
+                (legacy_profile, str(path.resolve())),
+            )
+            db.execute(
+                """
+                UPDATE source_extractions
+                SET extraction_profile = ?, serializer_version = 1
+                WHERE source_path = ?
+                """,
+                (legacy_profile, str(path.resolve())),
+            )
+
+        before = self.source_record(path)
+        self.assertEqual(before["serializer_version"], 1)
+        original_extract = kb.extract_file_result
+        with patch.object(
+            kb, "extract_file_result", wraps=original_extract
+        ) as extractor:
             second_result = self.import_documents(
                 automatic=True,
                 verify_unchanged_content=False,
             )
-            after = self.source_record(path)
-
+        after = self.source_record(path)
         after_stat = path.stat()
+
         self.assertEqual(extractor.call_count, 1)
         self.assertEqual(second_result["reprocessed_sources"], 1)
         self.assertEqual(before_stat.st_size, after_stat.st_size)
         self.assertEqual(before_stat.st_mtime_ns, after_stat.st_mtime_ns)
         self.assertEqual(before["source_sha256"], after["source_sha256"])
         self.assertNotEqual(before["extraction_profile"], after["extraction_profile"])
+        self.assertEqual(after["extraction_profile"], current_profile)
+        self.assertEqual(after["serializer_version"], 2)
         self.assertEqual(before["document_id"], after["document_id"])
 
     def test_failed_extraction_and_failed_structural_write_keep_previous_knowledge(self):
@@ -351,6 +383,20 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         with kb.database() as db:
             original_document_count = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
             original_chunk_count = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            original_documents = [
+                tuple(row) for row in db.execute(
+                    "SELECT id, content_hash, filename, extracted_text FROM documents ORDER BY id"
+                )
+            ]
+            original_chunks = [
+                tuple(row) for row in db.execute(
+                    """
+                    SELECT id, document_id, chunk_number, start_offset, end_offset,
+                           embedding, embedding_model
+                    FROM chunks ORDER BY id
+                    """
+                )
+            ]
 
         path.write_text("A replacement version that must not erase the original record.", encoding="utf-8")
         with patch.object(kb, "extract_file_result", side_effect=ValueError("injected extraction failure")):
@@ -374,6 +420,22 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], original_document_count)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], original_chunk_count)
             self.assertEqual(
+                [tuple(row) for row in db.execute(
+                    "SELECT id, content_hash, filename, extracted_text FROM documents ORDER BY id"
+                )],
+                original_documents,
+            )
+            self.assertEqual(
+                [tuple(row) for row in db.execute(
+                    """
+                    SELECT id, document_id, chunk_number, start_offset, end_offset,
+                           embedding, embedding_model
+                    FROM chunks ORDER BY id
+                    """
+                )],
+                original_chunks,
+            )
+            self.assertEqual(
                 db.execute("SELECT document_id FROM source_files WHERE path = ?", (str(path.resolve()),)).fetchone()[0],
                 original["document_id"],
             )
@@ -391,6 +453,16 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             original_chunks = db.execute(
                 "SELECT COUNT(*) FROM chunks WHERE document_id = ?", (original_id,)
             ).fetchone()[0]
+            original_chunk_rows = [
+                tuple(row) for row in db.execute(
+                    """
+                    SELECT id, chunk_number, start_offset, end_offset, embedding,
+                           embedding_model
+                    FROM chunks WHERE document_id = ? ORDER BY chunk_number
+                    """,
+                    (original_id,),
+                )
+            ]
         self.assertGreater(original_chunks, 0)
 
         replacement_text = "This replacement content cannot erase the old searchable knowledge."
@@ -413,6 +485,18 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(old_document["extracted_text"], original_text)
         self.assertEqual(old_chunks, original_chunks)
+        with kb.database() as db:
+            self.assertEqual(
+                [tuple(row) for row in db.execute(
+                    """
+                    SELECT id, chunk_number, start_offset, end_offset, embedding,
+                           embedding_model
+                    FROM chunks WHERE document_id = ? ORDER BY chunk_number
+                    """,
+                    (original_id,),
+                )],
+                original_chunk_rows,
+            )
         self.assertIsNotNone(kb.load_source_extraction(str(path.resolve())))
 
 
