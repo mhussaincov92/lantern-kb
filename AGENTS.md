@@ -29,7 +29,7 @@ The roadmap is the agreed direction. It is not proof that planned features are i
   2. Finish structured extraction — COMPLETE on `feature/native-pipeline-adapters`.
   3. SQLite structural metadata — COMPLETE on `feature/native-pipeline-adapters`.
   4. Row-aware chunking — IN PROGRESS on `feature/native-pipeline-adapters`; not complete until focused, full Windows, provider-matrix and packaged gates pass. The current focused test file contains 12 tests, but none has executed successfully in CI yet.
-  5. Native PDF tables — NOT STARTED; requires the user's next explicit authorisation.
+  5. Native PDF tables — PARTIAL FOUNDATION; existing conservative repeated aligned native-text row recognition is present, but dedicated evaluated PDF-table extraction and multi-page continuity remain outstanding.
   6. OCR feasibility.
   7. Local OCR.
   8. Release certification.
@@ -79,6 +79,15 @@ The executable updater must remain conservative and preserve the active configur
 - Do not merge pull requests, publish releases, replace the user's live executable, or perform write-capable live Acer acceptance without explicit user approval.
 - Do not commit or push unrelated work or another iteration's changes. Inspect the branch and working tree first.
 - If a test or package fails, fix or report the failure honestly; do not weaken tests merely to obtain a green run.
+
+## GitHub Actions runner-allocation diagnosis
+
+- A workflow job marked `failure` is not necessarily a failed test. Before treating it as a code defect, inspect the attempt-specific job metadata, runner ID/name, step list and downloadable logs.
+- The current Priority 4 incident (27 December 2026) affects both `windows-latest` and `ubuntu-latest`. Sampled jobs in runs #425, #437, #438, #440, #441, #442, #444, #445, #447 and #448 fail before visible steps. Run [#448](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040767223) was targeted for one further Windows-only retry (attempt 3); job `160955353769` again had `runner_id: 0`, empty runner name, no steps and a `404 BlobNotFound` log response. The package job was skipped. These attempts did not execute the Python tests.
+- The known-good comparison is [run #405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218), where the same workflow runner labels and setup structure allocated real runners and executed all steps. The only relevant workflow change since then is the added Priority 4 focused-test step, which is reached after runner allocation. Do not edit Python code or weaken tests to address a failure that occurs before steps.
+- Check the public [GitHub Status](https://www.githubstatus.com/) page for a relevant incident. A green global status does not rule out an account-specific or isolated runner problem.
+- Before another retry, the repository owner should inspect account **Settings → Billing & licensing → Usage** for Actions minutes/spending limits and repository **Settings → Actions → General** for Actions/hosted-runner policy restrictions. A minimal no-checkout `echo` diagnostic using each required hosted label (`ubuntu-latest` and `windows-latest`) can distinguish a general hosted-runner startup problem from this project's workflow.
+- Do not perform repeated blind retries. Make one controlled retry only after recording the attempt metadata and checking for a plausible transient recovery. If the control jobs still have runner ID zero, empty steps and no logs, retain the run/job IDs, labels and UTC times and escalate to GitHub Support for internal runner-scheduler diagnostics. The connected GitHub interface may not expose billing, account policy, repository Actions settings or the internal reason a runner was not assigned; state that limitation rather than guessing.
 
 ## Documentation and handover
 
