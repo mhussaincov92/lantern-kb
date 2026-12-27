@@ -4618,7 +4618,7 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
             estimated_cache_bytes = total_rows * (
                 expected_dim * np.dtype(np.float32).itemsize
                 + CACHE_METADATA_ESTIMATE_BYTES_PER_ROW
-            ) + chunk_context_bytes
+            ) + chunk_context_bytes + (total_rows * 64)
             if estimated_cache_bytes > CACHE_MEMORY_LIMIT_BYTES:
                 raise ValueError(
                     f"Estimated cache generation size {estimated_cache_bytes / (1024 * 1024):.1f} MiB "
