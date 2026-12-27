@@ -1,12 +1,12 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priorities 1–3 are complete on `feature/native-pipeline-adapters`. Priority 4 (row-aware chunking) is IN PROGRESS: code and focused tests are present, but Windows/provider/package CI has not started its test steps, so Priority 4 is not verified or complete. Priority 5 and all later priorities remain not started.
+> **Status:** Active roadmap. Priorities 1–3 are complete on `feature/native-pipeline-adapters`. Priority 4 (row-aware chunking) is IN PROGRESS: code and focused tests are present, but Windows/provider/package CI has not started its test steps, so Priority 4 is not verified or complete. Priority 5 (Native PDF tables) has a partial foundation; priorities 6–7 remain not started and Priority 8 remains partial.
 >
 > **Status date:** 2026-12-27.
 >
 > **Current implementation baseline:** `feature/native-pipeline-adapters`, latest Priority 4 code/test commit `b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea`, with README handover `3fd1be267862aa6341935204c483306fefa284d7`; Priority 4 acceptance evidence is pending.
 >
-> **Latest successful CI for completed Priorities 1–3:** run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218). Priority 4 runs #425, #437, #438, #440, #442, #445 and #448 all failed before any job step or runner was allocated; the Priority 4 tests and package checks have not yet executed.
+> **Latest successful CI for completed Priorities 1–3:** run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218). Priority 4 runs #425, #437, #438, #440, #441, #442, #444, #445, #447 and #448 failed before visible job steps; a controlled retry of the Windows job in #448 attempt 3 failed the same way. Sampled failed jobs have `runner_id: 0`, an empty runner name, no steps and no downloadable logs. The Priority 4 tests and package checks have not yet executed.
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
@@ -197,8 +197,14 @@ All tests and package checks used disposable temporary documents, folders, and d
 - Run [#440](https://github.com/mhussaincov92/lantern-kb/actions/runs/52039243562), commit 30f7559874f64aea1e6e5ef9498672a2b91f8b71: same no-step failure pattern; package job skipped.
 - Run [#442](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040074282), commit 914741d667bc08e01339e5746a407d38dd88bd4a: same no-step failure across Windows/provider jobs; package job skipped.
 - Run [#445](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040410361), commit f94f7487f652600cec9c65632df2fc337b92ed63: same no-step failure across Windows/provider jobs; package job skipped.
-- Run [#448](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040767223), commit b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea: same no-step failure across Windows/provider jobs; package job skipped. A manual rerun of its Windows job also failed before recording any steps; no test command ran.
-- The workflow-log endpoint reports missing log blobs for these jobs. Because no job step ran, these are not test assertion failures and are not successful test results. The cause is not established from the available GitHub evidence. Priority 4 remains unverified until GitHub can allocate runners and the required jobs complete successfully.
+- Run [#447](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040712055), commit d6f66a9589096d8717ccb3a1f516284df7430d92: Windows and all nine provider jobs failed without recorded steps; the package job was skipped.
+- Run [#448](https://github.com/mhussaincov92/lantern-kb/actions/runs/52040767223), commit b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea: original attempt and its manual Windows retry failed before recording steps; provider jobs also had no allocated runners; package job skipped.
+- A further controlled retry of only the Windows test job was accepted as run #448 attempt 3 at 2026-12-27 04:12 UTC. New job `160955353769` failed within about two seconds with `runner_id: 0`, an empty runner name, no steps, and a log-download `404 BlobNotFound`. The package job was skipped. The provider jobs were not rerun in attempt 3.
+- Comparison with successful run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218): the workflow file used by #405 (blob `2a4210fab4ab45a60d021d9a3ee44545f261b0c1`) and the current workflow (blob `7bce68039caaeb54621a832933e1ec7718d22b6d`) have the same runner labels, concurrency configuration, permissions and action setup. The relevant workflow addition is the Priority 4 focused-test step, which runs only after a runner has started. No repository YAML defect explaining pre-step failures was identified, so no workflow workaround was made.
+- GitHub's public [status page](https://www.githubstatus.com/) reported all systems operational and no incident on 27 December 2026. This does not exclude an account-specific or isolated runner-provisioning problem.
+- The connected GitHub interface does not expose the account's Actions billing/usage and spending-limit settings, repository/account Actions policy settings, internal runner scheduler diagnostics, or a useful failure annotation for these jobs. The log endpoint returns `404 BlobNotFound`; it does not provide the runner-side rejection reason. Therefore it is not possible to distinguish an account/usage/policy restriction from a GitHub-hosted runner provisioning fault using the available evidence.
+- Evidence needed to finish diagnosis: the repository owner should check account **Settings → Billing & licensing → Usage** for Actions minutes/spending limits and repository **Settings → Actions → General** for Actions/hosted-runner policy restrictions. A minimal no-checkout `echo` probe using `ubuntu-latest` and `windows-latest` would establish whether standard hosted jobs can start independently of this workflow. If those probes also show runner ID zero/no steps, provide the run IDs, job IDs, runner labels and UTC timestamps to GitHub Support for internal scheduler investigation.
+- Do not repeatedly rerun jobs or modify Python/chunking code to address this signature. The one targeted retry has been recorded; wait for the account/policy check or a genuine runner recovery before the next controlled test execution. Priority 4 remains unverified until its focused suite, full Windows regression, all provider jobs and packaged executable gates execute and pass.
 
 **Priority 4 implementation commits (chronological; follow-up review fixes included):**
 
@@ -1169,7 +1175,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Phase 0 — baseline fixtures/evidence | Foundation present and exercised in CI; retain/add fixtures as remaining gaps are found |
 | Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
-| Priority 4 — Row-aware chunking | IN PROGRESS; NOT VERIFIED at b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea; 12 focused tests and packaged 24-row DOCX fixture added; CI runs #425/#437/#438/#440/#442/#445/#448 failed before steps/runners, so no test result is claimed |
+| Priority 4 — Row-aware chunking | IN PROGRESS; NOT VERIFIED at b9be85b05aeff88a7d0c9ee6d1119ebac27dbaea; 12 focused tests and packaged 24-row DOCX fixture added; runs #425/#437/#438/#440/#441/#442/#444/#445/#447/#448 failed before steps; the targeted Windows retry in #448 attempt 3 also failed before runner allocation; no Priority 4 test result is claimed |
 | Priority 5 — Native PDF tables | Partial heuristic for repeated aligned native-text rows; a dedicated evaluated table implementation and multi-page continuity remain |
 | Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
 | Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
@@ -1220,7 +1226,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 
 **Failures/corrections:** see the dated Priority 3 section in Section 3.3 for each failed or cancelled run (#394, #397–#404), what it exposed, and the correction. No failure was hidden or worked around by weakening assertions.
 
-**Limitations and boundaries:** no dedicated PDF table engine, OCR, row-aware chunking, change to character chunking/offsets, new database, API route, `main` merge, release, or live Acer database experiment. Native ARM64 and host-specific Acer acceptance remain unverified. Priority 4 is still not started.
+**Limitations and boundaries:** no dedicated PDF table engine, OCR, row-aware chunking, change to character chunking/offsets, new database, API route, `main` merge, release, or live Acer database experiment. Native ARM64 and host-specific Acer acceptance remain unverified. Priority 4 is now in progress and is documented in its separate section below; its implementation and required CI verification remain incomplete.
 
 ---
 
@@ -1263,7 +1269,7 @@ These checks establish the tested Windows CI path only. They do not by themselve
 
 ### Branch and release status
 
-The adapter-modularity supporting milestone is complete on `feature/native-pipeline-adapters`. It has **not** been merged into `main`; no pull request has been merged and no release has been published. Keep the implementation branch intact while the user-authorised next task, Priority 2 (Finish structured extraction), is prepared as a separate, reviewable stage. This documentation entry does not start Priority 2.
+The adapter-modularity supporting milestone is complete on `feature/native-pipeline-adapters`. It has **not** been merged into `main`; no pull request has been merged and no release has been published. Keep the implementation branch intact while the user-authorised Priority 4 (Row-aware chunking) delivery is completed as a separate, reviewable stage. This supporting-milestone entry does not start another numbered priority.
 
 ---
 
