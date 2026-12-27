@@ -3757,13 +3757,19 @@ def _source_table_chunk_descriptors(
         (int(document_id),),
     ).fetchall()
 
+    if not rows:
+        return []
+
     by_interval: dict[tuple[int, int], dict[str, object]] = {}
+    invalid_table_metadata = False
     for row in rows:
         start = int(row["start_offset"])
         end = int(row["end_offset"])
         if start < 0 or end <= start or end > len(extracted_text):
+            invalid_table_metadata = True
             log.warning(
-                "Ignoring invalid table block offsets for doc=%d source=%s block=%d",
+                "Invalid table block offsets for doc=%d source=%s block=%d; "
+                "the document will be kept as one indivisible chunk.",
                 document_id, row["source_path"], row["block_index"],
             )
             continue
@@ -3787,6 +3793,7 @@ def _source_table_chunk_descriptors(
             "start": start,
             "end": end,
             "context": section_context,
+            "section_context": section_context,
             "prefix": "",
             "suffix": "",
             "row_spans": (),
@@ -3852,6 +3859,19 @@ def _source_table_chunk_descriptors(
         ):
             by_interval[interval] = descriptor
 
+    if invalid_table_metadata:
+        return [{
+            "start": 0,
+            "end": len(extracted_text),
+            "context": "",
+            "section_context": "",
+            "prefix": "",
+            "suffix": "",
+            "row_spans": (),
+            "parsed": False,
+            "richness": 0,
+        }]
+
     descriptors = sorted(
         by_interval.values(),
         key=lambda item: (int(item["start"]), int(item["end"])),
@@ -3862,10 +3882,20 @@ def _source_table_chunk_descriptors(
         end = int(descriptor["end"])
         if start < previous_end or end > len(extracted_text):
             log.warning(
-                "Overlapping source table blocks for doc=%d; falling back to canonical character chunks.",
+                "Overlapping source table blocks for doc=%d; keeping the document as one indivisible chunk.",
                 document_id,
             )
-            return []
+            return [{
+                "start": 0,
+                "end": len(extracted_text),
+                "context": "",
+                "section_context": "",
+                "prefix": "",
+                "suffix": "",
+                "row_spans": (),
+                "parsed": False,
+                "richness": 0,
+            }]
         previous_end = end
     return descriptors
 
@@ -3950,15 +3980,9 @@ def build_document_chunk_specs(
         ):
             # A small table remains one contiguous canonical range. Its caption,
             # headers, data rows and merge/location lines stay in source order.
-            section_context = context.split("\n")
-            prefix = str(descriptor["prefix"])
-            suffix = str(descriptor["suffix"])
             # For a single-table chunk the complete serialized table already
             # contains its caption/header/suffix; repeat only document context.
-            document_context = "\n".join(
-                line for line in section_context
-                if line.startswith(("Document section:", "Source page:", "Source location:"))
-            )
+            document_context = str(descriptor["section_context"])
             append(
                 ChunkSpec(
                     table_start,
