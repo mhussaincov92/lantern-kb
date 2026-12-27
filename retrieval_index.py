@@ -463,7 +463,7 @@ def index_document_chunks_in_transaction(
             if start < 0 or end <= start or len(excerpt) != end - start:
                 raise RuntimeError("invalid_chunk_offsets")
             context = str(row["chunk_context"] or "")
-            chunk_text = context + ("\\n\\n" if context else "") + excerpt
+            chunk_text = context + ("\n\n" if context else "") + excerpt
             db.execute(
                 f"""
                 INSERT INTO {FTS_TABLE} (
