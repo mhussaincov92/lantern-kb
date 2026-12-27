@@ -4,22 +4,20 @@ on:
   push:
     branches:
       - main
-      - "feature/**"
-      - "fix/**"
     paths-ignore:
       - "*.md"
       - "**/*.md"
   pull_request:
     branches:
       - main
-      - "feature/hybrid-retrieval"
     paths-ignore:
       - "*.md"
       - "**/*.md"
   workflow_dispatch:
 
-# Keep only the newest run for a branch/ref; this avoids spending Windows
-# runner minutes finishing builds for commits that have already been superseded.
+# Feature-branch pushes stay quiet. Pull requests into main run the focused
+# Windows regression suite; the full provider matrix and package build run on
+# main or by deliberate manual dispatch. Newer runs cancel superseded work.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -66,6 +64,7 @@ jobs:
 
 
   provider-combination-matrix:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     name: Provider pairwise (${{ matrix.case_id }})
     runs-on: ubuntu-latest
     strategy:
@@ -104,7 +103,7 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/automatic-corpus-maintenance' || github.ref == 'refs/heads/feature/hybrid-retrieval' || github.ref == 'refs/heads/feature/table-aware-ingestion' || github.ref == 'refs/heads/feature/durable-image-ingestion' || github.ref == 'refs/heads/feature/generic-client-capabilities' || github.ref == 'refs/heads/feature/provider-adapter-modularity' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: [windows-tests, provider-combination-matrix]
     steps:
@@ -157,3 +156,4 @@ jobs:
           name: LanternKB-windows-smoke-build
           path: dist/LanternKB.exe
           if-no-files-found: error
+          retention-days: 2
