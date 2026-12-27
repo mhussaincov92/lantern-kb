@@ -415,7 +415,7 @@ def main() -> int:
             "status": "imported",
             "new_documents": 2,
             "documents_in_database": 2,
-            "searchable_chunks": 2,
+            "searchable_chunks": 3,
             "cache_ready": True,
             "cache_readiness": "ready",
         }
@@ -428,8 +428,8 @@ def main() -> int:
         index_result = result.get("retrieval_index", {})
         if (
             index_result.get("status") != "ready"
-            or index_result.get("indexed_rows") != 2
-            or index_result.get("expected_rows") != 2
+            or index_result.get("indexed_rows") != 3
+            or index_result.get("expected_rows") != 3
         ):
             raise AssertionError(
                 f"Packaged FTS5 index did not become ready after ingestion: {index_result}"
@@ -440,13 +440,13 @@ def main() -> int:
             )
 
         healthy = request_json(f"http://127.0.0.1:{app_port}/health")
-        if not healthy.get("cache_ready") or healthy.get("cached_rows") != 2:
+        if not healthy.get("cache_ready") or healthy.get("cached_rows") != 3:
             raise AssertionError(f"Cache not ready after ingestion: {healthy}")
         if (
             healthy.get("hybrid_retrieval_enabled") is not True
             or healthy.get("hybrid_retrieval_index_status") != "ready"
-            or healthy.get("hybrid_retrieval_indexed_rows") != 2
-            or healthy.get("hybrid_retrieval_expected_rows") != 2
+            or healthy.get("hybrid_retrieval_indexed_rows") != 3
+            or healthy.get("hybrid_retrieval_expected_rows") != 3
         ):
             raise AssertionError(
                 f"Packaged hybrid index was not ready for chat retrieval: {healthy}"
@@ -530,8 +530,8 @@ def main() -> int:
                 ("Frozen",),
             ).fetchone()[0]
         if (
-            index_state != ("ready", "lanternkb-package-smoke", 3, 3)
-            or fts_rows != 3
+            index_state != ("ready", "lanternkb-package-smoke", 4, 4)
+            or fts_rows != 4
             or fts_match < 1
         ):
             raise AssertionError(
@@ -564,8 +564,8 @@ def main() -> int:
                 "SELECT COUNT(*) FROM chunks_fts"
             ).fetchone()[0]
         if (
-            backup_index_state != ("ready", "lanternkb-package-smoke", 3, 3)
-            or backup_fts_rows != 3
+            backup_index_state != ("ready", "lanternkb-package-smoke", 4, 4)
+            or backup_fts_rows != 4
         ):
             raise AssertionError(
                 f"SQLite backup did not preserve the FTS5 index: "
@@ -585,6 +585,7 @@ def main() -> int:
             process = subprocess.Popen(
                 [str(staged_exe)],
                 cwd=str(app_dir),
+                env=runtime_env,
                 stdout=restarted_handle,
                 stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
@@ -597,9 +598,9 @@ def main() -> int:
             )
         if (
             restarted_health.get("documents") != 3
-            or restarted_health.get("chunks") != 3
+            or restarted_health.get("chunks") != 4
             or not restarted_health.get("cache_ready")
-            or restarted_health.get("cached_rows") != 3
+            or restarted_health.get("cached_rows") != 4
         ):
             raise AssertionError(
                 f"SQLite-backup restart did not restore the cache: {restarted_health}"
@@ -607,8 +608,8 @@ def main() -> int:
         if (
             restarted_health.get("hybrid_retrieval_enabled") is not True
             or restarted_health.get("hybrid_retrieval_index_status") != "ready"
-            or restarted_health.get("hybrid_retrieval_indexed_rows") != 3
-            or restarted_health.get("hybrid_retrieval_expected_rows") != 3
+            or restarted_health.get("hybrid_retrieval_indexed_rows") != 4
+            or restarted_health.get("hybrid_retrieval_expected_rows") != 4
         ):
             raise AssertionError(
                 f"SQLite-backup restart did not restore ready hybrid retrieval: {restarted_health}"
@@ -628,8 +629,8 @@ def main() -> int:
                 ("Frozen",),
             ).fetchone()[0]
         if (
-            restarted_index_state != ("ready", "lanternkb-package-smoke", 3, 3)
-            or restarted_fts_rows != 3
+            restarted_index_state != ("ready", "lanternkb-package-smoke", 4, 4)
+            or restarted_fts_rows != 4
             or restarted_fts_match < 1
         ):
             raise AssertionError(
