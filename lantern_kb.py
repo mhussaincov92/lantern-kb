@@ -4436,7 +4436,8 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                 # repeated chunk string just to validate offsets on startup.
                 metadata_cursor = db.execute(
                     """
-                    SELECT chunk_number, start_offset, end_offset
+                    SELECT chunk_number, start_offset, end_offset,
+                           chunk_context, chunk_layout_version
                     FROM chunks
                     WHERE document_id = ? AND embedding_model = ?
                     ORDER BY chunk_number
@@ -4445,9 +4446,10 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                 )
                 expected_count = 0
                 try:
-                    for expected_number, (expected_start, expected_end) in enumerate(
-                        iter_chunk_offsets(document_row["extracted_text"]), start=1
-                    ):
+                    expected_specs = build_document_chunk_specs(
+                        db, document_id, document_row["extracted_text"]
+                    )
+                    for expected_number, spec in enumerate(expected_specs, start=1):
                         raise_if_shutting_down()
                         expected_count = expected_number
                         stored = metadata_cursor.fetchone()
@@ -4460,8 +4462,16 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                             int(stored["chunk_number"]),
                             int(stored["start_offset"]),
                             int(stored["end_offset"]),
+                            str(stored["chunk_context"] or ""),
+                            int(stored["chunk_layout_version"]),
                         )
-                        expected = (expected_number, expected_start, expected_end)
+                        expected = (
+                            expected_number,
+                            spec.start_offset,
+                            spec.end_offset,
+                            spec.chunk_context,
+                            spec.chunk_layout_version,
+                        )
                         if actual != expected:
                             raise ValueError(
                                 f"Document {document_id} chunk metadata mismatch: "
@@ -4565,10 +4575,19 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
             # Account for the vector matrix and Python-side row metadata before
             # allocating. A rebuild temporarily coexists with the active
             # generation, so this is a per-generation ceiling, not a process RSS cap.
+            context_bytes_row = db.execute(
+                """
+                SELECT COALESCE(SUM(length(CAST(chunk_context AS BLOB))), 0) AS byte_count
+                FROM chunks
+                WHERE embedding_model = ?
+                """,
+                (model_name,),
+            ).fetchone()
+            chunk_context_bytes = int(context_bytes_row["byte_count"] or 0)
             estimated_cache_bytes = total_rows * (
                 expected_dim * np.dtype(np.float32).itemsize
                 + CACHE_METADATA_ESTIMATE_BYTES_PER_ROW
-            )
+            ) + chunk_context_bytes
             if estimated_cache_bytes > CACHE_MEMORY_LIMIT_BYTES:
                 raise ValueError(
                     f"Estimated cache generation size {estimated_cache_bytes / (1024 * 1024):.1f} MiB "
@@ -4584,6 +4603,7 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
             chunk_numbers: list[int] = []
             start_offsets: list[int] = []
             end_offsets: list[int] = []
+            chunk_contexts: list[str] = []
 
             valid_idx = 0
             skipped_corrupt = 0
@@ -4591,7 +4611,8 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
             # Pass 2: Stream rows from the same read snapshot directly into matrix
             scan_cursor = db.execute(
                 """
-                SELECT id, document_id, chunk_number, start_offset, end_offset, embedding
+                SELECT id, document_id, chunk_number, start_offset, end_offset,
+                       chunk_context, embedding
                 FROM chunks
                 WHERE embedding_model = ?
                 ORDER BY id
@@ -4634,6 +4655,7 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                 chunk_numbers.append(int(row["chunk_number"]))
                 start_offsets.append(int(row["start_offset"]))
                 end_offsets.append(int(row["end_offset"]))
+                chunk_contexts.append(str(row["chunk_context"] or ""))
                 valid_idx += 1
 
             db.execute("COMMIT")
@@ -4665,6 +4687,7 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
             == len(chunk_numbers)
             == len(start_offsets)
             == len(end_offsets)
+            == len(chunk_contexts)
             == final_matrix.shape[0]
         ):
             raise RuntimeError("Cache metadata length mismatch.")
@@ -4690,6 +4713,7 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                 row_count=valid_idx,
                 skipped_corrupt_rows=skipped_corrupt,
                 built_at=datetime.now(timezone.utc).isoformat(),
+                chunk_contexts=tuple(chunk_contexts),
             )
             _cache_state.active = generation
             if _cache_state.mutation_epoch == build_epoch:
