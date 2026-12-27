@@ -355,8 +355,23 @@ def main() -> int:
                 if pdf_table_text not in pdf_stored:
                     raise AssertionError(f"Native PDF table rows were not extracted: {pdf_stored}")
                 docx_stored = stored.get("packaged-reference.docx", "")
-                if docx_text not in docx_stored or '"Column 1"="Packaged table cell" | "Column 2"="also retained"' not in docx_stored:
-                    raise AssertionError("DOCX paragraph/table text was not stored in SQLite")
+                expected_docx_fragments = (
+                    docx_text,
+                    "Headers (source-confirmed: source-marked):",
+                    'Header row 1: "Part" | "Reading" | "Notes"',
+                    'Row 1: "Part"="PACKAGED-ROW-001" | "Reading"="000127" | "Notes"="service-note-1"',
+                    'Row 24: "Part"="PACKAGED-ROW-024" | "Reading"="003048" | "Notes"=""',
+                )
+                missing_docx_fragments = [
+                    fragment
+                    for fragment in expected_docx_fragments
+                    if fragment not in docx_stored
+                ]
+                if missing_docx_fragments:
+                    raise AssertionError(
+                        "DOCX paragraph/source-marked header/table rows were not stored in SQLite; "
+                        f"missing={missing_docx_fragments}; extracted_text={docx_stored}"
+                    )
                 html_stored = stored.get("packaged-reference.html", "")
                 if html_text not in html_stored or "Packaged HTML" not in html_stored:
                     raise AssertionError("HTML content/title was not stored in SQLite")
@@ -444,7 +459,7 @@ def main() -> int:
                     context = str(chunk["chunk_context"] or "")
                     if not excerpt.startswith("Row "):
                         raise AssertionError(f"Row-aware chunk does not start at a complete table row: {excerpt[:80]!r}")
-                    if "Headers (source-confirmed: docx-marked):" not in context:
+                    if "Headers (source-confirmed: source-marked):" not in context:
                         raise AssertionError("A row-aware DOCX chunk lost its genuine source header.")
                     if "Document section: Packaged DOCX illustration" not in context:
                         raise AssertionError("A row-aware DOCX chunk lost its section heading.")
