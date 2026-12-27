@@ -5818,6 +5818,7 @@ def _safe_lexical_candidates(clean_query: str) -> dict[str, object]:
     if (
         active_cache is not None
         and active_cache.embedding_identity == _current_embedding_identity()
+        and EMBEDDING_QUERY_ENABLED
         and cache_dirty
     ):
         return {
