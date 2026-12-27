@@ -129,7 +129,7 @@ class CacheGenerationTests(unittest.TestCase):
                 cursor = self.connection.execute(sql, parameters)
                 normalized = " ".join(sql.split()).lower()
                 if normalized.startswith(
-                    "select chunk_number, start_offset, end_offset from chunks "
+                    "select chunk_number, start_offset, end_offset, chunk_context, chunk_layout_version from chunks "
                 ):
                     observed["metadata_queries"] += 1
                     return IterationOnlyCursor(cursor)
