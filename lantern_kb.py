@@ -3716,6 +3716,313 @@ def iter_chunk_offsets_from_cleaned(cleaned: str) -> Iterator[tuple[int, int]]:
             break
 
 
+def _plain_chunk_specs(
+    text: str,
+    start_offset: int,
+    end_offset: int,
+) -> list[ChunkSpec]:
+    """Apply the historical character-window strategy to one prose interval."""
+    if start_offset >= end_offset:
+        return []
+    segment = text[start_offset:end_offset]
+    leading_trim = len(segment) - len(segment.lstrip())
+    return [
+        ChunkSpec(
+            start_offset=start_offset + leading_trim + local_start,
+            end_offset=start_offset + leading_trim + local_end,
+            chunk_context="",
+            chunk_layout_version=1,
+        )
+        for local_start, local_end in iter_chunk_offsets(segment)
+    ]
+
+
+def _source_table_chunk_descriptors(
+    db: sqlite3.Connection,
+    document_id: int,
+    extracted_text: str,
+) -> list[dict[str, object]]:
+    """Read and verify source table blocks, keeping deduplicated sources safe."""
+    rows = db.execute(
+        """
+        SELECT
+            sb.source_path, sb.block_index, sb.start_offset, sb.end_offset,
+            sb.page_number, sb.section_path_json, sb.location, sb.block_json
+        FROM source_blocks AS sb
+        JOIN source_extractions AS se ON se.source_path = sb.source_path
+        WHERE se.document_id = ? AND sb.block_type = 'table'
+        ORDER BY sb.source_path, sb.block_index
+        """,
+        (int(document_id),),
+    ).fetchall()
+
+    by_interval: dict[tuple[int, int], dict[str, object]] = {}
+    for row in rows:
+        start = int(row["start_offset"])
+        end = int(row["end_offset"])
+        if start < 0 or end <= start or end > len(extracted_text):
+            log.warning(
+                "Ignoring invalid table block offsets for doc=%d source=%s block=%d",
+                document_id, row["source_path"], row["block_index"],
+            )
+            continue
+
+        canonical_block = extracted_text[start:end]
+        section_path = tuple(
+            str(item) for item in json.loads(row["section_path_json"] or "[]")
+        )
+        page_number = row["page_number"]
+        location = str(row["location"] or "")
+        context_lines: list[str] = []
+        if section_path:
+            context_lines.append("Document section: " + " > ".join(section_path))
+        if page_number is not None:
+            context_lines.append(f"Source page: {int(page_number)}")
+        if location:
+            context_lines.append("Source location: " + location)
+        section_context = "\n".join(context_lines)
+
+        descriptor: dict[str, object] = {
+            "start": start,
+            "end": end,
+            "context": section_context,
+            "prefix": "",
+            "suffix": "",
+            "row_spans": (),
+            "parsed": False,
+            "richness": len(section_context),
+        }
+
+        try:
+            payload = json.loads(row["block_json"])
+            if not isinstance(payload, dict):
+                raise ValueError("Stored table block must be a JSON object.")
+            payload.pop("type", None)
+            table = structured_extraction.TableBlock(**payload)
+            table_number_match = re.match(r"^\[TABLE\s+(\d+):", canonical_block)
+            if table_number_match is None:
+                raise ValueError("Canonical table marker is missing.")
+            serialized, prefix, row_spans, suffix = (
+                structured_extraction.serialize_table_for_chunking(
+                    table, int(table_number_match.group(1))
+                )
+            )
+            if serialized != canonical_block:
+                raise ValueError("Stored table structure does not match canonical text.")
+            previous_end = -1
+            for row_start, row_end in row_spans:
+                if (
+                    row_start < 0
+                    or row_end <= row_start
+                    or row_end > len(serialized)
+                    or row_start < previous_end
+                ):
+                    raise ValueError("Stored table row spans are invalid.")
+                previous_end = row_end
+
+            repeated_context_parts = [
+                item for item in (section_context, prefix, suffix) if item
+            ]
+            repeated_context = "\n".join(repeated_context_parts)
+            descriptor.update({
+                "context": repeated_context,
+                "prefix": prefix,
+                "suffix": suffix,
+                "row_spans": row_spans,
+                "parsed": bool(row_spans),
+                "richness": len(repeated_context) + len(row_spans),
+            })
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            # Never guess row locations. Treat an unrecognised table as one
+            # indivisible canonical range instead of slicing through its rows.
+            log.warning(
+                "Using an indivisible table range for doc=%d source=%s block=%d (%s)",
+                document_id, row["source_path"], row["block_index"],
+                type(exc).__name__,
+            )
+
+        interval = (start, end)
+        existing = by_interval.get(interval)
+        if existing is None or (
+            bool(descriptor["parsed"]) and not bool(existing["parsed"])
+        ) or int(descriptor["richness"]) > int(existing["richness"]):
+            by_interval[interval] = descriptor
+
+    descriptors = sorted(
+        by_interval.values(),
+        key=lambda item: (int(item["start"]), int(item["end"])),
+    )
+    previous_end = 0
+    for descriptor in descriptors:
+        start = int(descriptor["start"])
+        end = int(descriptor["end"])
+        if start < previous_end or end > len(extracted_text):
+            log.warning(
+                "Overlapping source table blocks for doc=%d; falling back to canonical character chunks.",
+                document_id,
+            )
+            return []
+        previous_end = end
+    return descriptors
+
+
+def build_document_chunk_specs(
+    db: sqlite3.Connection,
+    document_id: int,
+    extracted_text: str,
+) -> list[ChunkSpec]:
+    """Plan structure-aware chunks while keeping every offset in canonical text.
+
+    Prose outside tables keeps its historical character-window layout. Small
+    tables stay one contiguous canonical range. Large tables are grouped by
+    complete serialized rows; each group receives a separate context prefix
+    containing the original caption/header and available section/page/location
+    metadata. A row larger than CHUNK_SIZE is kept whole as one oversized chunk.
+    """
+    descriptors = _source_table_chunk_descriptors(
+        db, document_id, extracted_text
+    )
+    if not descriptors:
+        specs = _plain_chunk_specs(extracted_text, 0, len(extracted_text))
+        if len(specs) > MAX_CHUNKS_PER_DOCUMENT:
+            raise ValueError(
+                f"Document would create {len(specs):,} chunks; "
+                f"the per-document limit is {MAX_CHUNKS_PER_DOCUMENT:,}."
+            )
+        return specs
+
+    specs: list[ChunkSpec] = []
+    total_materialized_characters = 0
+
+    def append(spec: ChunkSpec) -> None:
+        nonlocal total_materialized_characters
+        if spec.start_offset < 0 or spec.end_offset <= spec.start_offset:
+            raise ValueError("The row-aware chunk planner produced an invalid canonical range.")
+        if spec.end_offset > len(extracted_text):
+            raise ValueError("The row-aware chunk planner produced an out-of-document offset.")
+        if len(spec.chunk_context) > MAX_TABLE_CHUNK_CONTEXT_CHARS:
+            raise ValueError(
+                "Table context exceeds the configured safe repetition limit "
+                f"of {MAX_TABLE_CHUNK_CONTEXT_CHARS:,} characters. "
+                "No table values were truncated; the previous chunk set is retained."
+            )
+        specs.append(spec)
+        total_materialized_characters += (
+            spec.end_offset - spec.start_offset
+            + len(spec.chunk_context)
+            + (len(CHUNK_CONTEXT_SEPARATOR) if spec.chunk_context else 0)
+        )
+        if len(specs) > MAX_CHUNKS_PER_DOCUMENT:
+            raise ValueError(
+                f"Document would create more than {MAX_CHUNKS_PER_DOCUMENT:,} chunks; "
+                "the previous chunk set is retained."
+            )
+
+    cursor = 0
+    for descriptor in descriptors:
+        table_start = int(descriptor["start"])
+        table_end = int(descriptor["end"])
+        for prose_spec in _plain_chunk_specs(
+            extracted_text, cursor, table_start
+        ):
+            append(prose_spec)
+
+        context = str(descriptor["context"])
+        row_spans = tuple(descriptor["row_spans"])
+        if not bool(descriptor["parsed"]) or not row_spans:
+            append(
+                ChunkSpec(
+                    table_start,
+                    table_end,
+                    context,
+                    ROW_AWARE_CHUNK_LAYOUT_VERSION,
+                )
+            )
+        elif (
+            len(context)
+            + (len(CHUNK_CONTEXT_SEPARATOR) if context else 0)
+            + (table_end - table_start)
+            <= CHUNK_SIZE
+        ):
+            # A small table remains one contiguous canonical range. Its caption,
+            # headers, data rows and merge/location lines stay in source order.
+            section_context = context.split("\n")
+            prefix = str(descriptor["prefix"])
+            suffix = str(descriptor["suffix"])
+            # For a single-table chunk the complete serialized table already
+            # contains its caption/header/suffix; repeat only document context.
+            document_context = "\n".join(
+                line for line in section_context
+                if line.startswith(("Document section:", "Source page:", "Source location:"))
+            )
+            append(
+                ChunkSpec(
+                    table_start,
+                    table_end,
+                    document_context,
+                    ROW_AWARE_CHUNK_LAYOUT_VERSION,
+                )
+            )
+        else:
+            repeated_context = context
+            if len(repeated_context) > MAX_TABLE_CHUNK_CONTEXT_CHARS:
+                raise ValueError(
+                    "Table caption/header/merge context is too large to repeat safely; "
+                    "the previous chunk set is retained."
+                )
+
+            row_index = 0
+            while row_index < len(row_spans):
+                first_row = row_index
+                relative_start = int(row_spans[first_row][0])
+                relative_end = int(row_spans[first_row][1])
+                absolute_start = table_start + relative_start
+                absolute_end = table_start + relative_end
+
+                # Add whole consecutive rows while the configured target size
+                # permits it. The first row is always included intact, even
+                # when that one row alone exceeds CHUNK_SIZE.
+                row_index += 1
+                while row_index < len(row_spans):
+                    candidate_end = table_start + int(row_spans[row_index][1])
+                    materialized_length = (
+                        len(repeated_context)
+                        + len(CHUNK_CONTEXT_SEPARATOR)
+                        + candidate_end - absolute_start
+                    )
+                    if materialized_length > CHUNK_SIZE:
+                        break
+                    absolute_end = candidate_end
+                    row_index += 1
+
+                append(
+                    ChunkSpec(
+                        absolute_start,
+                        absolute_end,
+                        repeated_context,
+                        ROW_AWARE_CHUNK_LAYOUT_VERSION,
+                    )
+                )
+
+        cursor = table_end
+
+    for prose_spec in _plain_chunk_specs(
+        extracted_text, cursor, len(extracted_text)
+    ):
+        append(prose_spec)
+
+    canonical_length = max(1, len(extracted_text.strip()))
+    if total_materialized_characters > canonical_length * MAX_CHUNK_TEXT_EXPANSION_RATIO:
+        raise ValueError(
+            "Repeating table context would exceed the configured chunk-text expansion "
+            f"limit of {MAX_CHUNK_TEXT_EXPANSION_RATIO}:1. "
+            "The previous chunk set is retained; no content was truncated."
+        )
+    return specs
+
+
+
+
 # ---------------------------------------------------------------------------
 # Ollama embeddings & vector helpers
 # ---------------------------------------------------------------------------
