@@ -193,9 +193,19 @@ def main() -> int:
     picture = picture_paragraph.add_run().add_picture(io.BytesIO(PNG_BYTES))
     picture._inline.docPr.set("descr", "Packaged document illustration")
     docx.add_paragraph("Packaged figure caption.", style="Caption")
-    table = docx.add_table(rows=1, cols=2)
-    table.cell(0, 0).text = "Packaged table cell"
-    table.cell(0, 1).text = "also retained"
+    table = docx.add_table(rows=25, cols=3)
+    table.rows[0].cells[0].text = "Part"
+    table.rows[0].cells[1].text = "Reading"
+    table.rows[0].cells[2].text = "Notes"
+    from docx.oxml import OxmlElement
+    header_marker = OxmlElement("w:tblHeader")
+    header_marker.set("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val", "true")
+    table.rows[0]._tr.get_or_add_trPr().append(header_marker)
+    for row_number in range(1, 25):
+        row = table.rows[row_number]
+        row.cells[0].text = f"PACKAGED-ROW-{row_number:03d}"
+        row.cells[1].text = f"{row_number * 127:06d}"
+        row.cells[2].text = f"service-note-{row_number}" if row_number % 2 else ""
     docx.save(docs / "packaged-reference.docx")
     (docs / "packaged-reference.html").write_text(
         f"<html><head><title>Packaged HTML</title></head><body>"
@@ -269,6 +279,8 @@ def main() -> int:
             "fallback_models": ["ci-test-chat-model"],
         },
         "retrieval": {
+            "chunk_size": 420,
+            "chunk_step": 350,
             "embedding_retries": 1,
             "retry_backoff_seconds": 0,
             "embedding_commit_batch_size": 1,
@@ -396,6 +408,22 @@ def main() -> int:
                         ORDER BY sb.source_path, sb.block_index
                         """
                     ).fetchall()
+                    docx_chunks = db.execute(
+                        """
+                        SELECT c.chunk_number, c.start_offset, c.end_offset,
+                               c.chunk_context, c.chunk_layout_version,
+                               substr(d.extracted_text, c.start_offset + 1,
+                                      c.end_offset - c.start_offset) AS excerpt
+                        FROM chunks AS c
+                        JOIN documents AS d ON d.id = c.document_id
+                        WHERE d.filename = 'packaged-reference.docx'
+                          AND c.embedding_model = (
+                              SELECT embedding_model FROM chunks
+                              WHERE document_id = d.id LIMIT 1
+                          )
+                        ORDER BY c.chunk_number
+                        """
+                    ).fetchall()
                 if len(source_extractions) != 7 or len(source_block_counts) != 7:
                     raise AssertionError(
                         "Expected seven source-specific extraction records and block collections: "
@@ -403,6 +431,38 @@ def main() -> int:
                     )
                 if not source_block_rows:
                     raise AssertionError("No general document structure was persisted for the packaged import.")
+                if not docx_chunks:
+                    raise AssertionError("No packaged DOCX chunks were saved.")
+                row_aware_chunks = [row for row in docx_chunks if int(row["chunk_layout_version"]) == 2]
+                if len(row_aware_chunks) < 2:
+                    raise AssertionError(
+                        "The packaged DOCX table was not divided into multiple row-aware chunks."
+                    )
+                seen_rows = []
+                for chunk in row_aware_chunks:
+                    excerpt = str(chunk["excerpt"] or "")
+                    context = str(chunk["chunk_context"] or "")
+                    if not excerpt.startswith("Row "):
+                        raise AssertionError(f"Row-aware chunk does not start at a complete table row: {excerpt[:80]!r}")
+                    if "Headers (source-confirmed: docx-marked):" not in context:
+                        raise AssertionError("A row-aware DOCX chunk lost its genuine source header.")
+                    if "Document section: Packaged DOCX illustration" not in context:
+                        raise AssertionError("A row-aware DOCX chunk lost its section heading.")
+                    seen_rows.extend(
+                        line.split('"', 2)[1]
+                        for line in excerpt.splitlines()
+                        if line.startswith("Row ")
+                    )
+                if seen_rows != [f"PACKAGED-ROW-{number:03d}" for number in range(1, 25)]:
+                    raise AssertionError(f"Packaged table rows were split, lost or reordered: {seen_rows}")
+                docx_chunk_snapshot = [
+                    (
+                        int(row["chunk_number"]), int(row["start_offset"]),
+                        int(row["end_offset"]), str(row["chunk_context"]),
+                        int(row["chunk_layout_version"]), str(row["excerpt"]),
+                    )
+                    for row in docx_chunks
+                ]
                 for source_path, source_hash, profile, block_version, serializer_version, _document_id in source_extractions:
                     if len(source_hash) != 64 or len(profile) != 64:
                         raise AssertionError(f"Missing source or profile SHA-256 for {source_path}")
@@ -486,6 +546,18 @@ def main() -> int:
                     hash_rows = db.execute(
                         "SELECT content_hash, byte_size, data FROM image_assets"
                     ).fetchall()
+                    restarted_docx_chunks = db.execute(
+                        """
+                        SELECT c.chunk_number, c.start_offset, c.end_offset,
+                               c.chunk_context, c.chunk_layout_version,
+                               substr(d.extracted_text, c.start_offset + 1,
+                                      c.end_offset - c.start_offset) AS excerpt
+                        FROM chunks AS c
+                        JOIN documents AS d ON d.id = c.document_id
+                        WHERE d.filename = 'packaged-reference.docx'
+                        ORDER BY c.chunk_number
+                        """
+                    ).fetchall()
                 if count != 7 or image_assets != 2 or image_occurrences != 4:
                     raise AssertionError(
                         f"Expected seven documents, durable image assets and four occurrences; "
@@ -502,6 +574,15 @@ def main() -> int:
                 ]
                 if restarted_snapshot != structural_snapshot:
                     raise AssertionError("Source hashes, extraction profiles or block counts changed across restart.")
+                restarted_docx_snapshot = [
+                    (
+                        int(row[0]), int(row[1]), int(row[2]),
+                        str(row[3]), int(row[4]), str(row[5]),
+                    )
+                    for row in restarted_docx_chunks
+                ]
+                if restarted_docx_snapshot != docx_chunk_snapshot:
+                    raise AssertionError("Row-aware DOCX chunks/context did not survive restart and source deletion.")
                 for content_hash, byte_size, data in hash_rows:
                     if len(data) != byte_size or hashlib.sha256(data).hexdigest() != content_hash:
                         raise AssertionError(f"Image BLOB did not survive restart intact: {content_hash}")
