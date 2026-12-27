@@ -222,6 +222,76 @@ class RowAwareChunkingTests(unittest.TestCase):
             canonical_row = table_text[start:end]
             self.assertIn(canonical_row, canonical)
 
+    def test_deduplicated_source_files_keep_separate_section_and_page_context(self):
+        table = self.table(row_count=10)
+        document_id, canonical, table_text, _rows, first_source = (
+            self.add_table_document(table, filename="first-source.md")
+        )
+        second_payload = asdict(table)
+        second_payload["page_number"] = 9
+        second_payload["section_path"] = ("Second archive", "Measurements")
+        second_table = structured_extraction.TableBlock(**second_payload)
+        second_source = self.docs / "second-source.md"
+        second_source.write_text(canonical, encoding="utf-8")
+        second_stat = second_source.stat()
+        second_path = str(second_source.resolve())
+
+        with kb.database() as db:
+            db.execute(
+                """
+                INSERT INTO source_files(
+                    path, document_id, file_mtime_ns, file_size,
+                    extraction_version, extraction_profile
+                ) VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    second_path, document_id, second_stat.st_mtime_ns,
+                    second_stat.st_size, "b" * 64,
+                ),
+            )
+            db.execute(
+                """
+                INSERT INTO source_extractions(
+                    source_path, document_id, source_identity, source_sha256,
+                    extraction_profile, block_schema_version, serializer_version
+                ) VALUES (?, ?, ?, ?, ?, 1, 1)
+                """,
+                (
+                    second_path, document_id, second_path,
+                    hashlib.sha256(second_source.read_bytes()).hexdigest(),
+                    "b" * 64,
+                ),
+            )
+            db.execute(
+                """
+                INSERT INTO source_blocks(
+                    source_path, block_index, block_type, start_offset, end_offset,
+                    page_number, section_path_json, location, block_json
+                ) VALUES (?, 0, 'table', 0, ?, ?, ?, ?, ?)
+                """,
+                (
+                    second_path,
+                    len(table_text),
+                    second_table.page_number,
+                    json.dumps(list(second_table.section_path)),
+                    second_table.location,
+                    json.dumps({"type": "table", **asdict(second_table)}, ensure_ascii=False),
+                ),
+            )
+
+        kb.CHUNK_SIZE = 420
+        specs = self.specs_for(document_id, canonical)
+        self.assertGreater(len(specs), 1)
+        for spec in specs:
+            self.assertIn("Source document: first-source.md", spec.chunk_context)
+            self.assertIn("Source document: second-source.md", spec.chunk_context)
+            self.assertIn("Document section: Hardware > Measurements", spec.chunk_context)
+            self.assertIn("Document section: Second archive > Measurements", spec.chunk_context)
+            self.assertIn("Source page: 2", spec.chunk_context)
+            self.assertIn("Source page: 9", spec.chunk_context)
+        self.assertEqual(canonical[:len(table_text)], table_text)
+        self.assertTrue(first_source.exists())
+
     def test_headerless_table_preserves_positions_and_never_claims_source_headers(self):
         table = structured_extraction.TableBlock(
             rows=(
