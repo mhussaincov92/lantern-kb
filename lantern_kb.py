@@ -1411,6 +1411,7 @@ CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
 )
 MAX_CHUNKS_PER_DOCUMENT = 100_000
 MAX_CHUNK_TEXT_EXPANSION_RATIO = 4
+MAX_ROW_AWARE_CHUNK_TEXT_EXPANSION_RATIO = 8
 # Increment ROW_AWARE_CHUNK_LAYOUT_VERSION when table grouping/context rules change.
 ROW_AWARE_CHUNK_LAYOUT_VERSION = 2
 MAX_TABLE_CHUNK_CONTEXT_CHARS = 64 * 1024
@@ -4015,10 +4016,13 @@ def build_document_chunk_specs(
         append(prose_spec)
 
     canonical_length = max(1, len(extracted_text.strip()))
-    if total_materialized_characters > canonical_length * MAX_CHUNK_TEXT_EXPANSION_RATIO:
+    if (
+        total_materialized_characters
+        > canonical_length * MAX_ROW_AWARE_CHUNK_TEXT_EXPANSION_RATIO
+    ):
         raise ValueError(
-            "Repeating table context would exceed the configured chunk-text expansion "
-            f"limit of {MAX_CHUNK_TEXT_EXPANSION_RATIO}:1. "
+            "Repeating table context would exceed the configured row-aware chunk-text expansion "
+            f"limit of {MAX_ROW_AWARE_CHUNK_TEXT_EXPANSION_RATIO}:1. "
             "The previous chunk set is retained; no content was truncated."
         )
     return specs
