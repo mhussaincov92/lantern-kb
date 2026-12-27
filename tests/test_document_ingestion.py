@@ -117,12 +117,37 @@ class DocumentIngestionTests(unittest.TestCase):
             result = kb.import_documents()
 
         self.assertEqual(result["new_documents"], 2)
-        self.assertEqual(result["searchable_chunks"], 2)
         with kb.database() as db:
             stored = {
                 row["filename"]: row["extracted_text"]
                 for row in db.execute("SELECT filename, extracted_text FROM documents")
             }
+            chunk_layouts: dict[str, list[int]] = {}
+            for row in db.execute(
+                """
+                SELECT documents.filename, chunks.chunk_layout_version
+                FROM documents
+                JOIN chunks ON chunks.document_id = documents.id
+                ORDER BY documents.filename, chunks.chunk_number
+                """
+            ):
+                chunk_layouts.setdefault(row["filename"], []).append(
+                    int(row["chunk_layout_version"])
+                )
+
+        # The PDF is one prose chunk. The DOCX contains a prose paragraph and
+        # a separate row-aware table chunk, so its total is now two chunks.
+        self.assertEqual(
+            chunk_layouts,
+            {
+                "reference.docx": [1, kb.ROW_AWARE_CHUNK_LAYOUT_VERSION],
+                "reference.pdf": [1],
+            },
+        )
+        expected_chunk_count = sum(len(layouts) for layouts in chunk_layouts.values())
+        self.assertEqual(result["searchable_chunks"], expected_chunk_count)
+        self.assertEqual(expected_chunk_count, 3)
+
         self.assertIn(pdf_text, stored["reference.pdf"])
         self.assertIn(docx_text, stored["reference.docx"])
         self.assertIn('"Column 1"="Table content" | "Column 2"="also extracted"', stored["reference.docx"])
