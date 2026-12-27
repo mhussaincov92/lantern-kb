@@ -46,6 +46,7 @@ import posixpath
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urldefrag, urlsplit
 import time
+import uuid
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -1410,6 +1411,10 @@ CHUNK_SIZE, CHUNK_STEP = _validated_chunk_settings(
 )
 MAX_CHUNKS_PER_DOCUMENT = 100_000
 MAX_CHUNK_TEXT_EXPANSION_RATIO = 4
+# Increment ROW_AWARE_CHUNK_LAYOUT_VERSION when table grouping/context rules change.
+ROW_AWARE_CHUNK_LAYOUT_VERSION = 2
+MAX_TABLE_CHUNK_CONTEXT_CHARS = 64 * 1024
+CHUNK_CONTEXT_SEPARATOR = "\\n\\n"
 MAX_BACKGROUND_WAIT_SECONDS = 3600
 SCAN_CONFIG_RELOAD_POLL_SECONDS = 2.0
 
@@ -2837,10 +2842,55 @@ def initialise_database() -> None:
                 """
             )
 
+            chunk_columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(chunks)")
+            }
+            if "chunk_context" not in chunk_columns:
+                db.execute(
+                    "ALTER TABLE chunks ADD COLUMN "
+                    "chunk_context TEXT NOT NULL DEFAULT ''"
+                )
+            if "chunk_layout_version" not in chunk_columns:
+                db.execute(
+                    "ALTER TABLE chunks ADD COLUMN "
+                    "chunk_layout_version INTEGER NOT NULL DEFAULT 1"
+                )
+
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chunk_rebuild_staging (
+                    build_id            TEXT NOT NULL,
+                    document_id         INTEGER NOT NULL,
+                    chunk_number        INTEGER NOT NULL,
+                    start_offset        INTEGER NOT NULL,
+                    end_offset          INTEGER NOT NULL,
+                    chunk_context       TEXT NOT NULL DEFAULT '',
+                    chunk_layout_version INTEGER NOT NULL,
+                    embedding           BLOB NOT NULL,
+                    embedding_model     TEXT NOT NULL,
+                    PRIMARY KEY(build_id, document_id, chunk_number),
+                    FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE,
+                    CHECK(chunk_number > 0),
+                    CHECK(start_offset >= 0),
+                    CHECK(end_offset > start_offset),
+                    CHECK(chunk_layout_version > 0)
+                )
+                """
+            )
+            db.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_chunk_rebuild_staging_build
+                ON chunk_rebuild_staging(build_id, document_id, chunk_number)
+                """
+            )
+            # Staging rows are never authoritative. A process restart discards
+            # abandoned candidates while leaving the last committed chunks intact.
+            db.execute("DELETE FROM chunk_rebuild_staging")
+
             retrieval_index.initialise_schema(db)
             schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
-            if schema_version < 3:
-                db.execute("PRAGMA user_version = 3")
+            if schema_version < 4:
+                db.execute("PRAGMA user_version = 4")
             db.commit()
         except Exception:
             db.rollback()
