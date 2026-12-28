@@ -122,7 +122,7 @@ jobs:
         run: uv sync --extra build
 
       - name: Build one-file Windows executable
-        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB lantern_kb.py
+        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB --collect-all rapidocr --collect-all onnxruntime --collect-all pypdfium2 --collect-all cv2 lantern_kb.py
 
       - name: Verify executable was produced
         shell: pwsh
