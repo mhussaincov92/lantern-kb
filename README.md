@@ -75,6 +75,23 @@ Example configuration:
 OCR page rendering is bounded by the DPI, image-pixel and page-count limits.
 Native text extraction remains available when OCR is disabled or unavailable.
 
+## Build the self-contained Windows executable
+
+On Windows, install the build dependencies and run the shared build script:
+
+```powershell
+uv sync --extra build
+.\tools\build_windows_exe.ps1
+```
+
+The script verifies the SHA-256 values of the three pinned OCR models, embeds
+them in the generated Python code module, builds `dist/LanternKB.exe`, and
+copies the OCR attribution/licence notices alongside it. The generated model
+module is removed after the build. The script reports the architecture of the
+Python interpreter used for the build: use native ARM64 Python on Windows ARM64
+to produce an ARM64 executable, or x64 Python to produce an x64 executable.
+The OCR model weights are the same for both architectures.
+
 ## Run
 
 ```powershell
