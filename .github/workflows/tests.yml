@@ -145,6 +145,9 @@ jobs:
       - name: Exercise packaged PDF/DOCX ingestion and restart persistence
         run: uv run python tests/package_ingestion_smoke.py dist/LanternKB.exe
 
+      - name: Verify bundled local OCR in the packaged Windows executable
+        run: uv run python tests/package_ocr_smoke.py dist/LanternKB.exe
+
       - name: Verify safe executable update preserves all user data
         shell: pwsh
         run: |
