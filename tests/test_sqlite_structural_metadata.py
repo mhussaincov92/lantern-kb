@@ -315,7 +315,9 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
 
     def test_pdf_ocr_profile_changes_do_not_invalidate_non_pdf_sources(self):
         text_profile = kb.extraction_profile_fingerprint(".txt")
+        generic_profile = kb.extraction_profile_fingerprint()
         pdf_profile = kb.extraction_profile_fingerprint(".pdf")
+        self.assertEqual(generic_profile, text_profile)
 
         with patch.object(kb, "PDF_OCR_LANGUAGE", "fr"):
             self.assertEqual(kb.extraction_profile_fingerprint(".txt"), text_profile)
