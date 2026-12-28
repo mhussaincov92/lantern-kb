@@ -508,6 +508,55 @@ class PdfOcrFallbackTests(unittest.TestCase):
             "",
         )
 
+    def test_pdf_image_context_is_preserved_in_metadata_but_not_serialized_twice(self):
+        marker = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        # PDF content-stream order differs from the coordinate/reading order
+        # used by the native TextBlocks. Whole-page substring comparison cannot
+        # recognise this as duplicate context, but the image still needs its
+        # context stored for image retrieval and provenance.
+        native_visual_text = (
+            "School policy heading\n"
+            f"{marker}\n"
+            "Footer and page number"
+        )
+        content_stream_context = (
+            "Footer and page number\n"
+            "School policy heading\n"
+            f"{marker}"
+        )
+        image = extraction.ImageBlock(
+            context_text=content_stream_context,
+            asset_id="c" * 64,
+            media_type="image/png",
+            location="PDF page 1, image resource /Im0",
+            page_number=1,
+        )
+        result = extraction.ExtractionResult(
+            (
+                extraction.TextBlock(
+                    native_visual_text,
+                    location="PDF page 1",
+                    page_number=1,
+                ),
+                image,
+            )
+        )
+
+        serialised, _block_spans, occurrences = (
+            extraction.serialize_extraction_with_block_spans(result)
+        )
+
+        self.assertEqual(serialised.count(marker), 1)
+        self.assertNotIn("Nearby source text:", serialised)
+        self.assertEqual(len(occurrences), 1)
+        self.assertEqual(
+            occurrences[0].block.context_text,
+            content_stream_context,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

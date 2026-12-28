@@ -558,11 +558,19 @@ def _render_image_block(
     if block.section.strip():
         lines.append(f"Section: {block.section.strip()}")
     context_text = block.context_text.strip()
-    if context_text and existing_text:
-        # PDF pages (and some DOCX paragraphs) can attach already-extracted
-        # native text to an image as useful image context. Keep that context on
-        # the structured ImageBlock, but do not serialise the same passage a
-        # second time when an earlier TextBlock already contains it.
+    if context_text and block.location.startswith("PDF page "):
+        # PDF image occurrences retain the page's native text in their
+        # structured context metadata (and image_occurrences table). The same
+        # page text is independently emitted as native TextBlocks, but PyPDF
+        # content-stream order can differ from coordinate/reading order. Do
+        # not serialise that context a second time as "Nearby source text";
+        # doing so can duplicate full paragraphs when exact substring
+        # comparison is defeated by layout order or spacing differences.
+        context_text = ""
+    elif context_text and existing_text:
+        # DOCX/EPUB and other image contexts may be useful nearby text. Avoid
+        # serialising them when an earlier text block already contains the
+        # same passage.
         context_normalised = _normalise_text_for_deduplication(context_text)
         existing_normalised = _normalise_text_for_deduplication(existing_text)
         if context_normalised and context_normalised in existing_normalised:
