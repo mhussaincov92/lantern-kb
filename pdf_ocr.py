@@ -173,7 +173,7 @@ class PdfOcrSession:
         self,
         path: Path,
         *,
-        language: str = "en",
+        language: str = "multi",
         dpi: int = DEFAULT_DPI,
         max_page_pixels: int = DEFAULT_MAX_PAGE_PIXELS,
     ) -> None:
