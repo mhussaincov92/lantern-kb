@@ -1,10 +1,10 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priorities 1–3 are complete on `feature/native-pipeline-adapters`. Priority 4 (row-aware chunking) is IN PROGRESS: the canonical table serializer correction and merged-cell fixture corrections are committed in 15cc9fb8f96addd5f99110897d3a1085ea78d312. The corrected 14-test row-aware suite, structural metadata regressions, full suite and package/provider gates have not yet been executed; GitHub Actions was deliberately skipped because the account Actions budget is exhausted. Priority 5 (Native PDF tables) has a partial foundation; priorities 6–7 remain not started and Priority 8 remains partial.
+> **Status:** Active roadmap. Priorities 1–3 are complete on `feature/native-pipeline-adapters`. Priority 4 (row-aware chunking) remains IN PROGRESS. The 28 December test-hardening commit `702790abd1ef999ed2e30e4db26aefd95d12c69b` adds malformed-metadata fallback checks, row-aware safety-limit tests, stricter adapter response validation, and the packaged SQLite row-access correction. The new and existing focused suites, full regression, provider matrix, and packaged gates remain unexecuted on this head. Priority 5 (Native PDF tables) has a partial foundation; priorities 6–7 remain not started and Priority 8 remains partial.
 >
-> **Status date:** 2026-12-27.
+> **Status date:** 2026-12-28.
 >
-> **Current implementation baseline:** `feature/native-pipeline-adapters`, latest Priority 4 code/test commit `15cc9fb8f96addd5f99110897d3a1085ea78d312` (serializer correction; verification pending), with README handover `3fd1be267862aa6341935204c483306fefa284d7`; Priority 4 acceptance evidence is pending.
+> **Current implementation baseline:** `feature/native-pipeline-adapters`, test-hardening commit `702790abd1ef999ed2e30e4db26aefd95d12c69b`; verification pending.
 >
 > **Latest successful CI for completed Priorities 1–3:** run [#405](https://github.com/mhussaincov92/lantern-kb/actions/runs/52024861218). Priority 4 runs #425, #437, #438, #440, #441, #442, #444, #445, #447 and #448 failed before visible job steps; a controlled retry of the Windows job in #448 attempt 3 failed the same way. Sampled failed jobs have `runner_id: 0`, an empty runner name, no steps and no downloadable logs. The independent Acer Test Bench executed the original 12 focused Priority 4 tests on base commit d80e6fd902c90bed76e6a58c17efe9859d4c4927 (6 passed, 6 failed, 0 errors and 0 skipped) before the correction recorded below. Corrected focused results and package checks remain pending; no GitHub Actions test or package step has executed.
 >
@@ -1345,3 +1345,19 @@ The adapter-modularity supporting milestone is complete on `feature/native-pipel
 **Correction in `tests/package_integration_smoke.py`:** updated initial reindex, cache, and FTS5 expectations from two to three rows. After the test adds its separate shutdown-reference text file, updated durable SQLite/FTS, backup, and restart assertions to expect four chunks/rows while retaining three documents. Also passed the same isolated runtime environment to the later packaged restart process; otherwise inherited environment overrides could have reintroduced the port/config mismatch during recovery testing.
 
 **Verification status and limits:** these changes are committed but have **not yet been run on the Acer**. Rerun the local `Package` stage. The x64 executable is still being exercised under emulation on Windows ARM64; native ARM64 certification is not established. The Test Bench's updater-safety PowerShell smoke test remains deliberately excluded. No GitHub Actions workflows or hosted runners were invoked. Priority 4 remains **IN PROGRESS**; no merge to `main` or release has occurred.
+
+
+### Broad component regression audit and test-harness hardening — 28 December 2026
+
+**Branch:** `feature/native-pipeline-adapters`. **Implementation commit:** `702790abd1ef999ed2e30e4db26aefd95d12c69b`. **Base:** `344ba96fb11b079601295a1c8915c199c2c042f9`.
+
+**Coverage inventory:** before this sweep, the current `tests/test_*.py` files contained 423 test methods across 31 modules. The new source adds six row-aware chunking regressions and one adapter-response contract regression, bringing the statically inventoried count to 430 test methods. This is a source inventory, not a passing test result.
+
+**Findings and corrections:**
+1. Run #452 built the 41,153,192-byte Windows executable, passed the Windows Python suite, all nine provider matrix jobs, and the first packaged integration smoke test. The second package test failed at `row["chunk_layout_version"]`: its SQLite connection returned tuples, while the assertions used named columns. `tests/package_ingestion_smoke.py` now sets `db.row_factory = sqlite3.Row` before executing the relevant queries.
+2. `_source_table_chunk_descriptors` previously converted stored offsets and decoded section-path JSON outside the metadata error boundary. Invalid metadata could raise before the safe fallback was returned. It now validates offsets, section-path shape, and positive page numbers inside a guarded block; malformed values trigger an indivisible canonical-document fallback.
+3. `tests/test_row_aware_chunking.py` now covers non-integer offsets, malformed section JSON, overlapping source table blocks, repeated-context size limits, repeated-context expansion limits, and maximum row-aware chunk count. The suite now contains 20 test methods.
+4. `adapter_validation.validate_chat_response_payload` now rejects empty choice arrays and non-object tool-call entries. A new contract test covers invalid empty/malformed responses and confirms a valid function tool-call response remains accepted; the suite now contains eight test methods.
+5. Added root-level `TESTING.md` with the component-to-suite map, offline Python command, separate Windows package gates, and data-isolation rules. README's Regression tests section links to it.
+
+**Verification status:** no local or hosted test command has been run on commit `702790abd1ef999ed2e30e4db26aefd95d12c69b`. The six row-aware and one adapter-response additions have not yet been executed. Run #452 is prior evidence only and must not be reported as verification of these changes. No Actions run was dispatched by this sweep; the implementation commit includes `[skip ci]`. Priority 4 remains IN PROGRESS, and Priority 5–8 work was not started. No live Acer database or installation was accessed; no merge to `main` or release was made.

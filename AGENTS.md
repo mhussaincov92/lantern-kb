@@ -28,7 +28,7 @@ The roadmap is the agreed direction. It is not proof that planned features are i
   1. Fix packaged hybrid retrieval test — COMPLETE on `feature/native-pipeline-adapters`.
   2. Finish structured extraction — COMPLETE on `feature/native-pipeline-adapters`.
   3. SQLite structural metadata — COMPLETE on `feature/native-pipeline-adapters`.
-  4. Row-aware chunking — IN PROGRESS on `feature/native-pipeline-adapters`; not complete until focused, full Windows, provider-matrix and packaged gates pass. The current focused row-aware test file contains 14 tests after the serializer correction. Corrected results remain pending; the base-commit Test Bench run executed 12 tests (6 passed, 6 failed) before those corrections.
+  4. Row-aware chunking — IN PROGRESS on `feature/native-pipeline-adapters`; not complete until focused, full Windows, provider-matrix and packaged gates pass. The current focused row-aware test file contains 20 tests after the 28 December malformed-metadata and safety-limit expansion (commit `702790abd1ef999ed2e30e4db26aefd95d12c69b`). Their results remain pending; the base-commit Test Bench run executed 12 tests (6 passed, 6 failed) before the earlier corrections.
   5. Native PDF tables — PARTIAL FOUNDATION; existing conservative repeated aligned native-text row recognition is present, but dedicated evaluated PDF-table extraction and multi-page continuity remain outstanding.
   6. OCR feasibility.
   7. Local OCR.
