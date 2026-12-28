@@ -242,6 +242,153 @@ class PdfOcrFallbackTests(unittest.TestCase):
         ))
         self.assertTrue(session.closed)
 
+    def test_ocr_deduplicates_rewrapped_native_text_and_short_ocr_fragments(self):
+        native_text = (
+            "School of Sanctuary concepts will be taught and promoted within the "
+            "PSHE curriculum, throughout the year and to all year groups."
+        )
+        recognised_text = (
+            "School of\n"
+            "Sanctuary concepts\n"
+            "will be\n"
+            "taught and\n"
+            "promoted within\n"
+            "the PSHE\n"
+            "curriculum, throughout the year and to all year groups."
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            "",
+        )
+
+    def test_ocr_deduplicates_a_small_recognition_error_without_bag_of_words_matching(self):
+        native_text = (
+            "The school's sanctuary concepts are actively promoted throughout "
+            "the curriculum."
+        )
+        recognised_text = (
+            "The school's sanctuary concepts are actively promotee throughout "
+            "the curriculum."
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            "",
+        )
+
+    def test_ocr_group_matching_handles_small_errors_on_short_wrapped_fragments(self):
+        native_text = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        recognised_text = (
+            "School of\n"
+            "Sanctuary concepts will\n"
+            "be taught and\n"
+            "promotee\n"
+            "within the PSHE\n"
+            "curriculum."
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            "",
+        )
+
+    def test_ocr_preserves_a_similar_sentence_that_adds_new_meaning(self):
+        native_text = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        recognised_text = (
+            "School of Sanctuary concepts will not be taught and promoted "
+            "within the PSHE curriculum."
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            recognised_text,
+        )
+
+    def test_ocr_duplicate_detection_preserves_unicode_scripts_and_accents(self):
+        duplicate_pairs = (
+            (
+                "L’école accueille les élèves à cœur ouvert.",
+                "L’ÉCOLE accueille les élèves à cœur ouvert !",
+            ),
+            (
+                "Die Schülerinnen und Schüler lernen über Umwelt und Nachhaltigkeit.",
+                "DIE SCHÜLERINNEN UND SCHÜLER LERNEN ÜBER UMWELT UND NACHHALTIGKEIT!",
+            ),
+            (
+                "学校尊重每一位学生，并为所有孩子提供安全的学习环境。",
+                "学校尊重每一位学生，并为所有孩子提供安全的学习环境！",
+            ),
+            (
+                "すべての子どもが安心して学べる学校を目指します。",
+                "すべての子どもが安心して学べる学校を目指します！",
+            ),
+        )
+        for native_text, recognised_text in duplicate_pairs:
+            with self.subTest(native_text=native_text):
+                self.assertEqual(
+                    extraction._pdf_ocr_additional_lines(
+                        native_text, recognised_text
+                    ),
+                    "",
+                )
+
+        new_chinese_text = "学校将在星期五举办家庭阅读活动。"
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(
+                "学校尊重每一位学生。",
+                new_chinese_text,
+            ),
+            new_chinese_text,
+        )
+
+    def test_image_context_deduplication_joins_native_blocks_with_real_newlines(self):
+        first = "The first native block contains the school introduction."
+        second = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        result = extraction.ExtractionResult(
+            (
+                extraction.TextBlock(first),
+                extraction.TextBlock(second),
+                extraction.ImageBlock(
+                    context_text=f"{first}\n{second}",
+                    asset_id="a" * 64,
+                    media_type="image/png",
+                ),
+            )
+        )
+
+        serialised = extraction.serialize_extraction(result)
+        self.assertEqual(serialised.count("School of Sanctuary concepts"), 1)
+        self.assertNotIn("Nearby source text:", serialised)
+
+    def test_image_context_deduplication_preserves_unicode_matching(self):
+        first = "L’école accueille les élèves à cœur ouvert."
+        second = "学校尊重每一位学生，并为所有孩子提供安全的学习环境。"
+        result = extraction.ExtractionResult(
+            (
+                extraction.TextBlock(first),
+                extraction.TextBlock(second),
+                extraction.ImageBlock(
+                    context_text=f"{first}\n{second}",
+                    asset_id="b" * 64,
+                    media_type="image/png",
+                ),
+            )
+        )
+
+        serialised = extraction.serialize_extraction(result)
+        self.assertNotIn("Nearby source text:", serialised)
+        self.assertEqual(serialised.count("学校尊重每一位学生"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

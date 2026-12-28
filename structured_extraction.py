@@ -14,6 +14,7 @@ import io
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -439,6 +440,109 @@ def _serialize_table(table: TableBlock, number: int) -> str:
     return serialize_table_for_chunking(table, number)[0]
 
 
+def _normalise_text_for_deduplication(value: str) -> str:
+    """Return compact, Unicode-preserving text for duplicate comparisons."""
+    normalised = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return "".join(
+        character
+        for character in normalised
+        if character.isalnum() or unicodedata.category(character).startswith("M")
+    )
+
+
+def _text_tokens_for_deduplication(value: str) -> list[str]:
+    """Split text into Unicode letter/number runs without losing combining marks."""
+    normalised = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    tokens: list[str] = []
+    current: list[str] = []
+    for character in normalised:
+        if character.isalnum() or unicodedata.category(character).startswith("M"):
+            current.append(character)
+        elif current:
+            tokens.append("".join(current))
+            current = []
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _is_one_character_ocr_error(left: str, right: str) -> bool:
+    """Recognise one insertion, deletion, or substitution in a sufficiently long token."""
+    if min(len(left), len(right)) < 6 or abs(len(left) - len(right)) > 1:
+        return False
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) == 1
+
+    shorter, longer = (left, right) if len(left) < len(right) else (right, left)
+    short_index = long_index = 0
+    skipped = False
+    while short_index < len(shorter) and long_index < len(longer):
+        if shorter[short_index] == longer[long_index]:
+            short_index += 1
+            long_index += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+            long_index += 1
+
+    if short_index != len(shorter):
+        return False
+    return skipped or long_index == len(longer) - 1
+
+
+def _ocr_fragment_matches_native(
+    candidate: str,
+    native_normalised: str,
+    native_tokens: list[str],
+) -> bool:
+    """Match exact reflowed text or a token sequence with one minor OCR typo."""
+    candidate_normalised = _normalise_text_for_deduplication(candidate)
+    if not candidate_normalised:
+        return False
+    if candidate_normalised in native_normalised:
+        return True
+
+    candidate_tokens = _text_tokens_for_deduplication(candidate)
+    if len(candidate_tokens) < 3:
+        return False
+
+    native_token_set = set(native_tokens)
+    anchors = [
+        (len(token), index, token)
+        for index, token in enumerate(candidate_tokens)
+        if len(token) >= 6 and token in native_token_set
+    ]
+    if not anchors:
+        return False
+
+    # Anchor on the longest unchanged token, then compare only the contiguous
+    # native token window at the corresponding position. This avoids treating
+    # a bag of shared words as a duplicate when the OCR adds or changes content.
+    _anchor_length, anchor_index, anchor = max(anchors)
+    for native_anchor_index, native_token in enumerate(native_tokens):
+        if native_token != anchor:
+            continue
+        start = native_anchor_index - anchor_index
+        end = start + len(candidate_tokens)
+        if start < 0 or end > len(native_tokens):
+            continue
+
+        differences = 0
+        for candidate_token, source_token in zip(
+            candidate_tokens, native_tokens[start:end]
+        ):
+            if candidate_token == source_token:
+                continue
+            if differences or not _is_one_character_ocr_error(candidate_token, source_token):
+                break
+            differences = 1
+        else:
+            if differences == 1:
+                return True
+    return False
+
+
 def _render_image_block(
     block: ImageBlock,
     number: int,
@@ -459,8 +563,8 @@ def _render_image_block(
         # native text to an image as useful image context. Keep that context on
         # the structured ImageBlock, but do not serialise the same passage a
         # second time when an earlier TextBlock already contains it.
-        context_normalised = re.sub(r"[^a-z0-9]+", "", context_text.casefold())
-        existing_normalised = re.sub(r"[^a-z0-9]+", "", existing_text.casefold())
+        context_normalised = _normalise_text_for_deduplication(context_text)
+        existing_normalised = _normalise_text_for_deduplication(existing_text)
         if context_normalised and context_normalised in existing_normalised:
             context_text = ""
     if context_text:
@@ -536,7 +640,7 @@ def serialize_extraction_with_block_spans(
             value = _render_image_block(
                 block,
                 image_number,
-                existing_text="\\n\\n".join(parts),
+                existing_text="\n\n".join(parts),
             )
 
         span = append_block(value)
@@ -1861,25 +1965,40 @@ def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | N
 
 
 def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
-    """Remove obvious OCR duplicates without suppressing genuinely new lines."""
-    native_lines = {
-        re.sub(r"[^a-z0-9]+", "", line.casefold())
-        for line in native_text.splitlines()
-        if line.strip()
-    }
-    native_tokens = set(re.findall(r"[a-z0-9]+", native_text.casefold()))
+    """Remove page-wide OCR duplicates while retaining genuinely new content."""
+    native_normalised = _normalise_text_for_deduplication(native_text)
+    native_tokens = _text_tokens_for_deduplication(native_text)
+    lines = [line.strip() for line in recognised_text.splitlines() if line.strip()]
+    duplicate_lines: set[int] = set()
+
+    if native_normalised:
+        # First remove OCR lines that are already contiguous passages in the
+        # native page, regardless of how either extractor wrapped the text.
+        for index, line in enumerate(lines):
+            if _ocr_fragment_matches_native(line, native_normalised, native_tokens):
+                duplicate_lines.add(index)
+
+        # OCR can split a native word or sentence across short fragments.
+        # Compare small adjacent groups as well, but only discard a group when
+        # the complete compact text matches or has one minor token-level OCR
+        # error. Extra words and reordered/new information are retained.
+        for start in range(len(lines)):
+            for group_size in range(2, min(4, len(lines) - start) + 1):
+                indices = range(start, start + group_size)
+                if all(index in duplicate_lines for index in indices):
+                    continue
+                candidate = "\n".join(lines[start:start + group_size])
+                if _ocr_fragment_matches_native(
+                    candidate, native_normalised, native_tokens
+                ):
+                    duplicate_lines.update(indices)
+
     additions: list[str] = []
     seen: set[str] = set()
-    for raw_line in recognised_text.splitlines():
-        line = raw_line.strip()
-        normalised = re.sub(r"[^a-z0-9]+", "", line.casefold())
-        if not normalised or normalised in native_lines or normalised in seen:
+    for index, line in enumerate(lines):
+        normalised = _normalise_text_for_deduplication(line)
+        if index in duplicate_lines or not normalised or normalised in seen:
             continue
-        tokens = re.findall(r"[a-z0-9]+", line.casefold())
-        if len(tokens) >= 3:
-            overlap = sum(token in native_tokens for token in tokens) / len(tokens)
-            if overlap >= 0.90:
-                continue
         additions.append(line)
         seen.add(normalised)
     return "\n".join(additions).strip()
