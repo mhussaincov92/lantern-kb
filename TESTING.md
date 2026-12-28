@@ -26,6 +26,7 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | Model discovery and catalogue fallback | `test_model_discovery_adapters.py`, `test_provider_combination_matrix.py`, `test_http_streaming.py` |
 | Embedding providers and persistent identity | `test_native_pipeline_adapters.py`, `test_embedding_identity.py`, `test_provider_combination_matrix.py` |
 | Reranking and reciprocal-rank fusion | `test_reranking_adapters.py`, `test_retrieval_fusion.py`, `test_hybrid_retrieval.py` |
+| Retrieval ranking metrics and evaluation comparisons | `test_retrieval_evaluation.py`, `test_hybrid_retrieval.py`, `tools/retrieval_eval.py` |
 | Semantic cache, chunk replacement and restart recovery | `test_cache_generation.py`, `test_retrieval_index.py`, `test_row_aware_chunking.py` |
 | SQLite structural metadata and source provenance | `test_sqlite_structural_metadata.py`, `test_image_ingestion.py` |
 | DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
