@@ -253,7 +253,7 @@ def main() -> int:
         "ingestion": {
             "pdf_ocr": {
                 "enabled": True,
-                "language": "en",
+                "language": "multi",
                 "dpi": 220,
                 "max_page_pixels": 12_000_000,
                 "max_pages": 20,
