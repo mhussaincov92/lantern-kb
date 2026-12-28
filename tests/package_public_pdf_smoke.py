@@ -373,36 +373,27 @@ def main() -> int:
                 # acceptance condition above remains exactly one occurrence.
                 diagnostic_blocks = []
                 for block_index, item in enumerate(block_data.get(filename, [])):
-                    if item["page"] != 1:
+                    if item["page"] not in (None, 1):
                         continue
                     data = item["data"]
                     block_text = str(
                         data.get("text")
+                        or data.get("context_text")
                         or json.dumps(data, ensure_ascii=False)
                     )
-                    compact = normalise(block_text)
-                    if (
-                        data.get("kind") == "ocr"
-                        or any(
-                            term in compact
-                            for term in (
-                                "school", "sanctuary", "pshe",
-                                "curriculum", "planning",
-                            )
-                        )
-                    ):
-                        flattened = re.sub(r"\s+", " ", block_text).strip()
-                        diagnostic_blocks.append(
-                            {
-                                "block_index": block_index,
-                                "page": item["page"],
-                                "block_type": item["block_type"],
-                                "kind": data.get("kind"),
-                                "location": data.get("location"),
-                                "characters": len(block_text),
-                                "text": flattened[:1400],
-                            }
-                        )
+                    flattened = re.sub(r"\s+", " ", block_text).strip()
+                    diagnostic_blocks.append(
+                        {
+                            "block_index": block_index,
+                            "row_page": item["page"],
+                            "data_page": data.get("page_number"),
+                            "block_type": item["block_type"],
+                            "kind": data.get("kind"),
+                            "location": data.get("location"),
+                            "characters": len(block_text),
+                            "text": flattened[:1100],
+                        }
+                    )
                 raise AssertionError(
                     f"{filename} contains a duplicated or missing unique marker "
                     f"{sample['unique_marker']!r}: count={marker_count}. "
