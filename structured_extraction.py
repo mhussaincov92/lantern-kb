@@ -2006,7 +2006,11 @@ def extract_pdf(
                                 f"PDF page {page_index}, image resource {resource_name} "
                                 f"(resource occurrence {image_index})"
                             ),
-                            context_text=page_text[:4000].strip(),
+                            # PDF page text is already stored as the page's
+                            # canonical text block. Repeating it beside each
+                            # image makes searchable sentences appear twice in
+                            # SQLite and can crowd out the actual image context.
+                            context_text="",
                             page_number=page_index,
                         )
                     )
