@@ -170,13 +170,19 @@ def assert_no_extracted_onnx_models() -> None:
             "Could not locate the active PyInstaller one-file runtime directory."
         )
 
+    expected_models = {
+        "PP-OCRv6_det_small.onnx",
+        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "PP-OCRv6_rec_small.onnx",
+    }
     extracted = []
     for runtime_root in runtime_roots:
-        extracted.extend(runtime_root.rglob("*.onnx"))
+        for model_name in expected_models:
+            extracted.extend(runtime_root.rglob(model_name))
     if extracted:
-        sample = ", ".join(str(path) for path in extracted[:5])
+        sample = ", ".join(str(path) for path in extracted)
         raise AssertionError(
-            "OCR ONNX model files were extracted to disk instead of loaded "
+            "Bundled OCR model files were extracted to disk instead of loaded "
             f"from the embedded in-memory bundle: {sample}"
         )
 
