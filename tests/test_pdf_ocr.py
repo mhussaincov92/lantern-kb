@@ -411,7 +411,7 @@ class PdfOcrFallbackTests(unittest.TestCase):
             "the PSHE curriculum."
         )
         new_sentence = "Families will receive further information next week."
-        native_text = f"{duplicate_sentence}\n{new_sentence}"
+        native_text = duplicate_sentence
         recognised_text = (
             "School of Sanctuary\n"
             "concepts will be taught\n"
@@ -435,6 +435,30 @@ class PdfOcrFallbackTests(unittest.TestCase):
         self.assertEqual(
             extraction._pdf_ocr_additional_lines(native_text, recognised_text),
             recognised_text,
+        )
+
+    def test_ocr_sentence_group_removes_duplicate_chinese_sentence_before_new_content(self):
+        duplicate_sentence = "学校尊重每一位学生，并为所有孩子提供安全的学习环境。"
+        new_sentence = "学校将在星期五举办家庭阅读活动。"
+        recognised_text = f"{duplicate_sentence}\n{new_sentence}"
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(
+                duplicate_sentence, recognised_text
+            ),
+            new_sentence,
+        )
+
+    def test_ocr_sentence_group_removes_duplicate_japanese_sentence_before_new_content(self):
+        duplicate_sentence = "すべての子どもが安心して学べる学校を目指します。"
+        new_sentence = "来週、保護者向けの説明会を開催します。"
+        recognised_text = f"{duplicate_sentence}\n{new_sentence}"
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(
+                duplicate_sentence, recognised_text
+            ),
+            new_sentence,
         )
 
 

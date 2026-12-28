@@ -1968,6 +1968,13 @@ def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
     """Remove duplicate OCR sentences without dropping partial new sentences."""
     native_normalised = _normalise_text_for_deduplication(native_text)
     native_tokens = _text_tokens_for_deduplication(native_text)
+    native_lines = {
+        _normalise_text_for_deduplication(line)
+        for line in native_text.splitlines()
+        if line.strip()
+    }
+    lines = [line.strip() for line in recognised_text.splitlines()]
+    nonempty_lines = [line for line in lines if line]
 
     # RapidOCR returns one item per detected text box, which is often a visual
     # line rather than a sentence. Keep adjacent lines together until a real
@@ -1978,8 +1985,7 @@ def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
     groups: list[list[str]] = []
     current_group: list[str] = []
 
-    for raw_line in recognised_text.splitlines():
-        line = raw_line.strip()
+    for index, line in enumerate(lines):
         if not line:
             if current_group:
                 groups.append(current_group)
@@ -1988,9 +1994,39 @@ def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
 
         current_group.append(line)
         group_tokens = _text_tokens_for_deduplication(" ".join(current_group))
-        # A terminal period after a very short abbreviation (for example
-        # "Dr.") should not prematurely split the paragraph.
-        if sentence_end.search(line) and len(group_tokens) > 1:
+        next_line = next(
+            (value for value in lines[index + 1:] if value),
+            "",
+        )
+        next_initial = next(
+            (character for character in next_line if character.isalpha()),
+            "",
+        )
+        normalised_line = _normalise_text_for_deduplication(line)
+
+        # Preserve native standalone headings as boundaries. In particular,
+        # an all-caps heading such as "NATIVE HEADER" must not be glued to the
+        # next, genuinely new sentence and then re-imported as OCR text.
+        native_heading = (
+            len(current_group) == 1
+            and normalised_line in native_lines
+            and (
+                line.isupper()
+                or (
+                    1 <= len(_text_tokens_for_deduplication(line)) <= 4
+                    and next_initial
+                    and next_initial.isupper()
+                )
+            )
+        )
+
+        # CJK punctuation is a sentence boundary even though these scripts do
+        # not put spaces between words. A short ASCII abbreviation is not.
+        cjk_sentence_end = line.rstrip().endswith(("。", "！", "？"))
+        if native_heading or (
+            sentence_end.search(line)
+            and (len(group_tokens) > 1 or cjk_sentence_end)
+        ):
             groups.append(current_group)
             current_group = []
 
