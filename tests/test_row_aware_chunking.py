@@ -290,8 +290,8 @@ class RowAwareChunkingTests(unittest.TestCase):
         document_id, canonical, _table_text, _rows, source = self.add_table_document(table)
         with kb.database() as db:
             db.execute(
-                "UPDATE source_blocks SET start_offset = ? WHERE source_path = ?",
-                ("not-an-offset", str(source.resolve())),
+                "UPDATE source_blocks SET start_offset = ?, end_offset = ? WHERE source_path = ?",
+                ("not-an-offset", "not-an-offset", str(source.resolve())),
             )
 
         specs = self.specs_for(document_id, canonical)
