@@ -963,11 +963,11 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(result, root / "knowledge.sqlite3")
 
 
-    def test_pdf_ocr_settings_default_to_bounded_local_english_processing(self):
+    def test_pdf_ocr_settings_default_to_bounded_local_multilingual_processing(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(
                 kb._pdf_ocr_settings({"ingestion": {}}),
-                (True, "en", 220, 12_000_000, 2_000),
+                (True, "multi", 220, 12_000_000, 2_000),
             )
 
     def test_pdf_ocr_settings_accept_explicit_disable_and_language_override(self):
