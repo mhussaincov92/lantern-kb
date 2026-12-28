@@ -34,6 +34,47 @@ installation instructions at https://docs.astral.sh/uv/getting-started/installat
 The dependency minimums are deliberate: FastAPI 0.165.1 requires Starlette
 1.6.0 or newer, and Requests 2.33.0 includes the fix for CVE-2026-25645.
 
+## Local OCR for scanned PDFs
+
+PDF import keeps its native text extraction first. When a page is image-only,
+or contains a substantial scanned image alongside selectable text, LanternKB
+can run local OCR and add the recovered words without throwing away the
+original selectable text. OCR results keep their PDF page number and report
+controlled warnings when a page cannot be recognised.
+
+OCR is local: document pages are not sent to an online recognition service.
+The default language is English. Set the `ingestion.pdf_ocr.language` value
+to a supported RapidOCR language code, for example `en`, `fr`, `de` or
+`es`. The bundled PP-OCRv6 small model supports a broad set of languages,
+but not every language or writing system; see
+[OCR model notices](OCR_MODEL_NOTICES.md) for its coverage and limitations.
+
+The one-file Windows build embeds the pinned OCR model weights in its Python
+code archive and supplies them to ONNX Runtime from memory. It does not need
+separate ONNX model files in the application folder or in PyInstaller's
+temporary extraction directory. PyInstaller still uses its normal one-file
+startup handling for native runtime libraries such as ONNX Runtime and
+PDFium.
+
+Example configuration:
+
+```json
+{
+  "ingestion": {
+    "pdf_ocr": {
+      "enabled": true,
+      "language": "en",
+      "dpi": 220,
+      "max_page_pixels": 12000000,
+      "max_pages": 2000
+    }
+  }
+}
+```
+
+OCR page rendering is bounded by the DPI, image-pixel and page-count limits.
+Native text extraction remains available when OCR is disabled or unavailable.
+
 ## Run
 
 ```powershell
