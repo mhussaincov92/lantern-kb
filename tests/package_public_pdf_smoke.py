@@ -271,8 +271,14 @@ def main() -> int:
         if health.get("status") != "ok":
             raise AssertionError(f"Unexpected health response: {health}")
 
+        # OCR across five multi-page public policy/report PDFs can take
+        # longer than the short health-check timeout used by the synthetic
+        # smoke tests. Allow the real-document batch to finish before judging
+        # extraction results.
         result = request_json(
-            f"http://127.0.0.1:{app_port}/reindex", method="POST"
+            f"http://127.0.0.1:{app_port}/reindex",
+            method="POST",
+            timeout=300,
         )
         expected_count = len(SAMPLES)
         if (
@@ -337,7 +343,7 @@ def main() -> int:
                 )
 
             marker = normalise(sample["unique_marker"])
-            marker_count = extracted_normalised.count(marker)
+                    marker_count = extracted_normalised.count(marker)
             if marker_count != 1:
                 raise AssertionError(
                     f"{filename} contains a duplicated or missing unique marker "
