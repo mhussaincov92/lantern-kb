@@ -1363,6 +1363,20 @@ The adapter-modularity supporting milestone is complete on `feature/native-pipel
 **Verification status:** no local or hosted test command has been run on commit `702790abd1ef999ed2e30e4db26aefd95d12c69b`. The six row-aware and one adapter-response additions have not yet been executed. Run #452 is prior evidence only and must not be reported as verification of these changes. No Actions run was dispatched by this sweep; the implementation commit includes `[skip ci]`. Priority 4 remains IN PROGRESS, and Priority 5–8 work was not started. No live Acer database or installation was accessed; no merge to `main` or release was made.
 
 
+### Priority 5 torture-test follow-up — 28 December 2026
+
+The uploaded `LanternKB_OCR_Torture_Test_v1_BUNDLE.zip` was inspected. Its integrity manifest matches the PDF member inside the ZIP; an initially reported mismatch was caused by two separately mounted same-name PDF snapshots and was corrected before testing. The bundle separates native selectable text, native vector table geometry, raster/OCR pages, and layout/retrieval expectations. The seven-row, five-column native vector table is suitable for the ruled-table regression fixture; raster/OCR cases remain reserved for the OCR priority.
+
+The PDF text adapter was corrected after bundle inspection showed that pdfplumber's line text preserves whitespace but `chars` omits whitespace character objects. The adapter now carries a per-character `space_before` flag, and focused tests verify the native prose is not concatenated.
+
+Windows run [#485](https://github.com/mhussaincov92/lantern-kb/actions/runs/52367558494) passed 443 offline tests, including 13 PDF adapter tests, and all 9 provider cases. Windows run [#486](https://github.com/mhussaincov92/lantern-kb/actions/runs/52367952057) repeated those gates successfully and built the executable, but its packaged ingestion gate exposed one compatibility regression: the page-local vector adapter bypassed the legacy aligned-row detector on pages where pdfplumber found no ruled table. The synthetic packaged PDF therefore kept `Apples 12 / Pears 8 / Plums 5` as prose rather than a structured table. This is not a Parkgate table failure; the public Parkgate package smoke was skipped because the earlier package test stopped the job.
+
+**Correction:** when pdfplumber detects one or more ruled tables, use its character-coordinate extraction for those page regions; when it detects no ruled table, continue to run the existing pypdf aligned-row heuristic. A new unit test covers a two-column, unruled, text-aligned table and verifies the old output contract. The rule preserves both types of table without weakening tests.
+
+**Run #486 packaged result:** the PyInstaller build and its initial integration/restart smoke passed. The next packaged ingestion smoke failed because the simple unruled text table on page 1 (`Apples 12 / Pears 8 / Plums 5`) was emitted as prose; page 2's ruled three-column table was correctly extracted. The public Parkgate PDF step, updater preservation check and artifact upload were consequently skipped. This identified a hybrid-dispatch regression: if pdfplumber returns no ruled table regions, the pypdf aligned-row detector must still run. Follow-up patch now dispatches per page (pdfplumber for ruled tables, pypdf legacy for pages without ruled regions) and adds a deterministic unruled-table regression. Next automatic run must verify this fix and then execute the public Parkgate acceptance script.
+
+The next automatic Windows run must pass the legacy packaged-ingestion smoke and then execute the public PSHE and Teaching & Learning policy acceptance test. Priority 5 remains in progress until that gate, the updater preservation check and artifact upload all pass. The OCR torture PDF's raster pages have not been processed by the LanternKB OCR runtime in this native branch; no OCR accuracy claim is made.
+
 ### Priority 5 initial implementation — 28 December 2026
 
 **Branch:** `feature/native-pipeline-adapters`.  

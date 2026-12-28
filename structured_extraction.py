@@ -2316,7 +2316,11 @@ def extract_pdf(
             if page_height <= 0:
                 page_height = max((line.y for line in lines), default=1.0) + 1.0
     
-            if layout_text_lines:
+            if layout_regions and layout_text_lines:
+                # Use geometry-aware cell extraction for ruled tables. Pages
+                # without drawn table boundaries still pass through the proven
+                # pypdf aligned-row heuristic, preserving the old unruled-table
+                # behaviour (for example, simple "Apples 12" style tables).
                 page_blocks, page_has_table = _pdf_layout_ordered_page_blocks(
                     layout_text_lines,
                     layout_regions,
@@ -2325,7 +2329,7 @@ def extract_pdf(
             else:
                 page_blocks, page_has_table = _pdf_ordered_page_blocks(
                     lines,
-                    layout_regions,
+                    (),
                     page_index,
                     page_height,
                 )

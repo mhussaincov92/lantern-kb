@@ -99,6 +99,38 @@ def write_ruled_three_column_pdf(path: Path) -> None:
         writer.write(handle)
 
 
+def write_unruled_two_column_pdf(path: Path) -> None:
+    """Create an aligned text table without vector rules or cell borders."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject()
+    font.update({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    fonts = DictionaryObject()
+    fonts[NameObject("/F1")] = writer._add_object(font)
+    resources = DictionaryObject()
+    resources[NameObject("/Font")] = fonts
+    page[NameObject("/Resources")] = resources
+    commands = []
+    def text(value: str, x: int, y: int) -> None:
+        escaped = value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        commands.append(f"BT /F1 10 Tf {x} {y} Td ({escaped}) Tj ET")
+    text("Plain native PDF prose above an unruled table.", 40, 750)
+    text("Apples", 48, 680)
+    text("12", 260, 680)
+    text("Pears", 48, 640)
+    text("8", 260, 640)
+    text("Plums", 48, 600)
+    text("5", 260, 600)
+    text("Plain native PDF prose below an unruled table.", 40, 550)
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(commands).encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
 def write_ruled_five_column_pdf(path: Path) -> None:
     """Create the benchmark's seven-row, five-column native vector table."""
     writer = PdfWriter()
@@ -201,6 +233,26 @@ class PdfAdapterTests(unittest.TestCase):
                 bbox=(10, 20, 10, 120),
             )
 
+    def test_unruled_aligned_text_table_keeps_legacy_fallback(self):
+        path = self.root / "unruled-two-column.pdf"
+        write_unruled_two_column_pdf(path)
+        result = structured_extraction.extract_pdf(
+            path,
+            layout_adapter=pdf_adapters.get_layout_adapter("pdfplumber"),
+        )
+        tables = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.TableBlock)
+        ]
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(
+            tables[0].rows,
+            (("Apples", "12"), ("Pears", "8"), ("Plums", "5")),
+        )
+        serialized = structured_extraction.serialize_extraction(result)
+        self.assertIn('"Column 1"="Apples" | "Column 2"="12"', serialized)
+        self.assertIn("Plain native PDF prose above an unruled table.", serialized)
+        self.assertIn("Plain native PDF prose below an unruled table.", serialized)
     def test_benchmark_native_five_column_table_preserves_every_row_and_outside_text(self):
         path = self.root / "benchmark-native-five-column.pdf"
         write_ruled_five_column_pdf(path)

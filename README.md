@@ -365,7 +365,10 @@ positional: the adapter does not guess which row is a header.
 
 The previous aligned-row detector remains selectable as
 `ingestion.pdf_layout_adapter: "pypdf_legacy"`, or through
-`LANTERN_KB_PDF_LAYOUT_ADAPTER=pypdf_legacy`. If the selected layout adapter
+`LANTERN_KB_PDF_LAYOUT_ADAPTER=pypdf_legacy`. It also remains the automatic
+per-page fallback when the default pdfplumber adapter detects no ruled table,
+so unruled, positionally aligned native-text tables keep their previous
+behaviour. If the selected layout adapter
 cannot open a PDF or fails on a page, pypdf's native text path and its legacy
 aligned-row heuristic remain available; the failure is recorded as a typed
 extraction warning. The extraction-profile fingerprint records PDF layout
