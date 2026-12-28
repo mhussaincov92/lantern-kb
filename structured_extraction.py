@@ -1839,20 +1839,62 @@ def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | N
     )
 
 
+def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
+    """Remove obvious OCR duplicates without suppressing genuinely new lines."""
+    native_lines = {
+        re.sub(r"[^a-z0-9]+", "", line.casefold())
+        for line in native_text.splitlines()
+        if line.strip()
+    }
+    native_tokens = set(re.findall(r"[a-z0-9]+", native_text.casefold()))
+    additions: list[str] = []
+    seen: set[str] = set()
+    for raw_line in recognised_text.splitlines():
+        line = raw_line.strip()
+        normalised = re.sub(r"[^a-z0-9]+", "", line.casefold())
+        if not normalised or normalised in native_lines or normalised in seen:
+            continue
+        tokens = re.findall(r"[a-z0-9]+", line.casefold())
+        if len(tokens) >= 3:
+            overlap = sum(token in native_tokens for token in tokens) / len(tokens)
+            if overlap >= 0.90:
+                continue
+        additions.append(line)
+        seen.add(normalised)
+    return "\n".join(additions).strip()
+
+
 def extract_pdf(
     path: Path,
     max_pages: int = 10_000,
     max_bytes: int | None = None,
     reader_factory=None,
+    *,
+    ocr_enabled: bool = False,
+    ocr_language: str = "en",
+    ocr_dpi: int = 220,
+    ocr_max_page_pixels: int = 12_000_000,
+    ocr_max_pages: int = 2_000,
+    ocr_session_factory=None,
 ) -> ExtractionResult:
-    """Extract native PDF text and conservatively detect aligned table rows.
+    """Extract native PDF text and selectively OCR scanned/image-heavy pages.
 
-    The reader factory is injectable so existing tests and integrations that
-    patch LanternKB's PdfReader keep working. PDF header semantics are never
-    inferred from a first row.
+    Native extraction remains first and authoritative. OCR is a local,
+    page-at-a-time supplement for pages with little selectable text or a
+    substantial embedded image. The OCR session is lazy and injectable so
+    unit tests never need model downloads or a live OCR runtime.
     """
     if reader_factory is None:
         from pypdf import PdfReader as reader_factory
+
+    if not isinstance(ocr_enabled, bool):
+        raise ValueError("PDF OCR enabled must be a boolean.")
+    if (
+        isinstance(ocr_max_pages, bool)
+        or not isinstance(ocr_max_pages, int)
+        or not 1 <= ocr_max_pages <= 10_000
+    ):
+        raise ValueError("PDF OCR max_pages must be an integer from 1 to 10000.")
 
     reader = reader_factory(str(path))
     if len(reader.pages) > max_pages:
@@ -1869,176 +1911,341 @@ def extract_pdf(
     warnings: list[ExtractionWarning] = []
     extracted_bytes = 0
     found_table = False
-
+    ocr_added_any = False
+    ocr_session = None
+    ocr_initialisation_failed = False
+    ocr_pages_attempted = 0
+    ocr_page_limit_warned = False
     total_image_bytes = 0
     total_image_occurrences = 0
 
-    for page_index, page in enumerate(reader.pages, start=1):
-        page_image_blocks: list[ImageBlock] = []
-        remaining = None if max_bytes is None else max(0, max_bytes - extracted_bytes)
+    try:
+        for page_index, page in enumerate(reader.pages, start=1):
+            page_image_blocks: list[ImageBlock] = []
+            page_ocr_blocks: list[TextBlock] = []
+            page_has_large_image_resource = False
+            remaining = None if max_bytes is None else max(0, max_bytes - extracted_bytes)
 
-        # Keep the legacy no-argument call for lightweight test doubles and
-        # integrations that provide page-like objects. Real pypdf pages expose
-        # coordinates through visitor_text, which is needed for table layout.
-        if PageObject and isinstance(page, PageObject):
-            lines, page_text = _pdf_page_lines(page, remaining_bytes=remaining)
-        else:
-            page_text = page.extract_text() or ""
-            if max_bytes is not None and len(page_text.encode("utf-8")) > remaining:
+            # Keep the legacy no-argument call for lightweight test doubles and
+            # integrations that provide page-like objects. Real pypdf pages expose
+            # coordinates through visitor_text, which is needed for table layout.
+            if PageObject and isinstance(page, PageObject):
+                lines, page_text = _pdf_page_lines(page, remaining_bytes=remaining)
+            else:
+                page_text = page.extract_text() or ""
+                if max_bytes is not None and len(page_text.encode("utf-8")) > remaining:
+                    raise ValueError(
+                        "Extracted text exceeds the configured per-document limit "
+                        f"of {max_bytes} UTF-8 bytes."
+                    )
+                lines = []
+
+            extracted_bytes += len(page_text.encode("utf-8"))
+            if max_bytes is not None and extracted_bytes > max_bytes:
                 raise ValueError(
                     "Extracted text exceeds the configured per-document limit "
                     f"of {max_bytes} UTF-8 bytes."
                 )
-            lines = []
 
-        extracted_bytes += len(page_text.encode("utf-8"))
-        if max_bytes is not None and extracted_bytes > max_bytes:
-            raise ValueError(
-                "Extracted text exceeds the configured per-document limit "
-                f"of {max_bytes} UTF-8 bytes."
-            )
-        fallback_pages.append(page_text.strip())
-
-        # pypdf enumerates image resources for each page. Resource names are
-        # provenance labels only; they are not assumed unique across the PDF.
-        try:
-            page_images = getattr(page, "images", ())
-            if hasattr(page_images, "items"):
-                image_items = page_images.items()
-            elif isinstance(page_images, (list, tuple)):
-                image_items = tuple(
-                    (f"image-{index}", image)
-                    for index, image in enumerate(page_images, start=1)
-                )
-            else:
-                image_items = ()
-        except Exception as exc:
-            image_items = ()
-            warnings.append(
-                ExtractionWarning(
-                    "pdf.image_enumeration_failed",
-                    f"Could not enumerate PDF images on page {page_index} ({type(exc).__name__}).",
-                    location=f"PDF page {page_index}",
-                )
-            )
-        for image_index, (resource_name, image_file) in enumerate(image_items, start=1):
+            # pypdf enumerates image resources for each page. Resource names are
+            # provenance labels only; they are not assumed unique across the PDF.
             try:
-                image_data = bytes(image_file.data)
-                image_name = str(getattr(image_file, "name", "") or resource_name)
-                suffix = Path(image_name).suffix.lower()
-                media_hint = {
-                    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                    ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff",
-                    ".tiff": "image/tiff", ".webp": "image/webp",
-                }.get(suffix, "")
-                asset = make_image_asset(image_data, media_hint)
-                if len(asset.data) > 16 * 1024 * 1024:
-                    raise ValueError("PDF image exceeds the 16 MiB per-image limit.")
-                if total_image_occurrences >= 5000:
-                    raise ValueError("PDF exceeds the 5,000 image occurrence limit.")
-                total_image_occurrences += 1
-                if asset.asset_id not in assets:
-                    if total_image_bytes + len(asset.data) > 64 * 1024 * 1024:
-                        raise ValueError("PDF exceeds the 64 MiB durable image storage budget.")
-                    assets[asset.asset_id] = asset
-                    total_image_bytes += len(asset.data)
-                page_image_blocks.append(
-                    ImageBlock(
-                        asset_id=asset.asset_id,
-                        media_type=asset.media_type,
-                        source_member=image_name,
-                        location=(
-                            f"PDF page {page_index}, image resource {resource_name} "
-                            f"(resource occurrence {image_index})"
-                        ),
-                        context_text=page_text[:4000].strip(),
-                        page_number=page_index,
+                page_images = getattr(page, "images", ())
+                if hasattr(page_images, "items"):
+                    image_items = tuple(page_images.items())
+                elif isinstance(page_images, (list, tuple)):
+                    image_items = tuple(
+                        (f"image-{index}", image)
+                        for index, image in enumerate(page_images, start=1)
                     )
-                )
+                else:
+                    image_items = ()
             except Exception as exc:
+                image_items = ()
                 warnings.append(
                     ExtractionWarning(
-                        "pdf.image_extraction_failed",
-                        f"Could not extract PDF image {resource_name!r} on page {page_index} ({type(exc).__name__}).",
+                        "pdf.image_enumeration_failed",
+                        f"Could not enumerate PDF images on page {page_index} ({type(exc).__name__}).",
                         location=f"PDF page {page_index}",
                     )
                 )
 
-        if not lines:
-            blocks.extend(page_image_blocks)
-            continue
+            for image_index, (resource_name, image_file) in enumerate(image_items, start=1):
+                try:
+                    image_data = bytes(image_file.data)
+                    if len(image_data) >= 16 * 1024:
+                        page_has_large_image_resource = True
+                    image_name = str(getattr(image_file, "name", "") or resource_name)
+                    suffix = Path(image_name).suffix.lower()
+                    media_hint = {
+                        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                        ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff",
+                        ".tiff": "image/tiff", ".webp": "image/webp",
+                    }.get(suffix, "")
+                    asset = make_image_asset(image_data, media_hint)
+                    if len(asset.data) > 16 * 1024 * 1024:
+                        raise ValueError("PDF image exceeds the 16 MiB per-image limit.")
+                    if total_image_occurrences >= 5000:
+                        raise ValueError("PDF exceeds the 5,000 image occurrence limit.")
+                    total_image_occurrences += 1
+                    if asset.asset_id not in assets:
+                        if total_image_bytes + len(asset.data) > 64 * 1024 * 1024:
+                            raise ValueError("PDF exceeds the 64 MiB durable image storage budget.")
+                        assets[asset.asset_id] = asset
+                        total_image_bytes += len(asset.data)
+                    page_image_blocks.append(
+                        ImageBlock(
+                            asset_id=asset.asset_id,
+                            media_type=asset.media_type,
+                            source_member=image_name,
+                            location=(
+                                f"PDF page {page_index}, image resource {resource_name} "
+                                f"(resource occurrence {image_index})"
+                            ),
+                            context_text=page_text[:4000].strip(),
+                            page_number=page_index,
+                        )
+                    )
+                except Exception as exc:
+                    warnings.append(
+                        ExtractionWarning(
+                            "pdf.image_extraction_failed",
+                            f"Could not extract PDF image {resource_name!r} on page {page_index} ({type(exc).__name__}).",
+                            location=f"PDF page {page_index}",
+                        )
+                    )
 
-        index = 0
-        while index < len(lines):
-            if len(lines[index].cells) < 2:
-                text_lines = [lines[index].plain_text]
-                index += 1
-                while index < len(lines) and len(lines[index].cells) < 2:
-                    text_lines.append(lines[index].plain_text)
-                    index += 1
-                text = "\n".join(part for part in text_lines if part).strip()
-                if text:
-                    blocks.append(TextBlock(text, location=f"PDF page {page_index}", page_number=page_index))
-                continue
-
-            run = [lines[index]]
-            index += 1
-            while index < len(lines) and len(lines[index].cells) >= 2:
-                run.append(lines[index])
-                index += 1
-
-            table = _pdf_run_to_table(run, page_index)
-            if table is not None:
-                blocks.append(table)
-                found_table = True
-            else:
-                text = "\n".join(
-                    line.plain_text for line in run if line.plain_text
-                ).strip()
-                if text:
-                    blocks.append(TextBlock(text, location=f"PDF page {page_index}", page_number=page_index))
-
-        # Page text/table blocks precede its image occurrences. The image's
-        # own page/resource coordinates remain authoritative provenance.
-        blocks.extend(page_image_blocks)
-
-    if not found_table:
-        # Preserve the prior text-only PDF format: exactly one newline between
-        # pages, and no synthetic blank line introduced by block serialization.
-        # PageSpan maps each page within the one legacy text block so canonical
-        # text and its character-offset behaviour remain unchanged.
-        fallback_text_parts: list[str] = []
-        page_spans: list[PageSpan] = []
-        cursor = 0
-        for page_number, page_text in enumerate(fallback_pages, start=1):
-            value = page_text.strip()
-            if not value:
-                continue
-            if fallback_text_parts:
-                cursor += 1
-            start_offset = cursor
-            fallback_text_parts.append(value)
-            cursor += len(value)
-            page_spans.append(
-                PageSpan(
-                    page_number=page_number,
-                    start_offset=start_offset,
-                    end_offset=cursor,
-                    location=f"PDF page {page_number}",
-                )
+            # Textless pages are likely scans. Also OCR pages containing a
+            # substantial image resource even if a short header/footer is native.
+            needs_ocr = ocr_enabled and (
+                len(page_text.strip()) < 100 or page_has_large_image_resource
             )
-        combined = "\n".join(fallback_text_parts).strip()
-        fallback_blocks: list[ExtractionBlock] = []
-        if combined:
-            fallback_blocks.append(TextBlock(combined))
-        fallback_blocks.extend(block for block in blocks if isinstance(block, ImageBlock))
-        return ExtractionResult(
-            tuple(fallback_blocks), tuple(warnings), tuple(assets.values()), tuple(page_spans)
-        ) if fallback_blocks else ExtractionResult(
-            (), tuple(warnings), tuple(assets.values()), tuple(page_spans)
-        )
+            if needs_ocr:
+                if ocr_pages_attempted >= ocr_max_pages:
+                    if not ocr_page_limit_warned:
+                        warnings.append(
+                            ExtractionWarning(
+                                "pdf.ocr_page_limit",
+                                f"PDF OCR stopped after the configured limit of {ocr_max_pages:,} pages.",
+                                location=f"PDF page {page_index}",
+                                severity="error" if not page_text.strip() else "warning",
+                            )
+                        )
+                        ocr_page_limit_warned = True
+                elif not ocr_initialisation_failed:
+                    ocr_pages_attempted += 1
+                    try:
+                        if ocr_session is None:
+                            if ocr_session_factory is None:
+                                from pdf_ocr import PdfOcrSession
+                                session_factory = PdfOcrSession
+                            else:
+                                session_factory = ocr_session_factory
+                            ocr_session = session_factory(
+                                path,
+                                language=ocr_language,
+                                dpi=ocr_dpi,
+                                max_page_pixels=ocr_max_page_pixels,
+                            )
+                        ocr_result = ocr_session.recognize_page(page_index)
+                        recognised_text = str(getattr(ocr_result, "text", "") or "")
+                        additional_text = _pdf_ocr_additional_lines(
+                            page_text, recognised_text
+                        )
+                        if additional_text:
+                            additional_bytes = (
+                                (1 if page_text.strip() else 0)
+                                + len(additional_text.encode("utf-8"))
+                            )
+                            if (
+                                max_bytes is not None
+                                and extracted_bytes + additional_bytes > max_bytes
+                            ):
+                                raise ValueError(
+                                    "OCR text exceeds the configured per-document "
+                                    f"limit of {max_bytes} UTF-8 bytes."
+                                )
+                            extracted_bytes += additional_bytes
+                            confidence = getattr(ocr_result, "mean_confidence", None)
+                            confidence_note = (
+                                f", mean confidence {float(confidence):.2f}"
+                                if isinstance(confidence, (int, float))
+                                and math.isfinite(float(confidence))
+                                else ""
+                            )
+                            engine_name = str(
+                                getattr(ocr_result, "engine", "local OCR engine")
+                                or "local OCR engine"
+                            )
+                            page_ocr_blocks.append(
+                                TextBlock(
+                                    additional_text,
+                                    kind="ocr",
+                                    location=(
+                                        f"PDF page {page_index} (OCR: "
+                                        f"{engine_name}{confidence_note})"
+                                    ),
+                                    page_number=page_index,
+                                )
+                            )
+                            ocr_added_any = True
+                            page_text = (
+                                page_text.strip() + "\n" + additional_text
+                                if page_text.strip()
+                                else additional_text
+                            )
+                        elif not page_text.strip():
+                            warnings.append(
+                                ExtractionWarning(
+                                    "pdf.ocr_no_text",
+                                    f"Local OCR did not recognise readable text on PDF page {page_index}.",
+                                    location=f"PDF page {page_index}",
+                                )
+                            )
+                    except Exception as exc:
+                        if ocr_session is None:
+                            ocr_initialisation_failed = True
+                        warnings.append(
+                            ExtractionWarning(
+                                "pdf.ocr_failed",
+                                f"Could not recover text from PDF page {page_index} using local OCR ({type(exc).__name__}).",
+                                location=f"PDF page {page_index}",
+                                severity="error" if not page_text.strip() else "warning",
+                            )
+                        )
 
-    return ExtractionResult(tuple(blocks), tuple(warnings), tuple(assets.values()))
+            fallback_pages.append(page_text.strip())
+
+            if not lines:
+                # This is also the path for small test doubles. Preserve their
+                # native text if OCR was enabled and another page needs OCR.
+                if ocr_added_any and page_text.strip() and not page_ocr_blocks:
+                    blocks.append(
+                        TextBlock(
+                            page_text.strip(),
+                            location=f"PDF page {page_index}",
+                            page_number=page_index,
+                        )
+                    )
+                blocks.extend(page_ocr_blocks)
+                blocks.extend(page_image_blocks)
+                continue
+
+            index = 0
+            while index < len(lines):
+                if len(lines[index].cells) < 2:
+                    text_lines = [lines[index].plain_text]
+                    index += 1
+                    while index < len(lines) and len(lines[index].cells) < 2:
+                        text_lines.append(lines[index].plain_text)
+                        index += 1
+                    text = "\n".join(part for part in text_lines if part).strip()
+                    if text:
+                        blocks.append(
+                            TextBlock(
+                                text,
+                                location=f"PDF page {page_index}",
+                                page_number=page_index,
+                            )
+                        )
+                    continue
+
+                run = [lines[index]]
+                index += 1
+                while index < len(lines) and len(lines[index].cells) >= 2:
+                    run.append(lines[index])
+                    index += 1
+
+                table = _pdf_run_to_table(run, page_index)
+                if table is not None:
+                    blocks.append(table)
+                    found_table = True
+                else:
+                    text = "\n".join(
+                        line.plain_text for line in run if line.plain_text
+                    ).strip()
+                    if text:
+                        blocks.append(
+                            TextBlock(
+                                text,
+                                location=f"PDF page {page_index}",
+                                page_number=page_index,
+                            )
+                        )
+
+            # OCR supplements native content and does not replace it.
+            blocks.extend(page_ocr_blocks)
+            blocks.extend(page_image_blocks)
+
+        if not found_table and ocr_added_any:
+            # With OCR present, preserve page-specific OCR provenance rather
+            # than flattening it into the legacy single text block.
+            fallback_native_pages = []
+            for page_number, page_text in enumerate(fallback_pages, start=1):
+                if not page_text:
+                    continue
+                has_page_block = any(
+                    isinstance(block, TextBlock) and block.page_number == page_number
+                    for block in blocks
+                )
+                if not has_page_block:
+                    fallback_native_pages.append(
+                        TextBlock(
+                            page_text,
+                            location=f"PDF page {page_number}",
+                            page_number=page_number,
+                        )
+                    )
+            if fallback_native_pages:
+                blocks.extend(fallback_native_pages)
+            return ExtractionResult(
+                tuple(blocks), tuple(warnings), tuple(assets.values())
+            )
+
+        if not found_table:
+            # Preserve the prior text-only PDF format when OCR contributes no
+            # text: exactly one newline between native pages, as before.
+            fallback_text_parts: list[str] = []
+            page_spans: list[PageSpan] = []
+            cursor = 0
+            for page_number, page_text in enumerate(fallback_pages, start=1):
+                value = page_text.strip()
+                if not value:
+                    continue
+                if fallback_text_parts:
+                    cursor += 1
+                start_offset = cursor
+                fallback_text_parts.append(value)
+                cursor += len(value)
+                page_spans.append(
+                    PageSpan(
+                        page_number=page_number,
+                        start_offset=start_offset,
+                        end_offset=cursor,
+                        location=f"PDF page {page_number}",
+                    )
+                )
+            combined = "\n".join(fallback_text_parts).strip()
+            fallback_blocks: list[ExtractionBlock] = []
+            if combined:
+                fallback_blocks.append(TextBlock(combined))
+            fallback_blocks.extend(
+                block for block in blocks if isinstance(block, ImageBlock)
+            )
+            return ExtractionResult(
+                tuple(fallback_blocks), tuple(warnings), tuple(assets.values()), tuple(page_spans)
+            )
+
+        return ExtractionResult(tuple(blocks), tuple(warnings), tuple(assets.values()))
+    finally:
+        if ocr_session is not None:
+            close = getattr(ocr_session, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    # A disposal failure should not hide a useful extraction.
+                    pass
 
 
 
