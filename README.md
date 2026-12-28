@@ -43,10 +43,11 @@ original selectable text. OCR results keep their PDF page number and report
 controlled warnings when a page cannot be recognised.
 
 OCR is local: document pages are not sent to an online recognition service.
-The default route is multilingual (`multi`). Set `ingestion.pdf_ocr.language` to a specific supported code when appropriate.
-to a supported RapidOCR language code, for example `en`, `fr`, `de` or
-`es`. The bundled PP-OCRv6 small model supports a broad set of languages,
-but not every language or writing system; see
+The default language code is `en`. RapidOCR maps this and its other supported
+language codes to the same shared multilingual PP-OCRv6 small model. Set
+`ingestion.pdf_ocr.language` to a supported code such as `fr`, `de` or
+`es` when you want to select a particular language route. The bundled model
+supports a broad set of languages, but not every writing system; see
 [OCR model notices](OCR_MODEL_NOTICES.md) for its coverage and limitations.
 
 The one-file Windows build embeds the pinned OCR model weights in its Python
