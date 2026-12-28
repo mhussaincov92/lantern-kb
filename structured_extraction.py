@@ -1974,7 +1974,10 @@ def extract_pdf(
             for image_index, (resource_name, image_file) in enumerate(image_items, start=1):
                 try:
                     image_data = bytes(image_file.data)
-                    if len(image_data) >= 16 * 1024:
+                    # Even compact scans can contain meaningful text. Keep
+                    # the trigger low so a small image beside a long native
+                    # header is not silently skipped by the OCR fallback.
+                    if len(image_data) >= 4 * 1024:
                         page_has_large_image_resource = True
                     image_name = str(getattr(image_file, "name", "") or resource_name)
                     suffix = Path(image_name).suffix.lower()
