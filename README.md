@@ -142,8 +142,8 @@ Chat transport behavior is kept in the `provider_adapters/` package, separate fr
 
 Built-in chat adapters are:
 
-- `ollama` — OpenAI-compatible `/v1/chat/completions` against Ollama.
-- `ollama_native` — Ollama's native `/api/chat` protocol. Its NDJSON stream is translated into downstream OpenAI-compatible SSE.
+- `ollama` — OpenAI-compatible `/v1/chat/completions` against Ollama. Client-supplied `reasoning_effort` and `reasoning.effort` controls are passed through unchanged for Ollama to resolve according to the selected model.
+- `ollama_native` — Ollama's native `/api/chat` protocol. Its NDJSON stream is translated into downstream OpenAI-compatible SSE; the native `think` setting is passed through when supplied.
 - `openai_compatible` — the standard `/v1/chat/completions` request contract.
 
 Built-in model-discovery adapters are registered separately in `model_discovery_adapters/`:
@@ -684,7 +684,7 @@ Important configuration fields:
 - `upstream.ollama_url` — Ollama embedding endpoint (default `http://127.0.0.1:11434`).
 - `upstream.chat_completions_url` — optional full `/v1/chat/completions` URL for another OpenAI-compatible chat server. Leave blank to use Ollama.
 - `upstream.model_list_url` — optional full model-list URL for that chat server. It may return an OpenAI `data` array or an Ollama `models` array. Leave blank to use Ollama's `/api/tags`.
-- `upstream.embedding_model` and `upstream.default_model` — embedding and default chat models.
+- `upstream.embedding_model` — the embedding model. `upstream.default_model` — optional chat-model fallback (blank by default). When blank, each chat request must supply its own `model`; LanternKB does not silently select an installed model.
 - `retrieval.chunk_size` — chunk length in characters (default 850; maximum 8,192).
 - `retrieval.chunk_step` — distance between chunk starts (default 700; must be from 1 through `chunk_size`).
 - Each document is limited to 100,000 chunks and a 4:1 maximum projected chunk-text expansion ratio. Pathological overlap settings are rejected before allocating the chunk list and its repeated text excerpts.
@@ -694,7 +694,8 @@ Important configuration fields:
 - `process_rss_bytes` is the process's current resident memory; `system_ram_total_bytes` and `system_ram_available_bytes` describe the whole machine. `system_ram_used_percent` is derived from the OS-reported physical RAM figures. These values are observations at the time of the health request, not forecasts or Ollama-only memory estimates.
 - The meaning of `process_private_bytes` is identified by `process_private_bytes_kind`: Windows reports private commit, while Linux reports private resident pages.
 - Other `retrieval` settings control similarity, result count, retries and embedding commit batches.
-- `timeouts` — upstream connection, model-discovery, streaming and embedding timeouts.
+- `timeouts.chat_read_seconds` — maximum idle wait for upstream chat response data (default 600 seconds; increase it for slower CPU-only models as needed). Existing configured timeout values are preserved during migration.
+- Other `timeouts` values control upstream connection, model discovery and embedding requests.
 - `logging.level` — log verbosity.
 
 Retrieval logs record cache generation and similarity threshold, but deliberately

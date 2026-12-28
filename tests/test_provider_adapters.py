@@ -124,8 +124,21 @@ class ProviderAdapterTests(unittest.TestCase):
 
     def test_chat_request_response_and_stream_hooks_are_provider_scoped(self):
         adapter = provider_adapters.get_adapter("ollama")
-        payload = {"model": "model-a", "messages": [{"role": "user", "content": "Hi"}]}
+        payload = {
+            "model": "model-a",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "reasoning_effort": "none",
+        }
         self.assertEqual(adapter.prepare_chat_payload(payload), payload)
+
+        native = provider_adapters.get_adapter("ollama_native")
+        native_payload = native.prepare_chat_payload({
+            "model": "model-a",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "stream": False,
+            "think": False,
+        })
+        self.assertIs(native_payload["think"], False)
         self.assertEqual(adapter.normalise_chat_response({"choices": []}), {"choices": []})
         event = ["data: {\"choices\":[]}"]
         self.assertEqual(adapter.translate_stream_event(event), event)

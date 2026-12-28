@@ -141,7 +141,7 @@ DEFAULT_CONFIG = {
         "chat_completions_url": "",
         "model_list_url": "",
         "embedding_model": "nomic-embed-text",
-        "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
+        "default_model": "",
     },
     # Provider integrations are modular. The core chat API remains available
     # when an optional adapter module is disabled.
@@ -199,7 +199,7 @@ DEFAULT_CONFIG = {
     },
     "timeouts": {
         "connect_seconds": 10,
-        "chat_read_seconds": 180,
+        "chat_read_seconds": 600,
         "model_list_cache_seconds": 10,
         "model_list_seconds": 10,
         "query_embedding_seconds": 60,
@@ -1393,13 +1393,11 @@ DEFAULT_MODEL = _setting(
     "upstream",
     "default_model",
     "DEFAULT_MODEL",
-    "huihui_ai/gemma-4-abliterated:E4b-qat",
+    "",
     str,
 ).strip()
 if not EMBED_MODEL:
     raise RuntimeError("upstream.embedding_model must not be empty.")
-if not DEFAULT_MODEL:
-    raise RuntimeError("upstream.default_model must not be empty.")
 def _validated_chunk_settings(chunk_size: int, chunk_step: int) -> tuple[int, int]:
     """Bound one embedding input and prevent chunk steps from skipping text."""
     if not 1 <= chunk_size <= 8192:
@@ -1609,7 +1607,7 @@ OLLAMA_CONNECT_TIMEOUT = max(
     0.1, _setting("timeouts", "connect_seconds", "OLLAMA_CONNECT_TIMEOUT", 10, float)
 )
 OLLAMA_READ_TIMEOUT = max(
-    1.0, _setting("timeouts", "chat_read_seconds", "OLLAMA_READ_TIMEOUT", 180, float)
+    1.0, _setting("timeouts", "chat_read_seconds", "OLLAMA_READ_TIMEOUT", 600, float)
 )
 MODEL_LIST_CACHE_TTL = max(
     0.0,
@@ -8146,6 +8144,14 @@ async def _chat_completions_response(request: Request):
 
     raw_requested_model = body.get("model")
     if raw_requested_model in (None, ""):
+        if not DEFAULT_MODEL:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "'model' is required because no upstream.default_model "
+                    "fallback is configured."
+                ),
+            )
         requested_model = DEFAULT_MODEL
     elif isinstance(raw_requested_model, str) and raw_requested_model.strip():
         requested_model = raw_requested_model.strip()

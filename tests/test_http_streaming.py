@@ -290,6 +290,7 @@ class UpstreamStreamingTests(unittest.TestCase):
                             json={
                                 "model": "example-model-kb",
                                 "stream": False,
+                                "reasoning_effort": "none",
                                 "messages": [{"role": "user", "content": "hello"}],
                             },
                         )
@@ -298,7 +299,63 @@ class UpstreamStreamingTests(unittest.TestCase):
                 sent = json.loads(transport.request.content)
                 self.assertEqual(sent["model"], "example-model")
                 self.assertFalse(sent["stream"])
+                self.assertEqual(sent["reasoning_effort"], "none")
                 self.assertTrue(stream.closed)
+
+        asyncio.run(run())
+
+    def test_chat_without_model_or_fallback_returns_actionable_400(self):
+        async def run():
+            transport = _SingleResponseTransport(200, _BytesStream(b"{}"))
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                retrieval = AsyncMock(return_value=("", None))
+                with patch.object(kb, "DEFAULT_MODEL", ""), patch.object(
+                    kb, "retrieve_async", new=retrieval
+                ):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("no upstream.default_model fallback", response.json()["detail"])
+            retrieval.assert_not_awaited()
+            self.assertFalse(hasattr(transport, "request"))
+
+        asyncio.run(run())
+
+    def test_chat_uses_configured_model_fallback_when_client_omits_model(self):
+        async def run():
+            response_body = b'{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"ok"}}]}'
+            transport = _SingleResponseTransport(200, _BytesStream(response_body))
+            async with httpx.AsyncClient(transport=transport) as upstream:
+                kb.app.state.ollama_client = upstream
+                inbound = httpx.ASGITransport(app=kb.app)
+                with patch.object(kb, "DEFAULT_MODEL", "configured-fallback"), patch.object(
+                    kb, "retrieve_async", new=AsyncMock(return_value=("", None))
+                ), patch.object(
+                    kb, "CHAT_COMPLETIONS_URL", "http://compatible.test/v1/chat/completions"
+                ):
+                    async with httpx.AsyncClient(
+                        transport=inbound, base_url="http://proxy.test"
+                    ) as client:
+                        response = await client.post(
+                            "/v1/chat/completions",
+                            json={
+                                "stream": False,
+                                "messages": [{"role": "user", "content": "hello"}],
+                            },
+                        )
+            self.assertEqual(response.status_code, 200)
+            sent = json.loads(transport.request.content)
+            self.assertEqual(sent["model"], "configured-fallback")
 
         asyncio.run(run())
 

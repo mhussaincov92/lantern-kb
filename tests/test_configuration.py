@@ -706,6 +706,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
                         "documents_directory", "DOCS_DIR", "docs", Path(temporary)
                     )
 
+    def test_default_chat_model_is_optional_and_explicit_fallback_is_preserved(self):
+        defaults = kb._merge_config_defaults({})
+        self.assertEqual(defaults["upstream"]["default_model"], "")
+        self.assertEqual(defaults["timeouts"]["chat_read_seconds"], 600)
+
+        configured = kb._merge_config_defaults(
+            {"upstream": {"default_model": "chosen-model"}}
+        )
+        self.assertEqual(configured["upstream"]["default_model"], "chosen-model")
+
     def test_first_run_creates_default_config(self):
         with tempfile.TemporaryDirectory() as temporary:
             config_path = Path(temporary) / "lantern_kb.json"
@@ -717,6 +727,8 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(created["server"]["port"], 8080)
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
             self.assertEqual(created["server"]["max_concurrent_chats"], 2)
+            self.assertEqual(created["upstream"]["default_model"], "")
+            self.assertEqual(created["timeouts"]["chat_read_seconds"], 600)
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["ingestion"]["max_extracted_text_bytes"], 64 * 1024 * 1024)
             self.assertEqual(created["retrieval"]["max_cache_mb"], 512)

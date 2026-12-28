@@ -40,7 +40,7 @@
     "chat_completions_url": "",
     "model_list_url": "",
     "embedding_model": "nomic-embed-text",
-    "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat"
+    "default_model": ""
   },
   "retrieval": {
     "chunk_size": 850,
@@ -54,7 +54,7 @@
   },
   "timeouts": {
     "connect_seconds": 10,
-    "chat_read_seconds": 180,
+    "chat_read_seconds": 600,
     "model_list_cache_seconds": 10,
     "model_list_seconds": 10,
     "query_embedding_seconds": 60,
