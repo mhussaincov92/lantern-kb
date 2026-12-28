@@ -5666,6 +5666,19 @@ def import_documents(
 
                 extraction = extract_file_result(path)
                 image_extraction_warnings += len(extraction.warnings)
+                for warning in extraction.warnings[:10]:
+                    log.warning(
+                        "Extraction warning for %s [%s]: %s",
+                        path.name,
+                        warning.code,
+                        warning.message,
+                    )
+                if len(extraction.warnings) > 10:
+                    log.warning(
+                        "Additional extraction warnings for %s were omitted from this log entry (%d total).",
+                        path.name,
+                        len(extraction.warnings),
+                    )
                 extracted, block_spans, image_spans = (
                     structured_extraction.serialize_extraction_with_block_spans(
                         extraction,
