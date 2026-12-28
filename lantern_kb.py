@@ -120,7 +120,7 @@ DEFAULT_CONFIG = {
         "file_stability_check_seconds": 0.5,
         "pdf_ocr": {
             "enabled": True,
-            "language": "en",
+            "language": "multi",
             "dpi": 220,
             "max_page_pixels": 12_000_000,
             "max_pages": 2_000,
@@ -1731,7 +1731,7 @@ def _pdf_ocr_settings(config: dict | None = None) -> tuple[bool, str, int, int, 
     )
 
     language_raw = os.getenv(
-        "LANTERN_KB_PDF_OCR_LANGUAGE", nested.get("language", "en")
+        "LANTERN_KB_PDF_OCR_LANGUAGE", nested.get("language", "multi")
     )
     if (
         not isinstance(language_raw, str)
