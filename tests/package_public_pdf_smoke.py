@@ -64,7 +64,7 @@ SAMPLES = (
             "Health and Wellbeing",
             "School of Sanctuary",
         ),
-        "unique_marker": "School of Sanctuary",
+        "unique_marker": "School of Sanctuary concepts will be taught and promoted within the PSHE curriculum",
         "minimum_pages": 2,
     },
     {
