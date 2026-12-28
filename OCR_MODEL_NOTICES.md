@@ -40,13 +40,17 @@ Croatian, Hungarian, Indonesian, Icelandic, Kurdish, Latin, Luxembourgish,
 Lithuanian, Latvian, Maori, Malay, Maltese, Dutch, Norwegian, Occitan, Polish,
 Portuguese, Quechua, Romansh, Romanian, Serbian Latin, Slovak, Slovenian,
 Albanian, Swedish, Swahili, Tagalog, Turkish, Uzbek and Vietnamese. Language
-codes are selected through LanternKB's PDF OCR configuration.
+LanternKB defaults to RapidOCR's `multi` route, which selects the
+shared multilingual PP-OCRv6 model. A specific supported language code can
+still be selected through LanternKB's PDF OCR configuration when desired.
 
 This is broad multilingual coverage, not a claim that every language or
-writing system is supported. Other scripts, including languages that need
-right-to-left processing, may require an additional model and runtime
-dependency before they can be enabled. OCR quality also depends on scan
-quality, page rotation, layout, font size and handwriting.
+writing system is supported. RapidOCR lists separate recognition routes for
+additional scripts such as Korean, Thai, Greek, Arabic, Cyrillic, Devanagari,
+Tamil and Telugu; those additional model files are not part of this compact
+three-model bundle. Arabic also needs RapidOCR's RTL extra dependencies.
+OCR quality depends on scan quality, page rotation, layout, font size and
+handwriting.
 
 ## Model licensing and attribution
 
