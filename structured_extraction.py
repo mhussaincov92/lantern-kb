@@ -2117,9 +2117,9 @@ def extract_pdf(
             fallback_pages.append(page_text.strip())
 
             if not lines:
-                # This is also the path for small test doubles. Preserve their
-                # native text if OCR was enabled and another page needs OCR.
-                if ocr_added_any and page_text.strip() and not page_ocr_blocks:
+                # Test doubles and pages without coordinate-bearing native text
+                # still retain their selectable text when OCR supplements a scan.
+                if page_text.strip() and not page_ocr_blocks:
                     blocks.append(
                         TextBlock(
                             page_text.strip(),
@@ -2127,6 +2127,19 @@ def extract_pdf(
                             page_number=page_index,
                         )
                     )
+                elif page_text.strip() and page_ocr_blocks:
+                    native_part = page_text.strip()
+                    for ocr_block in page_ocr_blocks:
+                        if native_part.endswith(ocr_block.text):
+                            native_part = native_part[:-len(ocr_block.text)].rstrip()
+                    if native_part:
+                        blocks.append(
+                            TextBlock(
+                                native_part,
+                                location=f"PDF page {page_index}",
+                                page_number=page_index,
+                            )
+                        )
                 blocks.extend(page_ocr_blocks)
                 blocks.extend(page_image_blocks)
                 continue
@@ -2177,30 +2190,6 @@ def extract_pdf(
             blocks.extend(page_ocr_blocks)
             blocks.extend(page_image_blocks)
 
-        if not found_table and ocr_added_any:
-            # With OCR present, preserve page-specific OCR provenance rather
-            # than flattening it into the legacy single text block.
-            fallback_native_pages = []
-            for page_number, page_text in enumerate(fallback_pages, start=1):
-                if not page_text:
-                    continue
-                has_page_block = any(
-                    isinstance(block, TextBlock) and block.page_number == page_number
-                    for block in blocks
-                )
-                if not has_page_block:
-                    fallback_native_pages.append(
-                        TextBlock(
-                            page_text,
-                            location=f"PDF page {page_number}",
-                            page_number=page_number,
-                        )
-                    )
-            if fallback_native_pages:
-                blocks.extend(fallback_native_pages)
-            return ExtractionResult(
-                tuple(blocks), tuple(warnings), tuple(assets.values())
-            )
 
         if not found_table:
             # Preserve the prior text-only PDF format when OCR contributes no
