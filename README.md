@@ -643,7 +643,9 @@ do not include the user's search query text.
 
 ## Regression tests
 
-Run the offline cache lifecycle tests from the repository root:
+See [TESTING.md](TESTING.md) for the component coverage map and the separate Python, provider-matrix, and packaged-Windows verification gates.
+
+Run the complete offline regression suite from the repository root:
 
 ```powershell
 uv run python -m unittest discover -s tests -v

@@ -92,6 +92,63 @@ class AdapterResponseContractTests(unittest.TestCase):
                 with self.assertRaises(adapter_validation.AdapterContractViolation):
                     adapter_validation.validate_chat_response_payload(invalid)
 
+    def test_chat_response_requires_non_empty_choices_and_object_tool_calls(self):
+        empty_choices = {
+            "id": "chatcmpl-empty",
+            "object": "chat.completion",
+            "choices": [],
+        }
+        with self.assertRaisesRegex(
+            adapter_validation.AdapterContractViolation,
+            "non-empty list",
+        ):
+            adapter_validation.validate_chat_response_payload(empty_choices)
+
+        malformed_tool_calls = {
+            "id": "chatcmpl-tool",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "tool_calls": [None],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        }
+        with self.assertRaisesRegex(
+            adapter_validation.AdapterContractViolation,
+            "tool call 0 must be an object",
+        ):
+            adapter_validation.validate_chat_response_payload(malformed_tool_calls)
+
+        valid_tool_call = {
+            "id": "chatcmpl-tool",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "type": "function",
+                                "function": {"name": "lookup", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+        }
+        self.assertEqual(
+            adapter_validation.validate_chat_response_payload(valid_tool_call),
+            valid_tool_call,
+        )
+
     def test_stream_contract_requires_dict_state_and_safe_single_lines(self):
         state = {}
         self.assertIs(adapter_validation.validate_stream_state(state), state)

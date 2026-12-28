@@ -85,9 +85,9 @@ def validate_chat_response_payload(value: Any) -> dict[str, Any]:
     """Validate the normalised non-streaming OpenAI Chat Completion envelope."""
     payload = require_json_object(value, "Chat completion response")
     choices = payload.get("choices")
-    if not isinstance(choices, list):
+    if not isinstance(choices, list) or not choices:
         raise AdapterContractViolation(
-            "Chat completion response choices must be a list."
+            "Chat completion response choices must be a non-empty list."
         )
     for index, choice in enumerate(choices):
         if not isinstance(choice, Mapping):
@@ -111,10 +111,16 @@ def validate_chat_response_payload(value: Any) -> dict[str, Any]:
                 f"Chat completion choice {index} content must be a string or null."
             )
         tool_calls = message.get("tool_calls")
-        if tool_calls is not None and not isinstance(tool_calls, list):
-            raise AdapterContractViolation(
-                f"Chat completion choice {index} tool_calls must be a list."
-            )
+        if tool_calls is not None:
+            if not isinstance(tool_calls, list):
+                raise AdapterContractViolation(
+                    f"Chat completion choice {index} tool_calls must be a list."
+                )
+            for tool_index, tool_call in enumerate(tool_calls):
+                if not isinstance(tool_call, Mapping):
+                    raise AdapterContractViolation(
+                        f"Chat completion choice {index} tool call {tool_index} must be an object."
+                    )
         if "content" not in message and not tool_calls:
             raise AdapterContractViolation(
                 f"Chat completion choice {index} message must contain content or tool_calls."

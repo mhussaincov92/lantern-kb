@@ -285,6 +285,103 @@ class RowAwareChunkingTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(stored["extracted_text"], legacy_text)
 
+    def test_non_integer_table_offsets_fall_back_to_one_indivisible_document_chunk(self):
+        table = self.table(row_count=12)
+        document_id, canonical, _table_text, _rows, source = self.add_table_document(table)
+        with kb.database() as db:
+            db.execute(
+                "UPDATE source_blocks SET start_offset = ? WHERE source_path = ?",
+                ("not-an-offset", str(source.resolve())),
+            )
+
+        specs = self.specs_for(document_id, canonical)
+
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0].start_offset, 0)
+        self.assertEqual(specs[0].end_offset, len(canonical))
+        self.assertEqual(canonical[specs[0].start_offset:specs[0].end_offset], canonical)
+        self.assertEqual(specs[0].chunk_context, "")
+
+    def test_malformed_section_metadata_falls_back_without_losing_table_text(self):
+        table = self.table(row_count=12)
+        document_id, canonical, _table_text, _rows, source = self.add_table_document(table)
+        with kb.database() as db:
+            db.execute(
+                "UPDATE source_blocks SET section_path_json = ? WHERE source_path = ?",
+                ("{malformed-json", str(source.resolve())),
+            )
+
+        specs = self.specs_for(document_id, canonical)
+
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0].start_offset, 0)
+        self.assertEqual(specs[0].end_offset, len(canonical))
+        self.assertEqual(canonical[specs[0].start_offset:specs[0].end_offset], canonical)
+        self.assertEqual(specs[0].chunk_context, "")
+
+    def test_overlapping_source_table_blocks_fall_back_to_one_indivisible_chunk(self):
+        table = self.table(row_count=12)
+        document_id, canonical, _table_text, _rows, source = self.add_table_document(table)
+        source_path = str(source.resolve())
+        with kb.database() as db:
+            original = db.execute(
+                """
+                SELECT start_offset, end_offset, page_number, section_path_json,
+                       location, block_json
+                FROM source_blocks WHERE source_path = ? AND block_index = 0
+                """,
+                (source_path,),
+            ).fetchone()
+            db.execute(
+                """
+                INSERT INTO source_blocks(
+                    source_path, block_index, block_type, start_offset, end_offset,
+                    page_number, section_path_json, location, block_json
+                ) VALUES (?, 1, 'table', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    source_path, int(original[0]) + 1, original[1], original[2],
+                    original[3], "overlapping duplicate range", original[5],
+                ),
+            )
+
+        specs = self.specs_for(document_id, canonical)
+
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0].start_offset, 0)
+        self.assertEqual(specs[0].end_offset, len(canonical))
+        self.assertEqual(canonical[specs[0].start_offset:specs[0].end_offset], canonical)
+        self.assertEqual(specs[0].chunk_context, "")
+
+    def test_table_context_larger_than_safe_repetition_limit_is_rejected_without_truncation(self):
+        caption = "Large source caption " + (
+            "c" * (kb.MAX_TABLE_CHUNK_CONTEXT_CHARS + 1)
+        )
+        table = self.table(row_count=2, caption=caption)
+        document_id, canonical, _table_text, _rows, _source = self.add_table_document(table)
+        kb.CHUNK_SIZE = 120
+
+        with self.assertRaisesRegex(ValueError, "too large to repeat safely"):
+            self.specs_for(document_id, canonical)
+
+    def test_repeated_table_context_expansion_limit_is_enforced(self):
+        caption = "Repeated source context " + ("x" * 1400)
+        table = self.table(row_count=48, caption=caption)
+        document_id, canonical, _table_text, _rows, _source = self.add_table_document(table)
+        kb.CHUNK_SIZE = 150
+
+        with self.assertRaisesRegex(ValueError, "expansion limit"):
+            self.specs_for(document_id, canonical)
+
+    def test_row_aware_chunk_count_limit_is_enforced(self):
+        table = self.table(row_count=8)
+        document_id, canonical, _table_text, _rows, _source = self.add_table_document(table)
+        kb.CHUNK_SIZE = 120
+
+        with patch.object(kb, "MAX_CHUNKS_PER_DOCUMENT", 2):
+            with self.assertRaisesRegex(ValueError, "more than 2 chunks"):
+                self.specs_for(document_id, canonical)
+
     def test_small_table_stays_as_one_real_canonical_range(self):
         table = self.table(row_count=2, merged_cells=((1, 0, 2, 1),))
         document_id, canonical, table_text, _rows, _source = self.add_table_document(table)

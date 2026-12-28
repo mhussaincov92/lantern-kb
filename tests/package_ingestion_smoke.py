@@ -388,6 +388,10 @@ def main() -> int:
                     raise AssertionError("EPUB chapter/metadata was not stored in SQLite")
 
                 with sqlite3.connect(database_path) as db:
+                    # Later assertions access chunk fields by column name.
+                    # sqlite3 returns tuples by default, so opt into named rows
+                    # before executing any queries on this connection.
+                    db.row_factory = sqlite3.Row
                     image_assets = db.execute(
                         "SELECT content_hash, media_type, byte_size, data FROM image_assets ORDER BY content_hash"
                     ).fetchall()

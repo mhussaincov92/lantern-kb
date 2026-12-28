@@ -1,0 +1,58 @@
+# Lantern-KB test suite
+
+This document maps the automated checks to the parts of Lantern-KB they protect. The suite is deliberately offline-first: core tests use temporary folders, temporary SQLite databases, deterministic fake embedding endpoints, and mocked HTTP transports. They must not use the live Acer installation or its knowledge database.
+
+## Run the complete Python suite
+
+From the repository root on a machine with the development dependencies installed:
+
+```powershell
+uv sync
+uv run python -m unittest discover -s tests -v
+```
+
+This discovers every `test_*.py` module under `tests/`. A focused test command uses the same runner with a filename pattern, for example:
+
+```powershell
+uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
+```
+
+## Component coverage map
+
+| Component | Main regression suites |
+|---|---|
+| Shared adapter registration and runtime contracts | `test_adapter_registration_contracts.py`, `test_adapter_response_contracts.py` |
+| Chat providers and native Ollama protocol | `test_provider_adapters.py`, `test_native_pipeline_adapters.py`, `test_http_streaming.py` |
+| Model discovery and catalogue fallback | `test_model_discovery_adapters.py`, `test_provider_combination_matrix.py`, `test_http_streaming.py` |
+| Embedding providers and persistent identity | `test_native_pipeline_adapters.py`, `test_embedding_identity.py`, `test_provider_combination_matrix.py` |
+| Reranking and reciprocal-rank fusion | `test_reranking_adapters.py`, `test_retrieval_fusion.py`, `test_hybrid_retrieval.py` |
+| Semantic cache, chunk replacement and restart recovery | `test_cache_generation.py`, `test_retrieval_index.py`, `test_row_aware_chunking.py` |
+| SQLite structural metadata and source provenance | `test_sqlite_structural_metadata.py`, `test_image_ingestion.py` |
+| DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
+| Original image assets and occurrence provenance | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
+| Configuration, migrations and process locking | `test_configuration.py`, `test_cache_generation.py` |
+| Scheduled scans, integrity checks and compaction | `test_automatic_maintenance.py` |
+| HTTP authentication, request bounds and stream lifecycle | `test_authentication.py`, `test_request_size_limit.py`, `test_http_streaming.py` |
+| Logging privacy and memory telemetry | `test_logging_security.py`, `test_memory_telemetry.py` |
+| Acer host acceptance probe | `test_acer_acceptance_probe.py` |
+
+The nine-case provider pairwise matrix is run together by the full Python suite. GitHub Actions also executes each selected matrix case as a separate job before the packaged Windows job.
+
+## Windows executable gates
+
+Source-mode unit tests do not certify the one-file executable. The Windows package workflow separately:
+
+1. Builds `dist/LanternKB.exe` with PyInstaller.
+2. Runs `tests/package_integration_smoke.py` against an isolated temporary work directory. This exercises process startup, health, controlled embeddings, PDF/DOCX import, active-request shutdown, SQLite integrity, backup, restore and restart.
+3. Runs `tests/package_ingestion_smoke.py dist/LanternKB.exe`. This checks the frozen executable against PDF, DOCX, HTML, CSV, Markdown, EPUB and image fixtures, including row-aware DOCX chunks, persisted source metadata and image occurrences.
+4. Runs `tests/package_upgrade_safety_smoke.ps1` to verify that an executable update preserves user configuration, databases, sidecars, backups, source documents and logs.
+
+The package tests must use disposable temporary directories and databases. Never point them at the user's configured knowledge store. A successful x64 hosted-runner build is Windows x64 evidence; it is not native Windows ARM64 certification.
+
+## Isolation and reporting rules
+
+- Keep ordinary unit tests deterministic and network-free. Tests that need HTTP should use `httpx.MockTransport`, a local loopback stub, or another controlled fixture.
+- Use a disposable SQLite database for every persistence, migration, backup, cache and chunk-rebuild test.
+- Keep missing-source and failed-ingestion tests focused on the preservation invariant: already imported knowledge must remain available.
+- Report Python unit tests, provider matrix jobs and packaged-executable gates separately. Do not infer a package pass from green unit tests.
+- Do not rerun or dispatch GitHub Actions merely to gather another result without the repository owner's explicit instruction.

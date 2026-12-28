@@ -3764,8 +3764,37 @@ def _source_table_chunk_descriptors(
     by_interval: dict[tuple[int, int], dict[str, object]] = {}
     invalid_table_metadata = False
     for row in rows:
-        start = int(row["start_offset"])
-        end = int(row["end_offset"])
+        try:
+            start = int(row["start_offset"])
+            end = int(row["end_offset"])
+            raw_section_path = json.loads(row["section_path_json"] or "[]")
+            if not isinstance(raw_section_path, list) or any(
+                not isinstance(item, str) for item in raw_section_path
+            ):
+                raise ValueError("Stored section path must be a JSON list of strings.")
+            section_path = tuple(raw_section_path)
+            page_number = row["page_number"]
+            if page_number is not None:
+                if isinstance(page_number, bool):
+                    raise ValueError("Stored source page must be a positive integer.")
+                page_number = int(page_number)
+                if page_number < 1:
+                    raise ValueError("Stored source page must be a positive integer.")
+        except (
+            TypeError,
+            ValueError,
+            OverflowError,
+            UnicodeError,
+            json.JSONDecodeError,
+        ):
+            invalid_table_metadata = True
+            log.warning(
+                "Invalid table metadata for doc=%d source=%s block=%d; "
+                "the document will be kept as one indivisible chunk.",
+                document_id, row["source_path"], row["block_index"],
+            )
+            continue
+
         if start < 0 or end <= start or end > len(extracted_text):
             invalid_table_metadata = True
             log.warning(
@@ -3776,10 +3805,6 @@ def _source_table_chunk_descriptors(
             continue
 
         canonical_block = extracted_text[start:end]
-        section_path = tuple(
-            str(item) for item in json.loads(row["section_path_json"] or "[]")
-        )
-        page_number = row["page_number"]
         location = str(row["location"] or "")
         source_identity = str(row["source_identity"] or row["source_path"])
         source_label = source_identity.replace("\\", "/").rsplit("/", 1)[-1]
