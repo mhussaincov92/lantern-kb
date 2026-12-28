@@ -126,6 +126,26 @@ class PdfOcrFallbackTests(unittest.TestCase):
             for warning in result.warnings
         ))
 
+    def test_small_embedded_scan_triggers_ocr_beside_long_native_text(self):
+        image = SimpleNamespace(data=b"x" * (8 * 1024), name="small-scan.bin")
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="Small scanned annotation recovered.",
+                mean_confidence=0.87,
+                engine="fake-ocr",
+            )
+        })
+        native_text = "A long selectable introduction remains untouched. " * 5
+        result, _calls = self._extract(
+            [self._page(native_text, images={"/Im0": image})],
+            session,
+        )
+
+        self.assertEqual(session.pages_seen, [1])
+        text = extraction.serialize_extraction(result)
+        self.assertIn("A long selectable introduction remains untouched.", text)
+        self.assertIn("Small scanned annotation recovered.", text)
+
     def test_native_text_page_is_not_sent_to_ocr(self):
         native_text = "Selectable text is already available on this page. " * 4
         session = FakeOcrSession()
