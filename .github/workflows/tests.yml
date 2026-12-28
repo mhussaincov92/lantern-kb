@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feature/local-pdf-ocr
     paths-ignore:
       - "*.md"
       - "**/*.md"
@@ -15,9 +16,9 @@ on:
       - "**/*.md"
   workflow_dispatch:
 
-# Feature-branch pushes stay quiet. Pull requests into main run the focused
-# Windows regression suite; the full provider matrix and package build run on
-# main or by deliberate manual dispatch. Newer runs cancel superseded work.
+# The PDF OCR feature branch gets its focused tests and frozen-EXE smoke build.
+# Other feature-branch pushes stay quiet. The provider matrix remains reserved
+# for main/manual runs. Newer runs cancel superseded work.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -58,6 +59,12 @@ jobs:
           uv run python -m unittest discover -s tests -p "test_pdf_safety.py" -v
           uv run python -m unittest discover -s tests -p "test_image_ingestion.py" -v
           uv run python -m unittest discover -s tests -p "test_document_ingestion.py" -v
+
+      - name: Run focused PDF OCR fallback tests
+        run: uv run python -m unittest discover -s tests -p "test_pdf_ocr.py" -v
+
+      - name: Run focused in-memory OCR model bundle tests
+        run: uv run python -m unittest discover -s tests -p "test_ocr_model_bundle.py" -v
 
       - name: Run offline regression tests
         run: uv run python -m unittest discover -s tests -v
