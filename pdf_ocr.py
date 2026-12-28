@@ -3,6 +3,9 @@
 PDF text extraction remains native-first. This module is only used for pages
 that need OCR. It deliberately avoids OCR visualisation helpers, font downloads,
 temporary image files, and cloud services.
+
+Frozen builds embed the three verified ONNX models in Python bytecode and pass
+their bytes directly to ONNX Runtime. No standalone model files are extracted.
 """
 
 from __future__ import annotations
@@ -19,6 +22,12 @@ DEFAULT_MAX_PAGE_PIXELS = 12_000_000
 ENGINE_NAME = "RapidOCR"
 _ENGINE_LOCK = threading.RLock()
 
+_MODEL_COMPONENTS = {
+    "Det": "PP-OCRv6_det_small.onnx",
+    "Cls": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+    "Rec": "PP-OCRv6_rec_small.onnx",
+}
+
 
 @dataclass(frozen=True)
 class OcrPageResult:
@@ -29,16 +38,75 @@ class OcrPageResult:
     engine: str = ENGINE_NAME
 
 
-@lru_cache(maxsize=4)
-def _load_rapid_ocr(language: str):
-    """Load one local RapidOCR model set per language.
+def _load_embedded_model_bytes() -> dict[str, bytes] | None:
+    """Return the build-generated in-memory model bundle, when present.
 
-    RapidOCR 3.10 packages its default small detection, orientation and
-    recognition models inside the wheel. The selected PP-OCRv6 small routes
-    include English and avoid first-run model downloads.
+    The bundle is a generated Python module in the PyInstaller PYZ archive.
+    Importing that module reads model bytes from the executable's code archive;
+    it does not unpack ONNX files into the temporary application directory.
+    A normal editable Python installation can instead use the model files
+    already supplied by the RapidOCR wheel.
     """
     try:
-        import onnxruntime  # noqa: F401 - fail early with a useful diagnostic
+        from lantern_kb_ocr_models import load_models
+    except ModuleNotFoundError as exc:
+        if exc.name != "lantern_kb_ocr_models":
+            raise
+        return None
+
+    models = load_models()
+    missing = [name for name in _MODEL_COMPONENTS.values() if name not in models]
+    if missing:
+        raise RuntimeError(
+            "The embedded PDF OCR model bundle is incomplete: "
+            + ", ".join(missing)
+        )
+    if any(not isinstance(models[name], bytes) or not models[name] for name in _MODEL_COMPONENTS.values()):
+        raise RuntimeError("The embedded PDF OCR model bundle contains invalid data.")
+    return models
+
+
+def _create_in_memory_rapid_ocr(RapidOCR, onnxruntime, language, model_bytes):
+    """Create RapidOCR using ONNX Runtime sessions from embedded model bytes."""
+    try:
+        from omegaconf import flag_override, open_dict
+
+        engine = RapidOCR(
+            params={
+                "Det.lang_type": language,
+                "Det.model_type": "small",
+                "Det.ocr_version": "PP-OCRv6",
+                "Rec.lang_type": language,
+                "Rec.model_type": "small",
+                "Rec.ocr_version": "PP-OCRv6",
+            }
+        )
+
+        # RapidOCR's ONNX adapter officially accepts an existing
+        # onnxruntime.InferenceSession through each component's "session"
+        # setting. ONNX Runtime accepts serialized model bytes directly.
+        with flag_override(engine.cfg, "allow_objects", True):
+            for component, model_name in _MODEL_COMPONENTS.items():
+                session = onnxruntime.InferenceSession(
+                    model_bytes[model_name],
+                    providers=["CPUExecutionProvider"],
+                )
+                component_cfg = getattr(engine.cfg, component)
+                with open_dict(component_cfg):
+                    component_cfg.session = session
+
+        return engine
+    except Exception as exc:
+        raise RuntimeError(
+            "Local PDF OCR could not initialise its embedded in-memory models."
+        ) from exc
+
+
+@lru_cache(maxsize=4)
+def _load_rapid_ocr(language: str):
+    """Load one local RapidOCR model set per language without network access."""
+    try:
+        import onnxruntime
         import rapidocr
         from rapidocr import RapidOCR
     except Exception as exc:  # pragma: no cover - depends on installed runtime
@@ -47,21 +115,26 @@ def _load_rapid_ocr(language: str):
             "could not be loaded."
         ) from exc
 
-    # Do not allow RapidOCR's model resolver to fetch model files at runtime.
-    # The wheel and PyInstaller build must contain these files; a missing model
-    # is a packaging error, not a reason to make an outbound network request.
+    # Frozen builds provide this module from the executable's Python archive.
+    # Each session receives model bytes directly; no model file is written.
+    embedded_models = _load_embedded_model_bytes()
+    if embedded_models is not None:
+        return _create_in_memory_rapid_ocr(
+            RapidOCR, onnxruntime, language, embedded_models
+        )
+
+    # Editable Python installs use the three model files supplied by the
+    # RapidOCR wheel. Missing files are a setup error, never a reason to fetch
+    # model data from the internet at application runtime.
     model_root = Path(rapidocr.__file__).resolve().parent / "models"
-    required_models = (
-        "PP-OCRv6_det_small.onnx",
-        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
-        "PP-OCRv6_rec_small.onnx",
-    )
-    missing = [name for name in required_models if not (model_root / name).is_file()]
+    missing = [
+        name for name in _MODEL_COMPONENTS.values()
+        if not (model_root / name).is_file()
+    ]
     if missing:
         raise RuntimeError(
-            "Local PDF OCR is unavailable because bundled model files are missing: "
-            + ", ".join(missing)
-            + ". No model download was attempted."
+            "Local PDF OCR is unavailable because its installed model files "
+            "are missing: " + ", ".join(missing) + ". No model download was attempted."
         )
 
     try:
@@ -78,7 +151,7 @@ def _load_rapid_ocr(language: str):
         )
     except Exception as exc:  # pragma: no cover - packaged model/runtime failure
         raise RuntimeError(
-            "Local PDF OCR could not initialise its bundled recognition models."
+            "Local PDF OCR could not initialise its installed recognition models."
         ) from exc
 
 
