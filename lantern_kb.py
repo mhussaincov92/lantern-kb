@@ -67,6 +67,7 @@ import provider_adapters
 import reranking_adapters
 import model_discovery_adapters
 import embedding_adapters
+import pdf_adapters
 from docx import Document
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -108,6 +109,17 @@ DEFAULT_CONFIG = {
     "ingestion": {
         "max_file_bytes": 64 * 1024 * 1024,
         "max_extracted_text_bytes": 64 * 1024 * 1024,
+        # Native PDF layout and OCR are independent stages. OCR remains off
+        # until a local/offline OCR adapter is explicitly registered and selected.
+        "pdf_layout_adapter": "pdfplumber",
+        "pdf_ocr": {
+            "enabled": False,
+            "adapter": "",
+            "language": "en",
+            "dpi": 220,
+            "max_page_pixels": 12_000_000,
+            "max_pages": 2_000,
+        },
         # CSV has no standard header marker. Default to positional rows; users
         # may explicitly opt in when their CSV files have a first-row header.
         "csv_header_mode": "none",
@@ -3159,7 +3171,108 @@ def _extract_epub_text(path: Path) -> str:
     )
 
 
+
 PDF_MAX_PAGES = 10_000
+
+# Bump these when the corresponding PDF pipeline logic changes independently
+# of the installed adapter package version. These revisions are PDF-only.
+PDF_LAYOUT_PROFILE_REVISION = 1
+PDF_OCR_PROFILE_REVISION = 1
+
+
+def _pdf_pipeline_settings() -> dict[str, object]:
+    """Resolve native layout and optional offline OCR adapters independently."""
+    ingestion = CONFIG.get("ingestion", {})
+    if not isinstance(ingestion, dict):
+        raise RuntimeError("Configuration section 'ingestion' must be an object.")
+
+    layout_id = os.getenv(
+        "LANTERN_KB_PDF_LAYOUT_ADAPTER",
+        ingestion.get("pdf_layout_adapter", "pdfplumber"),
+    )
+    if not isinstance(layout_id, str) or not layout_id.strip():
+        raise RuntimeError("ingestion.pdf_layout_adapter must be a non-empty adapter ID.")
+    try:
+        layout_adapter = pdf_adapters.get_layout_adapter(layout_id)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"Invalid ingestion.pdf_layout_adapter: {exc}") from exc
+
+    ocr_settings = ingestion.get("pdf_ocr", {})
+    if not isinstance(ocr_settings, dict):
+        raise RuntimeError("ingestion.pdf_ocr must be an object.")
+    enabled_raw = os.getenv(
+        "LANTERN_KB_PDF_OCR_ENABLED",
+        ocr_settings.get("enabled", False),
+    )
+    ocr_enabled = _parse_boolean_value(
+        enabled_raw, "ingestion.pdf_ocr.enabled (LANTERN_KB_PDF_OCR_ENABLED)"
+    )
+    ocr_adapter_id = os.getenv(
+        "LANTERN_KB_PDF_OCR_ADAPTER",
+        ocr_settings.get("adapter", ""),
+    )
+    if not isinstance(ocr_adapter_id, str):
+        raise RuntimeError("ingestion.pdf_ocr.adapter must be a string.")
+    ocr_adapter = None
+    if ocr_enabled:
+        if not ocr_adapter_id.strip():
+            raise RuntimeError(
+                "PDF OCR is enabled but no ingestion.pdf_ocr.adapter was selected."
+            )
+        try:
+            ocr_adapter = pdf_adapters.get_ocr_adapter(ocr_adapter_id)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid ingestion.pdf_ocr.adapter: {exc}") from exc
+
+    language = os.getenv(
+        "LANTERN_KB_PDF_OCR_LANGUAGE",
+        ocr_settings.get("language", "en"),
+    )
+    if not isinstance(language, str) or not language.strip() or len(language) > 24:
+        raise RuntimeError("ingestion.pdf_ocr.language must be a non-empty short language code.")
+
+    def bounded_integer(key: str, env_name: str, default: int, minimum: int, maximum: int) -> int:
+        raw = os.getenv(env_name, ocr_settings.get(key, default))
+        if isinstance(raw, bool):
+            raise RuntimeError(f"ingestion.pdf_ocr.{key} must be an integer.")
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"ingestion.pdf_ocr.{key} must be an integer.") from exc
+        if not minimum <= value <= maximum:
+            raise RuntimeError(
+                f"ingestion.pdf_ocr.{key} must be between {minimum} and {maximum}."
+            )
+        return value
+
+    return {
+        "layout_id": layout_id.strip().casefold(),
+        "layout_adapter": layout_adapter,
+        "ocr_enabled": ocr_enabled,
+        "ocr_adapter_id": ocr_adapter_id.strip().casefold(),
+        "ocr_adapter": ocr_adapter,
+        "ocr_language": language.strip().lower(),
+        "ocr_dpi": bounded_integer("dpi", "LANTERN_KB_PDF_OCR_DPI", 220, 96, 300),
+        "ocr_max_page_pixels": bounded_integer(
+            "max_page_pixels", "LANTERN_KB_PDF_OCR_MAX_PAGE_PIXELS",
+            12_000_000, 1_000_000, 20_000_000,
+        ),
+        "ocr_max_pages": bounded_integer(
+            "max_pages", "LANTERN_KB_PDF_OCR_MAX_PAGES", 2_000, 1, 10_000
+        ),
+    }
+
+
+_PDF_PIPELINE_SETTINGS = _pdf_pipeline_settings()
+PDF_LAYOUT_ADAPTER_ID = str(_PDF_PIPELINE_SETTINGS["layout_id"])
+PDF_LAYOUT_ADAPTER = _PDF_PIPELINE_SETTINGS["layout_adapter"]
+PDF_OCR_ENABLED = bool(_PDF_PIPELINE_SETTINGS["ocr_enabled"])
+PDF_OCR_ADAPTER_ID = str(_PDF_PIPELINE_SETTINGS["ocr_adapter_id"])
+PDF_OCR_ADAPTER = _PDF_PIPELINE_SETTINGS["ocr_adapter"]
+PDF_OCR_LANGUAGE = str(_PDF_PIPELINE_SETTINGS["ocr_language"])
+PDF_OCR_DPI = int(_PDF_PIPELINE_SETTINGS["ocr_dpi"])
+PDF_OCR_MAX_PAGE_PIXELS = int(_PDF_PIPELINE_SETTINGS["ocr_max_page_pixels"])
+PDF_OCR_MAX_PAGES = int(_PDF_PIPELINE_SETTINGS["ocr_max_pages"])
 
 DOCX_ARCHIVE_MAX_MEMBERS = 10_000
 DOCX_ARCHIVE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
@@ -3224,8 +3337,8 @@ MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
 EXTRACTION_PROFILE_REVISION = 1
 
 
-def extraction_profile_fingerprint() -> str:
-    """Return a stable SHA-256 identity for every output-affecting extractor input."""
+def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
+    """Return a stable extractor identity, scoped to affected source formats."""
     profile = {
         "profile_format": 1,
         "implementation_revision": EXTRACTION_PROFILE_REVISION,
@@ -3246,6 +3359,27 @@ def extraction_profile_fingerprint() -> str:
         "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
         "max_image_occurrences_per_document": MAX_IMAGE_OCCURRENCES_PER_DOCUMENT,
     }
+    # PDF table/OCR policy changes affect PDFs only. Keep the profile of
+    # DOCX/HTML/CSV/Markdown/plain-text files byte-for-byte stable so a new
+    # PDF layout engine does not cause needless corpus-wide re-extraction.
+    if str(source_extension or "").casefold() == ".pdf":
+        profile["pdf_pipeline"] = {
+            "layout_profile_revision": PDF_LAYOUT_PROFILE_REVISION,
+            "ocr_profile_revision": PDF_OCR_PROFILE_REVISION,
+            "layout_adapter": PDF_LAYOUT_ADAPTER_ID,
+            "layout_adapter_version": str(
+                getattr(PDF_LAYOUT_ADAPTER, "adapter_version", "unknown")
+            ),
+            "ocr_enabled": PDF_OCR_ENABLED,
+            "ocr_adapter": PDF_OCR_ADAPTER_ID,
+            "ocr_adapter_version": str(
+                getattr(PDF_OCR_ADAPTER, "adapter_version", "disabled")
+            ),
+            "ocr_language": PDF_OCR_LANGUAGE,
+            "ocr_dpi": PDF_OCR_DPI,
+            "ocr_max_page_pixels": PDF_OCR_MAX_PAGE_PIXELS,
+            "ocr_max_pages": PDF_OCR_MAX_PAGES,
+        }
     encoded = json.dumps(
         profile, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
@@ -3425,6 +3559,13 @@ def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
             max_pages=PDF_MAX_PAGES,
             max_bytes=MAX_EXTRACTED_TEXT_BYTES,
             reader_factory=PdfReader,
+            layout_adapter=PDF_LAYOUT_ADAPTER,
+            ocr_adapter=PDF_OCR_ADAPTER,
+            ocr_enabled=PDF_OCR_ENABLED,
+            ocr_language=PDF_OCR_LANGUAGE,
+            ocr_dpi=PDF_OCR_DPI,
+            ocr_max_page_pixels=PDF_OCR_MAX_PAGE_PIXELS,
+            ocr_max_pages=PDF_OCR_MAX_PAGES,
         )
     elif extension == ".docx":
         _validate_docx_archive(path)
@@ -5416,8 +5557,6 @@ def import_documents(
     filename_warning_files = 0
     filename_warning_samples: list[tuple[int, str, tuple[str, ...]]] = []
 
-    profile_fingerprint = extraction_profile_fingerprint()
-
     # Keep each discovered path paired with the exact root that authorised it.
     # This preserves the per-root containment check below and prevents a path
     # from a second configured folder being rejected against the first root.
@@ -5532,6 +5671,9 @@ def import_documents(
                     )
                     continue
                 source_path = str(resolved_path)
+                profile_fingerprint = extraction_profile_fingerprint(
+                    path.suffix.lower()
+                )
 
                 if not force:
                     previous = db.execute(

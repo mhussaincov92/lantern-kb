@@ -108,6 +108,69 @@ def create_searchable_pdf(path: Path, text: str) -> None:
     stream = DecodedStreamObject()
     stream.set_data("\n".join(commands).encode("ascii"))
     page[NameObject("/Contents")] = writer._add_object(stream)
+
+    # A second page exercises the default pdfplumber layout adapter in the
+    # frozen executable, independently of the legacy aligned-row heuristic.
+    table_page = writer.add_blank_page(width=612, height=792)
+    table_font = DictionaryObject()
+    table_font.update({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    table_fonts = DictionaryObject()
+    table_fonts[NameObject("/F1")] = writer._add_object(table_font)
+    table_resources = DictionaryObject()
+    table_resources[NameObject("/Font")] = table_fonts
+    table_page[NameObject("/Resources")] = table_resources
+
+    table_commands = []
+
+    def add_table_text(value: str, x: int, y: int) -> None:
+        escaped = value.replace("\\\\", "\\\\\\\\").replace("(", "\\\\(").replace(")", "\\\\)")
+        table_commands.append(f"BT /F1 10 Tf {x} {y} Td ({escaped}) Tj ET")
+
+    add_table_text("Packaged PDF paragraph before the table.", 40, 750)
+    add_table_text("We would like our children", 48, 684)
+    add_table_text("to:", 48, 668)
+    add_table_text("We would like our parents and", 224, 684)
+    add_table_text("carers to:", 224, 668)
+    add_table_text("We would like our governors and", 400, 684)
+    add_table_text("teaching community to:", 400, 668)
+    for y, row in zip(
+        (620, 556, 492),
+        (
+            (
+                "~ Develop a love of learning!",
+                "~ Support a love of learning!",
+                "~ Instil a love of learning!",
+            ),
+            (
+                "~ Feel safe and secure",
+                "~ Feel valued as partners",
+                "~ Be committed to their profession",
+            ),
+            (
+                "~ Become independent learners",
+                "~ Support their child's learning",
+                "~ Be approachable and positive",
+            ),
+        ),
+    ):
+        for x, value in zip((48, 224, 400), row):
+            add_table_text(value, x, y)
+
+    table_commands.append("q 0.7 w")
+    for x in (40, 216, 392, 568):
+        table_commands.append(f"{x} 340 m {x} 700 l S")
+    for y in (700, 636, 572, 508, 444, 380, 340):
+        table_commands.append(f"40 {y} m 568 {y} l S")
+    table_commands.append("Q")
+    add_table_text("Packaged PDF paragraph after the table.", 40, 300)
+
+    table_stream = DecodedStreamObject()
+    table_stream.set_data("\n".join(table_commands).encode("ascii"))
+    table_page[NameObject("/Contents")] = writer._add_object(table_stream)
     with path.open("wb") as handle:
         writer.write(handle)
 
@@ -180,6 +243,9 @@ def main() -> int:
 
     pdf_text = "Frozen executable PDF ingestion retained this sentence."
     pdf_table_text = '"Column 1"="Apples" | "Column 2"="12"'
+    pdf_three_column_heading = "We would like our parents and carers to:"
+    pdf_three_column_before = "Packaged PDF paragraph before the table."
+    pdf_three_column_after = "Packaged PDF paragraph after the table."
     docx_text = "Frozen executable DOCX ingestion retained this sentence."
     html_text = "Frozen executable HTML ingestion retained this sentence."
     csv_table_text = '"Column 1"="Apples" | "Column 2"="12"'
@@ -353,7 +419,19 @@ def main() -> int:
                 if pdf_text not in pdf_stored:
                     raise AssertionError("PDF text was not stored in SQLite")
                 if pdf_table_text not in pdf_stored:
-                    raise AssertionError(f"Native PDF table rows were not extracted: {pdf_stored}")
+                    raise AssertionError(f"Legacy native PDF table rows were not extracted: {pdf_stored}")
+                for expected_pdf_fragment in (
+                    pdf_three_column_heading,
+                    pdf_three_column_before,
+                    pdf_three_column_after,
+                    "~ Support a love of learning!",
+                ):
+                    if expected_pdf_fragment not in pdf_stored:
+                        raise AssertionError(
+                            "Packaged native PDF table layout lost a wrapped cell or "
+                            f"surrounding paragraph: {expected_pdf_fragment!r}; "
+                            f"extracted_text={pdf_stored}"
+                        )
                 docx_stored = stored.get("packaged-reference.docx", "")
                 expected_docx_fragments = (
                     docx_text,

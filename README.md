@@ -285,6 +285,9 @@ disposable installation first; the Windows CI package suite includes a
 preservation test for the updater. Keep the timestamped backups until the
 updated service passes health and retrieval checks.
 
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the native PDF
+table adapter's direct and transitive dependency licence notices.
+
 ## Import and search
 
 The default document source is `docs/`. Add further folders by listing them in
@@ -325,7 +328,7 @@ Put supported documents in each configured source folder:
 
 - `.txt`, `.log`, `.json`
 - `.md` — Markdown text and pipe tables with a valid header-separator row; table-like text inside fenced code blocks is left alone
-- `.pdf` — native text, conservative detection of repeated aligned text rows as tables, and embedded image resources with page provenance; scanned-page OCR is not included
+- `.pdf` — native text and page/resource image provenance, plus cell-aware extraction of ruled tables through the selectable `pdfplumber` layout adapter; `pypdf_legacy` remains available as a fallback/compatibility choice
 - `.docx` — paragraphs, tables and embedded pictures; only explicitly marked table-header rows are treated as headers
 - `.csv` — quoted records, embedded newlines, ragged rows and empty cells are retained positionally
 - `.html`, `.htm` — readable text and semantic tables, including captions, explicit header rows, and row/column spans
@@ -348,14 +351,71 @@ explicitly in `lantern_kb.json`:
 ```
 
 The equivalent environment override is `LANTERN_KB_CSV_HEADER_MODE=first_row`.
+The equivalent environment override is `LANTERN_KB_CSV_HEADER_MODE=first_row`.
 The accepted values are `none` and `first_row`.
+
+### Native PDF layout and optional OCR
+
+Native PDF table layout and OCR are separate, independently selectable stages.
+The default `ingestion.pdf_layout_adapter` is `pdfplumber`, which uses the
+PDF's drawn lines and rectangles to identify table cells. It preserves blank
+cell positions and joins visual line wraps within a cell using spaces. Text
+outside a detected table remains in page reading order. PDF table rows remain
+positional: the adapter does not guess which row is a header.
+
+The previous aligned-row detector remains selectable as
+`ingestion.pdf_layout_adapter: "pypdf_legacy"`, or through
+`LANTERN_KB_PDF_LAYOUT_ADAPTER=pypdf_legacy`. If the selected layout adapter
+cannot open a PDF or fails on a page, pypdf's native text path and its legacy
+aligned-row heuristic remain available; the failure is recorded as a typed
+extraction warning. The extraction-profile fingerprint records PDF layout
+settings only for PDF sources, so changing the PDF adapter does not cause
+unrelated DOCX, HTML, CSV, Markdown or text files to be re-extracted.
+
+OCR is an independent optional stage, not a replacement for table layout.
+It is disabled by default and is intended for local/offline OCR adapters. The
+adapter contract is already present for the separately developed
+`pdf_ocr.PdfOcrSession` runtime; the `rapidocr` bridge is lazy and does not
+load OCR packages while OCR is disabled. Enabling it requires that the
+corresponding local OCR runtime and model resources are present in the build.
+Without them, OCR reports a warning and native text remains available.
+
+Example configuration for a build that includes the local OCR runtime:
+
+```json
+{
+  "ingestion": {
+    "pdf_layout_adapter": "pdfplumber",
+    "pdf_ocr": {
+      "enabled": true,
+      "adapter": "rapidocr",
+      "language": "en",
+      "dpi": 220,
+      "max_page_pixels": 12000000,
+      "max_pages": 2000
+    }
+  }
+}
+```
+
+The corresponding environment overrides are
+`LANTERN_KB_PDF_LAYOUT_ADAPTER`,
+`LANTERN_KB_PDF_OCR_ENABLED`,
+`LANTERN_KB_PDF_OCR_ADAPTER`,
+`LANTERN_KB_PDF_OCR_LANGUAGE`,
+`LANTERN_KB_PDF_OCR_DPI`,
+`LANTERN_KB_PDF_OCR_MAX_PAGE_PIXELS`, and
+`LANTERN_KB_PDF_OCR_MAX_PAGES`. OCR page count, DPI and rendered-pixel
+limits are validated before use. The shared pipeline suppresses reflowed or
+near-identical OCR sentences already present in native text, while retaining
+genuinely additional sentences and page/engine/confidence provenance.
 
 For HTML, a `thead` section or `th` cells provide source-confirmed header
 semantics. Markdown tables need the formal pipe-table separator row. DOCX
-requires its explicit table-header marker. Native PDF text positioning can
-identify repeated, aligned cells, but an ordinary PDF does not usually mark
-which row is a header; PDF rows therefore remain positional rather than having
-a guessed first row promoted to column names.
+requires its explicit table-header marker. Native PDF layout can recover cell
+boundaries and wrapped cell contents, but an ordinary PDF does not usually
+mark which row is a header; PDF rows therefore remain positional rather than
+having a guessed first row promoted to column names.
 
 Every serializer retains empty cells and does not shift later values to fill
 gaps. Merged HTML cells keep explicit empty continuation positions and report
@@ -406,14 +466,14 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 ## Important storage behaviour
 
 - Extracted text, embeddings and original image bytes are stored in SQLite. Chunk records store offsets into the one saved copy of each document's text, avoiding duplicated overlapping chunk text.
-- Row-aware table chunking is being developed on `feature/native-pipeline-adapters`. For table passages, `chunks.start_offset` and `end_offset` still identify one real, contiguous slice of the canonical `documents.extracted_text`; repeated table headers, captions, section/page provenance and merged-cell context are stored separately in `chunks.chunk_context`. The combined passage used by embeddings and keyword search is the context, followed by two newline characters, followed by that canonical source slice. Plain prose retains character-window chunking.
+- Row-aware table chunking is implemented and verified on `feature/native-pipeline-adapters` (Windows run #454). For table passages, `chunks.start_offset` and `end_offset` still identify one real, contiguous slice of the canonical `documents.extracted_text`; repeated table headers, captions, section/page provenance and merged-cell context are stored separately in `chunks.chunk_context`. The combined passage used by embeddings and keyword search is the context, followed by two newline characters, followed by that canonical source slice. Plain prose retains character-window chunking.
 - Chunk layout is explicitly versioned: version 1 is the existing character-window layout; version 2 is the row-aware table layout. Large tables are grouped by complete consecutive rows. An oversized individual row is kept intact rather than silently shortened. If safe limits or embedding validation prevent a complete replacement, the staged candidate is discarded and the previous chunk/embedding/keyword records are retained.
 - When separate source files deduplicate to the same canonical document and table range, row-aware context keeps the distinct source filenames and their section/page details together. The full source paths and complete provenance remain in the separate Priority 3 source records in SQLite.
 - Original image bytes are stored once in `image_assets`, keyed by their SHA-256 content hash. Each appearance is stored separately in `image_occurrences`, linked to the durable document and image asset with its source path/member, block position, serialized-text offsets, section, alt text, caption and nearby context.
 - Repeated uses of the same binary image share one asset record but retain separate occurrence records. A reused EPUB illustration can therefore belong to more than one chapter without losing either chapter relationship.
 - Images imported from DOCX retain paragraph/table-cell or header/footer provenance; EPUB images retain chapter and XHTML-member provenance; PDF images retain page and image-resource provenance. PDF association is page/resource-level rather than a guaranteed physical-coordinate or caption match.
 - Each image is limited to 16 MiB, a document is limited to 64 MiB of unique stored image bytes and 5,000 image occurrences. Unsupported or over-limit images are reported as extraction warnings rather than causing text extraction to be discarded.
-- The original image BLOB is preserved; image OCR, visual descriptions and vision-model embeddings are separate future capabilities. SVG is stored as an image asset, not executed as document code.
+- The original image BLOB is preserved; the optional PDF OCR stage is separate from native table layout and remains disabled unless a local OCR runtime is installed and explicitly selected. Visual descriptions and vision-model embeddings remain separate capabilities. SVG is stored as an image asset, not executed as document code.
 - SQLite retains the imported extracted text, image BLOBs, occurrence metadata, chunk metadata and embeddings. After a successful import, the original file is not needed for searching or retrieving an already-imported image; deleting or moving it does not remove that knowledge.
 - If the SQLite database is lost while the original source documents are still available, point `document_directories` (or legacy `documents_directory`) at those files, initialise a fresh database, and run `/reindex` to rebuild the knowledge store and embeddings.
 - If the original source documents are lost or erased, SQLite remains the source of truth for everything already imported. Do not clear, recreate, or overwrite the database merely because the source folder is missing.

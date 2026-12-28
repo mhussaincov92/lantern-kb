@@ -29,7 +29,7 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | Retrieval ranking metrics and evaluation comparisons | `test_retrieval_evaluation.py`, `test_hybrid_retrieval.py`, `tools/retrieval_eval.py` |
 | Semantic cache, chunk replacement and restart recovery | `test_cache_generation.py`, `test_retrieval_index.py`, `test_row_aware_chunking.py` |
 | SQLite structural metadata and source provenance | `test_sqlite_structural_metadata.py`, `test_image_ingestion.py` |
-| DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
+| DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_pdf_adapters.py`, `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
 | Original image assets and occurrence provenance | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
 | Configuration, migrations and process locking | `test_configuration.py`, `test_cache_generation.py` |
 | Scheduled scans, integrity checks and compaction | `test_automatic_maintenance.py` |
@@ -45,10 +45,24 @@ Source-mode unit tests do not certify the one-file executable. The Windows packa
 
 1. Builds `dist/LanternKB.exe` with PyInstaller.
 2. Runs `tests/package_integration_smoke.py` against an isolated temporary work directory. This exercises process startup, health, controlled embeddings, PDF/DOCX import, active-request shutdown, SQLite integrity, backup, restore and restart.
-3. Runs `tests/package_ingestion_smoke.py dist/LanternKB.exe`. This checks the frozen executable against PDF, DOCX, HTML, CSV, Markdown, EPUB and image fixtures, including row-aware DOCX chunks, persisted source metadata and image occurrences.
+3. Runs `tests/package_ingestion_smoke.py dist/LanternKB.exe`. This checks the frozen executable against PDF, DOCX, HTML, CSV, Markdown, EPUB and image fixtures, including the selectable native PDF layout adapter on a ruled three-column PDF, the legacy aligned-row fallback, row-aware DOCX chunks, persisted source metadata and image occurrences.
 4. Runs `tests/package_upgrade_safety_smoke.ps1` to verify that an executable update preserves user configuration, databases, sidecars, backups, source documents and logs.
 
 The package tests must use disposable temporary directories and databases. Never point them at the user's configured knowledge store. A successful x64 hosted-runner build is Windows x64 evidence; it is not native Windows ARM64 certification.
+
+Focused PDF adapter tests can be run independently:
+
+```powershell
+uv run python -m unittest discover -s tests -p "test_pdf_adapters.py" -v
+uv run python -m unittest discover -s tests -p "test_structured_extraction.py" -v
+```
+
+The PDF adapter suite exercises the native `pdfplumber` layout path, the
+selectable `pypdf_legacy` path, table-cell normalization, reading order,
+failure fallback, independent layout/OCR registries, the future RapidOCR
+session bridge, and shared native/OCR duplicate suppression. The packaged
+ingestion smoke includes a deterministic ruled three-column PDF fixture so
+the PyInstaller build is tested independently of the public Parkgate URLs.
 
 ## Isolation and reporting rules
 
