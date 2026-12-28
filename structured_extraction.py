@@ -2191,6 +2191,13 @@ def extract_pdf(
             blocks.extend(page_image_blocks)
 
 
+        if not found_table and ocr_added_any:
+            # Retain one-based page provenance and the distinction between
+            # native text and OCR-supplemented text when OCR has contributed.
+            return ExtractionResult(
+                tuple(blocks), tuple(warnings), tuple(assets.values())
+            )
+
         if not found_table:
             # Preserve the prior text-only PDF format when OCR contributes no
             # text: exactly one newline between native pages, as before.
