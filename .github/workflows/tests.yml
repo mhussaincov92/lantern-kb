@@ -156,6 +156,9 @@ jobs:
       - name: Verify bundled local OCR in the packaged Windows executable
         run: uv run python tests/package_ocr_smoke.py dist/LanternKB.exe
 
+      - name: Verify official Parkgate Coventry PDFs in the packaged Windows executable
+        run: uv run python tests/package_public_pdf_smoke.py dist/LanternKB.exe
+
       - name: Verify safe executable update preserves all user data
         shell: pwsh
         run: |
