@@ -343,7 +343,7 @@ def main() -> int:
                 )
 
             marker = normalise(sample["unique_marker"])
-                    marker_count = extracted_normalised.count(marker)
+            marker_count = extracted_normalised.count(marker)
             if marker_count != 1:
                 raise AssertionError(
                     f"{filename} contains a duplicated or missing unique marker "
