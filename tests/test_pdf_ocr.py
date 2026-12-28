@@ -146,6 +146,32 @@ class PdfOcrFallbackTests(unittest.TestCase):
         self.assertIn("A long selectable introduction remains untouched.", text)
         self.assertIn("Small scanned annotation recovered.", text)
 
+    def test_pdf_image_does_not_duplicate_the_page_native_text(self):
+        native_text = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        image = SimpleNamespace(
+            data=b"\\x89PNG\\r\\n\\x1a\\n" + b"test-image-bytes",
+            name="school-logo.png",
+        )
+        session = FakeOcrSession()
+        result, _calls = self._extract(
+            [self._page(native_text, images={"/Im0": image})],
+            session,
+        )
+
+        serialised = extraction.serialize_extraction(result)
+        self.assertEqual(serialised.count(native_text), 1)
+        self.assertNotIn("Nearby source text:", serialised)
+        image_blocks = [
+            block for block in result.blocks
+            if isinstance(block, extraction.ImageBlock)
+        ]
+        self.assertEqual(len(image_blocks), 1)
+        self.assertEqual(image_blocks[0].context_text, "")
+        self.assertEqual(image_blocks[0].page_number, 1)
+
     def test_native_text_page_is_not_sent_to_ocr(self):
         native_text = "Selectable text is already available on this page. " * 4
         session = FakeOcrSession()
