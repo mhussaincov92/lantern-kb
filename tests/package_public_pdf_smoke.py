@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -356,9 +357,21 @@ def main() -> int:
             marker = normalise(sample["unique_marker"])
             marker_count = extracted_normalised.count(marker)
             if marker_count != 1:
+                marker_tokens = sample["unique_marker"].split()
+                marker_pattern = re.compile(
+                    r"(?<![A-Za-z0-9])"
+                    + r"[^A-Za-z0-9]+".join(re.escape(token) for token in marker_tokens)
+                    + r"(?![A-Za-z0-9])",
+                    flags=re.IGNORECASE,
+                )
+                contexts = [
+                    extracted[max(0, match.start() - 180):match.end() + 180]
+                    for match in marker_pattern.finditer(extracted)
+                ]
                 raise AssertionError(
                     f"{filename} contains a duplicated or missing unique marker "
-                    f"{sample['unique_marker']!r}: count={marker_count}"
+                    f"{sample['unique_marker']!r}: count={marker_count}. "
+                    f"Occurrence contexts: {contexts!r}"
                 )
 
             blocks = block_data.get(filename, [])
