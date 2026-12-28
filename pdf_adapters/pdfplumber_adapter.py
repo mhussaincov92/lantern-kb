@@ -6,7 +6,14 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 import re
 
-from .base import PdfLayoutAdapter, PdfLayoutSession, PdfPageLayout, PdfTableRegion
+from .base import (
+    PdfLayoutAdapter,
+    PdfLayoutSession,
+    PdfPageLayout,
+    PdfTableRegion,
+    PdfTextFragment,
+    PdfTextLine,
+)
 
 
 try:
@@ -54,8 +61,92 @@ class PdfPlumberSession(PdfLayoutSession):
             if len(detected) > 128:
                 raise ValueError("PDF page exceeds the 128-table layout limit.")
 
+            # pdfplumber supplies character-level page coordinates. These
+            # are authoritative for removing table text from surrounding prose;
+            # pypdf visitor coordinates can be missing for individual fragments.
+            text_lines: list[PdfTextLine] = []
+            text_line_bytes = 0
+            for raw_line in page.extract_text_lines(return_chars=True):
+                fragments = []
+                raw_characters = [
+                    character
+                    for character in (raw_line.get("chars") or ())
+                    if str(character.get("text") or "")
+                ]
+                line_text = str(raw_line.get("text") or "")
+                compact_line_text = "".join(
+                    character for character in line_text if not character.isspace()
+                )
+                compact_character_text = "".join(
+                    str(character.get("text") or "")
+                    for character in raw_characters
+                )
+                # pdfplumber's chars omit whitespace even though its line text
+                # includes it. Align the two representations to retain explicit
+                # word spaces after table-cell filtering.
+                if compact_line_text == compact_character_text:
+                    aligned = []
+                    raw_index = 0
+                    pending_space = False
+                    for value in line_text:
+                        if value.isspace():
+                            pending_space = True
+                            continue
+                        character = raw_characters[raw_index]
+                        raw_index += 1
+                        aligned.append((character, pending_space))
+                        pending_space = False
+                else:
+                    # Fallback for unusual ligatures/normalisation differences:
+                    # preserve spacing from the physical gap between glyphs.
+                    aligned = []
+                    previous = None
+                    for character in raw_characters:
+                        gap = (
+                            float(character["x0"]) - float(previous["x1"])
+                            if previous is not None
+                            else 0.0
+                        )
+                        previous_height = (
+                            float(previous["bottom"]) - float(previous["top"])
+                            if previous is not None
+                            else 0.0
+                        )
+                        current_height = float(character["bottom"]) - float(character["top"])
+                        threshold = max(
+                            0.8,
+                            min(previous_height, current_height) * 0.20,
+                        )
+                        aligned.append((character, gap > threshold))
+                        previous = character
+
+                for character, space_before in aligned:
+                    value = str(character.get("text") or "")
+                    fragments.append(
+                        PdfTextFragment(
+                            text=value,
+                            bbox=(
+                                float(character["x0"]),
+                                float(character["top"]),
+                                float(character["x1"]),
+                                float(character["bottom"]),
+                            ),
+                            space_before=space_before,
+                        )
+                    )
+                if line_text and fragments:
+                    text_line_bytes += len(line_text.encode("utf-8"))
+                    text_lines.append(
+                        PdfTextLine(text=line_text, fragments=tuple(fragments))
+                    )
+
+            if max_text_bytes is not None and text_line_bytes > max_text_bytes:
+                raise ValueError(
+                    "PDF positioned text exceeds the remaining extracted-text byte budget."
+                )
+
             regions: list[PdfTableRegion] = []
-            total_bytes = 0
+            table_bytes = 0
             for table in detected:
                 rows = table.extract(x_tolerance=3, y_tolerance=3)
                 if not rows:
@@ -76,13 +167,11 @@ class PdfPlumberSession(PdfLayoutSession):
                     continue
                 if column_count > 256 or len(normalised_rows) > 20_000:
                     raise ValueError("PDF table exceeds the bounded row/column layout limits.")
-                total_bytes += sum(
+                table_bytes += sum(
                     len(cell.encode("utf-8"))
                     for row in normalised_rows
                     for cell in row
                 )
-                if max_text_bytes is not None and total_bytes > max_text_bytes:
-                    raise ValueError("PDF table layout exceeds the remaining extracted-text byte budget.")
                 regions.append(
                     PdfTableRegion(
                         rows=tuple(normalised_rows),
@@ -91,9 +180,14 @@ class PdfPlumberSession(PdfLayoutSession):
                 )
 
             regions.sort(key=lambda item: (item.bbox[1], item.bbox[0], item.bbox[3], item.bbox[2]))
+            if max_text_bytes is not None and table_bytes > max_text_bytes:
+                raise ValueError(
+                    "PDF table layout exceeds the remaining extracted-text byte budget."
+                )
             return PdfPageLayout(
                 page_number=page_number,
                 tables=tuple(regions),
+                text_lines=tuple(text_lines),
                 width=float(page.width),
                 height=float(page.height),
             )

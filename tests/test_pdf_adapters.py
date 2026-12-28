@@ -99,6 +99,53 @@ def write_ruled_three_column_pdf(path: Path) -> None:
         writer.write(handle)
 
 
+def write_ruled_five_column_pdf(path: Path) -> None:
+    """Create the benchmark's seven-row, five-column native vector table."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject()
+    font.update({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    fonts = DictionaryObject()
+    fonts[NameObject("/F1")] = writer._add_object(font)
+    resources = DictionaryObject()
+    resources[NameObject("/Font")] = fonts
+    page[NameObject("/Resources")] = resources
+    commands = []
+    def text(value: str, x: int, y: int) -> None:
+        escaped = value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        commands.append(f"BT /F1 10 Tf {x} {y} Td ({escaped}) Tj ET")
+    text("SHIFT LOG - NATIVE PDF TABLE", 40, 755)
+    text("Selectable text positioned above a vector-ruled table.", 40, 738)
+    rows = (
+        ("Ref", "Area", "Target", "Window", "Required action"),
+        ("NB-04", "Pump 2", "18.0 C", "06:45-07:15", "Manual verify"),
+        ("NB-05", "Pump 3", "18.5 C", "07:15-07:45", "Auto hold"),
+        ("NB-06", "Valve 11", "0.075 MPa", "07:45-08:00", "Witness"),
+        ("NB-07", "Bay O5", "1,084.60 L", "08:00-08:20", "Supervisor"),
+        ("NB-08", "Bay 05", "-0.75 kPa", "08:20-08:35", "Escalate"),
+        ("NB-09", "Store I", "0.750 L", "08:35-08:50", "Record only"),
+    )
+    columns = (48, 128, 258, 363, 463)
+    row_y = (680, 625, 570, 515, 460, 405, 350)
+    for y, row in zip(row_y, rows):
+        for x, value in zip(columns, row):
+            text(value, x, y)
+    commands.append("q 0.7 w")
+    for x in (40, 120, 250, 355, 455, 572):
+        commands.append(f"{x} 325 m {x} 710 l S")
+    for y in (710, 655, 600, 545, 490, 435, 380, 325):
+        commands.append(f"40 {y} m 572 {y} l S")
+    commands.append("Q")
+    text("Selectable text positioned below the table.", 40, 280)
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(commands).encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
 class _BrokenLayoutSession(pdf_adapters.PdfLayoutSession):
     def extract_page(self, page_number: int, *, max_text_bytes=None):
         raise RuntimeError("synthetic layout failure")
@@ -154,6 +201,40 @@ class PdfAdapterTests(unittest.TestCase):
                 bbox=(10, 20, 10, 120),
             )
 
+    def test_benchmark_native_five_column_table_preserves_every_row_and_outside_text(self):
+        path = self.root / "benchmark-native-five-column.pdf"
+        write_ruled_five_column_pdf(path)
+        result = structured_extraction.extract_pdf(
+            path,
+            layout_adapter=pdf_adapters.get_layout_adapter("pdfplumber"),
+        )
+        tables = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.TableBlock)
+        ]
+        self.assertEqual(len(tables), 1)
+        table = tables[0]
+        expected = (
+            ("Ref", "Area", "Target", "Window", "Required action"),
+            ("NB-04", "Pump 2", "18.0 C", "06:45-07:15", "Manual verify"),
+            ("NB-05", "Pump 3", "18.5 C", "07:15-07:45", "Auto hold"),
+            ("NB-06", "Valve 11", "0.075 MPa", "07:45-08:00", "Witness"),
+            ("NB-07", "Bay O5", "1,084.60 L", "08:00-08:20", "Supervisor"),
+            ("NB-08", "Bay 05", "-0.75 kPa", "08:20-08:35", "Escalate"),
+            ("NB-09", "Store I", "0.750 L", "08:35-08:50", "Record only"),
+        )
+        self.assertEqual(table.rows, expected)
+        self.assertEqual(table.headers, ())
+        self.assertEqual(table.header_source, "")
+        serialized = structured_extraction.serialize_extraction(result)
+        self.assertIn("SHIFT LOG - NATIVE PDF TABLE", serialized)
+        self.assertIn("Selectable text positioned above a vector-ruled table.", serialized)
+        self.assertIn("Selectable text positioned below the table.", serialized)
+        self.assertEqual(serialized.count('"NB-08"'), 1)
+        self.assertEqual(serialized.count('"Bay O5"'), 1)
+        self.assertEqual(serialized.count('"-0.75 kPa"'), 1)
+        self.assertLess(serialized.index("SHIFT LOG - NATIVE PDF TABLE"), serialized.index("[TABLE 1:"))
+        self.assertLess(serialized.index("[TABLE 1:"), serialized.index("Selectable text positioned below the table."))
     def test_pdfplumber_extracts_wrapped_cells_and_preserves_page_reading_order(self):
         path = self.root / "ruled-three-column.pdf"
         write_ruled_three_column_pdf(path)
@@ -195,6 +276,32 @@ class PdfAdapterTests(unittest.TestCase):
             text.count("We would like our parents and carers to:"),
             1,
         )
+        self.assertEqual(
+            text.count("~ Support a love of learning!"),
+            1,
+        )
+        self.assertEqual(
+            text.count("~ Instil a love of learning!"),
+            1,
+        )
+        self.assertEqual(
+            text.count("~ Be committed to their profession"),
+            1,
+        )
+
+    def test_layout_adapter_preserves_spaces_in_native_prose_around_tables(self):
+        path = self.root / "native-prose-and-table.pdf"
+        write_ruled_three_column_pdf(path)
+        result = structured_extraction.extract_pdf(
+            path,
+            layout_adapter=pdf_adapters.get_layout_adapter("pdfplumber"),
+        )
+        text = structured_extraction.serialize_extraction(result)
+
+        self.assertIn("Intro paragraph before the ruled table.", text)
+        self.assertIn("Closing paragraph after the ruled table.", text)
+        self.assertNotIn("Introparagraphbeforetheruledtable", text)
+        self.assertNotIn("Closingparagraphaftertheruledtable", text)
 
     def test_pdf_image_context_is_retained_as_metadata_not_serialized_twice(self):
         context = "Native page text already appears in text/table blocks."
@@ -274,6 +381,101 @@ class PdfAdapterTests(unittest.TestCase):
             extended_sentence,
         )
 
+    def test_two_page_no_native_text_pdf_invokes_selected_ocr_adapter_and_keeps_page_provenance(self):
+        from pypdf import PdfWriter
+
+        writer = PdfWriter()
+        writer.add_blank_page(width=300, height=400)
+        writer.add_blank_page(width=300, height=400)
+        path = self.root / "two-page-no-native-text.pdf"
+        with path.open("wb") as handle:
+            writer.write(handle)
+
+        class FakeOcrSession(pdf_adapters.PdfOcrSession):
+            def __init__(self):
+                self.pages = []
+                self.closed = False
+
+            def recognize_page(self, page_number):
+                self.pages.append(page_number)
+                return pdf_adapters.PdfOcrResult(
+                    text=(
+                        "Scanned opening page content."
+                        if page_number == 1
+                        else "Scanned second page attendance details."
+                    ),
+                    mean_confidence=0.98,
+                    engine="test-only-fake-ocr",
+                )
+
+            def close(self):
+                self.closed = True
+
+        class FakeOcrAdapter(pdf_adapters.PdfOcrAdapter):
+            adapter_id = "two_page_test_ocr"
+            display_name = "Two-page test OCR"
+
+            def __init__(self, session):
+                self.session = session
+
+            def open_document(self, path, *, language, dpi, max_page_pixels):
+                self.open_arguments = (language, dpi, max_page_pixels)
+                return self.session
+
+        session = FakeOcrSession()
+        adapter = FakeOcrAdapter(session)
+        result = structured_extraction.extract_pdf(
+            path,
+            ocr_adapter=adapter,
+            ocr_enabled=True,
+            ocr_language="en",
+            ocr_dpi=220,
+            ocr_max_page_pixels=12_000_000,
+        )
+        ocr_blocks = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.TextBlock)
+            and block.kind == "ocr"
+        ]
+        self.assertEqual(session.pages, [1, 2])
+        self.assertTrue(session.closed)
+        self.assertEqual(adapter.open_arguments, ("en", 220, 12_000_000))
+        self.assertEqual([block.page_number for block in ocr_blocks], [1, 2])
+        self.assertIn("Scanned opening page content.", ocr_blocks[0].text)
+        self.assertIn("Scanned second page attendance details.", ocr_blocks[1].text)
+        self.assertEqual(
+            structured_extraction.serialize_extraction(result).count("Scanned"),
+            2,
+        )
+
+    def test_no_native_text_page_does_not_invoke_ocr_when_disabled(self):
+        from pypdf import PdfWriter
+
+        writer = PdfWriter()
+        writer.add_blank_page(width=300, height=400)
+        path = self.root / "ocr-disabled.pdf"
+        with path.open("wb") as handle:
+            writer.write(handle)
+
+        class NeverOpenOcrAdapter(pdf_adapters.PdfOcrAdapter):
+            adapter_id = "never_open_test_ocr"
+            display_name = "Must remain disabled"
+
+            def open_document(self, *args, **kwargs):
+                raise AssertionError("OCR adapter must not run when OCR is disabled.")
+
+        result = structured_extraction.extract_pdf(
+            path,
+            ocr_adapter=NeverOpenOcrAdapter(),
+            ocr_enabled=False,
+        )
+        self.assertFalse(
+            any(
+                isinstance(block, structured_extraction.TextBlock)
+                and block.kind == "ocr"
+                for block in result.blocks
+            )
+        )
     def test_rapidocr_adapter_bridges_the_future_pdf_ocr_session_contract(self):
         class FakeLocalResult:
             text = "Previously unseen scanned text."

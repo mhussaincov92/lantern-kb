@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feature/native-pipeline-adapters
     paths-ignore:
       - "*.md"
       - "**/*.md"
@@ -15,9 +16,9 @@ on:
       - "**/*.md"
   workflow_dispatch:
 
-# Feature-branch pushes stay quiet. Pull requests into main run the focused
-# Windows regression suite; the full provider matrix and package build run on
-# main or by deliberate manual dispatch. Newer runs cancel superseded work.
+# Native pipeline changes run the complete Windows, provider-matrix and
+# packaged-document gates on push so extraction work is verified in the
+# required one-file executable. Newer runs cancel superseded work.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -65,7 +66,7 @@ jobs:
 
 
   provider-combination-matrix:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'workflow_dispatch'
     name: Provider pairwise (${{ matrix.case_id }})
     runs-on: ubuntu-latest
     strategy:
@@ -145,6 +146,9 @@ jobs:
 
       - name: Exercise packaged PDF/DOCX ingestion and restart persistence
         run: uv run python tests/package_ingestion_smoke.py dist/LanternKB.exe
+
+      - name: Exercise public Parkgate native PDF tables
+        run: uv run python tests/package_public_pdf_smoke.py dist/LanternKB.exe
 
       - name: Verify safe executable update preserves all user data
         shell: pwsh

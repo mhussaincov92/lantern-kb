@@ -61,11 +61,52 @@ class PdfTableRegion:
 
 
 @dataclass(frozen=True)
+class PdfTextFragment:
+    """One positioned native PDF text fragment from the layout engine."""
+
+    text: str
+    bbox: tuple[float, float, float, float]
+    space_before: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise ValueError("PDF text fragments must contain strings.")
+        if not isinstance(self.space_before, bool):
+            raise ValueError("PDF text fragment space_before must be a boolean.")
+        if not isinstance(self.bbox, (tuple, list)) or len(self.bbox) != 4:
+            raise ValueError("PDF text fragment bounds must contain four coordinates.")
+        coordinates = tuple(float(value) for value in self.bbox)
+        if not all(math.isfinite(value) for value in coordinates):
+            raise ValueError("PDF text fragment bounds must be finite.")
+        x0, top, x1, bottom = coordinates
+        if x1 < x0 or bottom < top:
+            raise ValueError("PDF text fragment bounds must be ordered.")
+        object.__setattr__(self, "bbox", coordinates)
+
+
+@dataclass(frozen=True)
+class PdfTextLine:
+    """A visual native-text line with character-level positions."""
+
+    text: str
+    fragments: tuple[PdfTextFragment, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str):
+            raise ValueError("PDF text lines must contain strings.")
+        fragments = tuple(self.fragments)
+        if any(not isinstance(item, PdfTextFragment) for item in fragments):
+            raise TypeError("PDF text line fragments must be PdfTextFragment values.")
+        object.__setattr__(self, "fragments", fragments)
+
+
+@dataclass(frozen=True)
 class PdfPageLayout:
     """Native layout result for one one-based page."""
 
     page_number: int
     tables: tuple[PdfTableRegion, ...] = ()
+    text_lines: tuple[PdfTextLine, ...] = ()
     width: float | None = None
     height: float | None = None
 
@@ -73,6 +114,11 @@ class PdfPageLayout:
         if isinstance(self.page_number, bool) or not isinstance(self.page_number, int) or self.page_number < 1:
             raise ValueError("PDF layout page numbers must be positive one-based integers.")
         tables = tuple(self.tables)
+        text_lines = tuple(self.text_lines)
+        if len(text_lines) > 200_000:
+            raise ValueError("PDF pages cannot expose more than 200000 text lines.")
+        if any(not isinstance(line, PdfTextLine) for line in text_lines):
+            raise TypeError("PDF layout text_lines must contain PdfTextLine values.")
         if len(tables) > 128:
             raise ValueError("PDF pages cannot expose more than 128 table regions.")
         if any(not isinstance(table, PdfTableRegion) for table in tables):
@@ -92,6 +138,7 @@ class PdfPageLayout:
                 if x1 > self.width + 2 or bottom > self.height + 2:
                     raise ValueError("PDF table bounding box extends beyond its page.")
         object.__setattr__(self, "tables", tables)
+        object.__setattr__(self, "text_lines", text_lines)
 
 
 class PdfLayoutSession:
@@ -176,4 +223,6 @@ __all__ = [
     "PdfOcrSession",
     "PdfPageLayout",
     "PdfTableRegion",
+    "PdfTextFragment",
+    "PdfTextLine",
 ]

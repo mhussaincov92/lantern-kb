@@ -1989,6 +1989,94 @@ def _pdf_ordered_page_blocks(
     flush_text_lines()
     return output, found_table
 
+
+def _pdf_layout_fragment_is_inside_table(fragment, region) -> bool:
+    """Use the layout engine's character bbox, not guessed text widths."""
+    x0, top, x1, bottom = region.bbox
+    fx0, ftop, fx1, fbottom = fragment.bbox
+    center_x = (fx0 + fx1) / 2.0
+    center_y = (ftop + fbottom) / 2.0
+    tolerance = 1.0
+    return (
+        x0 - tolerance <= center_x <= x1 + tolerance
+        and top - tolerance <= center_y <= bottom + tolerance
+    )
+
+
+def _pdf_layout_ordered_page_blocks(
+    text_lines,
+    table_regions,
+    page_number: int,
+) -> tuple[list[ExtractionBlock], bool]:
+    """Build page blocks from pdfplumber character geometry and table cells."""
+    events: list[tuple[float, float, str, object]] = []
+    for line in text_lines:
+        outside = tuple(
+            fragment
+            for fragment in line.fragments
+            if not any(
+                _pdf_layout_fragment_is_inside_table(fragment, region)
+                for region in table_regions
+            )
+        )
+        if not outside:
+            continue
+        # Keep spaces and punctuation from pdfplumber's character sequence.
+        # Its line text contains whitespace but its char list does not, so the
+        # adapter records space_before while aligning both representations.
+        parts: list[str] = []
+        for fragment in outside:
+            if fragment.space_before and parts and not parts[-1].endswith(" "):
+                parts.append(" ")
+            parts.append(fragment.text)
+        text = "".join(parts).strip()
+        if not text:
+            continue
+        top = min(fragment.bbox[1] for fragment in outside)
+        x0 = min(fragment.bbox[0] for fragment in outside)
+        events.append((top, x0, "text", text))
+
+    for table_index, region in enumerate(table_regions, start=1):
+        x0, top, _x1, _bottom = region.bbox
+        events.append((top, x0, "table", (table_index, region)))
+
+    events.sort(key=lambda item: (item[0], item[1], 0 if item[2] == "table" else 1))
+    output: list[ExtractionBlock] = []
+    pending_lines: list[str] = []
+    found_table = False
+
+    def flush_text() -> None:
+        if pending_lines:
+            text = "\n".join(line for line in pending_lines if line).strip()
+            if text:
+                output.append(
+                    TextBlock(
+                        text,
+                        location=f"PDF page {page_number}",
+                        page_number=page_number,
+                    )
+                )
+            pending_lines.clear()
+
+    for _top, _x0, kind, payload in events:
+        if kind == "text":
+            pending_lines.append(payload)
+            continue
+        flush_text()
+        table_index, region = payload
+        output.append(
+            TableBlock(
+                rows=region.rows,
+                header_source="",
+                location=f"PDF page {page_number}, table {table_index}",
+                page_number=page_number,
+            )
+        )
+        found_table = True
+
+    flush_text()
+    return output, found_table
+
 def extract_pdf(
     path: Path,
     max_pages: int = 10_000,
@@ -2124,7 +2212,12 @@ def extract_pdf(
     
             # Readers/test doubles without native coordinates cannot safely remove
             # table text from the legacy page string, so keep the full text fallback.
-            if layout_regions and not lines:
+            layout_text_lines = (
+                page_layout.text_lines
+                if page_layout is not None and page_layout.text_lines
+                else ()
+            )
+            if layout_regions and not lines and not layout_text_lines:
                 warnings.append(
                     ExtractionWarning(
                         "pdf.layout_coordinates_unavailable",
@@ -2223,12 +2316,19 @@ def extract_pdf(
             if page_height <= 0:
                 page_height = max((line.y for line in lines), default=1.0) + 1.0
     
-            page_blocks, page_has_table = _pdf_ordered_page_blocks(
-                lines,
-                layout_regions,
-                page_index,
-                page_height,
-            )
+            if layout_text_lines:
+                page_blocks, page_has_table = _pdf_layout_ordered_page_blocks(
+                    layout_text_lines,
+                    layout_regions,
+                    page_index,
+                )
+            else:
+                page_blocks, page_has_table = _pdf_ordered_page_blocks(
+                    lines,
+                    layout_regions,
+                    page_index,
+                    page_height,
+                )
             blocks.extend(page_blocks)
             found_table = found_table or page_has_table
     
@@ -2260,11 +2360,19 @@ def extract_pdf(
                         ocr_result = ocr_session.recognize_page(page_index)
                         if not isinstance(ocr_result, PdfOcrResult):
                             raise TypeError("PDF OCR adapter returned an invalid result.")
-                        native_ocr_text = "\n".join(
-                            line.plain_text.strip()
-                            for line in lines
-                            if line.plain_text.strip()
-                        ) or page_text
+                        native_ocr_text = (
+                            "\n".join(
+                                line.text.strip()
+                                for line in layout_text_lines
+                                if line.text.strip()
+                            )
+                            if layout_text_lines
+                            else "\n".join(
+                                line.plain_text.strip()
+                                for line in lines
+                                if line.plain_text.strip()
+                            ) or page_text
+                        )
                         ocr_text = deduplicate_ocr_text(
                             native_ocr_text, ocr_result.text
                         )
