@@ -50,6 +50,7 @@ import uuid
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Iterator
 
@@ -117,6 +118,13 @@ DEFAULT_CONFIG = {
             "scan_on_startup": True,
         },
         "file_stability_check_seconds": 0.5,
+        "pdf_ocr": {
+            "enabled": True,
+            "language": "en",
+            "dpi": 220,
+            "max_page_pixels": 12_000_000,
+            "max_pages": 2_000,
+        },
     },
     "maintenance": {
         "enabled": True,
@@ -1705,6 +1713,78 @@ MAX_EXTRACTED_TEXT_BYTES = _validated_extracted_text_size(
 )
 
 
+def _pdf_ocr_settings(config: dict | None = None) -> tuple[bool, str, int, int, int]:
+    """Read and validate the local PDF OCR settings without starting the engine."""
+    source = CONFIG if config is None else config
+    ingestion = source.get("ingestion", {})
+    if not isinstance(ingestion, dict):
+        raise RuntimeError("Configuration section 'ingestion' must be an object.")
+    nested = ingestion.get("pdf_ocr", {})
+    if not isinstance(nested, dict):
+        raise RuntimeError("ingestion.pdf_ocr must be an object.")
+
+    enabled_raw = os.getenv(
+        "LANTERN_KB_PDF_OCR_ENABLED", nested.get("enabled", True)
+    )
+    enabled = _parse_boolean_value(
+        enabled_raw, "ingestion.pdf_ocr.enabled (LANTERN_KB_PDF_OCR_ENABLED)"
+    )
+
+    language_raw = os.getenv(
+        "LANTERN_KB_PDF_OCR_LANGUAGE", nested.get("language", "en")
+    )
+    if (
+        not isinstance(language_raw, str)
+        or re.fullmatch(r"[a-zA-Z0-9_-]{2,24}", language_raw.strip()) is None
+    ):
+        raise RuntimeError(
+            "ingestion.pdf_ocr.language must be a language code containing "
+            "2 to 24 letters, digits, underscores or hyphens."
+        )
+    language = language_raw.strip().lower()
+
+    def integer_setting(key: str, env_name: str, default: int, minimum: int, maximum: int) -> int:
+        raw = os.getenv(env_name, nested.get(key, default))
+        if isinstance(raw, bool):
+            raise RuntimeError(f"ingestion.pdf_ocr.{key} must be an integer.")
+        if isinstance(raw, str):
+            value_text = raw.strip()
+            if not value_text.isdecimal():
+                raise RuntimeError(f"ingestion.pdf_ocr.{key} must be an integer.")
+            value = int(value_text, 10)
+        elif isinstance(raw, int):
+            value = raw
+        else:
+            raise RuntimeError(f"ingestion.pdf_ocr.{key} must be an integer.")
+        if not minimum <= value <= maximum:
+            raise RuntimeError(
+                f"ingestion.pdf_ocr.{key} must be between {minimum} and {maximum}."
+            )
+        return value
+
+    dpi = integer_setting("dpi", "LANTERN_KB_PDF_OCR_DPI", 220, 96, 300)
+    max_page_pixels = integer_setting(
+        "max_page_pixels",
+        "LANTERN_KB_PDF_OCR_MAX_PAGE_PIXELS",
+        12_000_000,
+        1_000_000,
+        20_000_000,
+    )
+    max_pages = integer_setting(
+        "max_pages", "LANTERN_KB_PDF_OCR_MAX_PAGES", 2_000, 1, 10_000
+    )
+    return enabled, language, dpi, max_page_pixels, max_pages
+
+
+(
+    PDF_OCR_ENABLED,
+    PDF_OCR_LANGUAGE,
+    PDF_OCR_DPI,
+    PDF_OCR_MAX_PAGE_PIXELS,
+    PDF_OCR_MAX_PAGES,
+) = _pdf_ocr_settings()
+
+
 def _validated_scan_interval_seconds(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2_147_483_647:
         raise RuntimeError(
@@ -3221,11 +3301,19 @@ MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
 
 # Increase this when parser behaviour changes in a way not already represented
 # by the structured block/serializer versions or dependency/configuration data.
-EXTRACTION_PROFILE_REVISION = 1
+EXTRACTION_PROFILE_REVISION = 2
 
 
-def extraction_profile_fingerprint() -> str:
-    """Return a stable SHA-256 identity for every output-affecting extractor input."""
+def _distribution_version(distribution: str) -> str:
+    try:
+        return importlib_metadata.version(distribution)
+    except importlib_metadata.PackageNotFoundError:
+        return "unavailable"
+
+
+def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
+    """Return a stable parser identity; OCR dependencies affect PDF sources only."""
+    extension = str(source_extension or "").casefold()
     profile = {
         "profile_format": 1,
         "implementation_revision": EXTRACTION_PROFILE_REVISION,
@@ -3246,6 +3334,17 @@ def extraction_profile_fingerprint() -> str:
         "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
         "max_image_occurrences_per_document": MAX_IMAGE_OCCURRENCES_PER_DOCUMENT,
     }
+    if not extension or extension == ".pdf":
+        profile["pdf_ocr"] = {
+            "enabled": PDF_OCR_ENABLED,
+            "language": PDF_OCR_LANGUAGE,
+            "dpi": PDF_OCR_DPI,
+            "max_page_pixels": PDF_OCR_MAX_PAGE_PIXELS,
+            "max_pages": PDF_OCR_MAX_PAGES,
+            "rapidocr": _distribution_version("rapidocr"),
+            "onnxruntime": _distribution_version("onnxruntime"),
+            "pypdfium2": _distribution_version("pypdfium2"),
+        }
     encoded = json.dumps(
         profile, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
@@ -3425,6 +3524,11 @@ def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
             max_pages=PDF_MAX_PAGES,
             max_bytes=MAX_EXTRACTED_TEXT_BYTES,
             reader_factory=PdfReader,
+            ocr_enabled=PDF_OCR_ENABLED,
+            ocr_language=PDF_OCR_LANGUAGE,
+            ocr_dpi=PDF_OCR_DPI,
+            ocr_max_page_pixels=PDF_OCR_MAX_PAGE_PIXELS,
+            ocr_max_pages=PDF_OCR_MAX_PAGES,
         )
     elif extension == ".docx":
         _validate_docx_archive(path)
@@ -5416,8 +5520,6 @@ def import_documents(
     filename_warning_files = 0
     filename_warning_samples: list[tuple[int, str, tuple[str, ...]]] = []
 
-    profile_fingerprint = extraction_profile_fingerprint()
-
     # Keep each discovered path paired with the exact root that authorised it.
     # This preserves the per-root containment check below and prevents a path
     # from a second configured folder being rejected against the first root.
@@ -5532,6 +5634,7 @@ def import_documents(
                     )
                     continue
                 source_path = str(resolved_path)
+                profile_fingerprint = extraction_profile_fingerprint(path.suffix)
 
                 if not force:
                     previous = db.execute(
