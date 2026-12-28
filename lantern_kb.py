@@ -3301,7 +3301,7 @@ MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
 
 # Increase this when parser behaviour changes in a way not already represented
 # by the structured block/serializer versions or dependency/configuration data.
-EXTRACTION_PROFILE_REVISION = 2
+EXTRACTION_PROFILE_REVISION = 1
 
 
 def _distribution_version(distribution: str) -> str:
@@ -3336,6 +3336,7 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
     }
     if not extension or extension == ".pdf":
         profile["pdf_ocr"] = {
+            "implementation_revision": 2,
             "enabled": PDF_OCR_ENABLED,
             "language": PDF_OCR_LANGUAGE,
             "dpi": PDF_OCR_DPI,
