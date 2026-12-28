@@ -373,23 +373,24 @@ def main() -> int:
 
             page_two_provenance = False
             if filename == "parkgate-parent-governor-letter.pdf":
-                # Text-only PDFs preserve page attribution as offset spans,
-                # rather than assigning a separate page number to each
-                # paragraph in the canonical single text block.
-                heading = "Parent Governor Nomination Form"
-                heading_start = extracted.casefold().find(heading.casefold())
-                heading_end = heading_start + len(heading)
-                page_two_provenance = any(
-                    span.get("page_number") == 2
-                    and span.get("start_offset", -1) <= heading_start
-                    and heading_end <= span.get("end_offset", -1)
-                    for span in page_span_data.get(filename, [])
-                ) if heading_start >= 0 else False
+                # The heading is printed across two lines in the source form.
+                # Inspect actual text fields, not JSON-escaped block payloads,
+                # and require that the matching text block belongs to page 2.
+                page_two_text = "\\n".join(
+                    str(item["data"].get("text", ""))
+                    for item in blocks
+                    if item["page"] == 2 and isinstance(item["data"], dict)
+                )
+                page_two_provenance = (
+                    normalise("Parent Governor Nomination Form")
+                    in normalise(page_two_text)
+                )
                 if not page_two_provenance:
                     raise AssertionError(
-                        "The parent-governor form heading was not covered by "
-                        "a page-2 source span. "
-                        f"Spans: {page_span_data.get(filename, [])!r}"
+                        "The parent-governor nomination heading was not found "
+                        "in page-2 text blocks. "
+                        f"Page-2 blocks: {page_two_text[:3000]!r}; "
+                        f"page spans: {page_span_data.get(filename, [])!r}"
                     )
 
             if filename == "parkgate-teaching-learning-policy.pdf" and table_count == 0:
