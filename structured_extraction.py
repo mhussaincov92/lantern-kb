@@ -2019,7 +2019,7 @@ def extract_pdf(
             # Textless pages are likely scans. Also OCR pages containing a
             # substantial image resource even if a short header/footer is native.
             needs_ocr = ocr_enabled and (
-                len(page_text.strip()) < 100 or page_has_large_image_resource
+                len(page_text.strip()) < 32 or page_has_large_image_resource
             )
             if needs_ocr:
                 if ocr_pages_attempted >= ocr_max_pages:
