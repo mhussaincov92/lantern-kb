@@ -439,7 +439,13 @@ def _serialize_table(table: TableBlock, number: int) -> str:
     return serialize_table_for_chunking(table, number)[0]
 
 
-def _render_image_block(block: ImageBlock, number: int) -> str:
+def _render_image_block(
+    block: ImageBlock,
+    number: int,
+    *,
+    existing_text: str = "",
+) -> str:
+    """Render image metadata without serialising context already present as text."""
     lines = [f"[IMAGE {number}]"]
     if block.alt_text.strip():
         lines.append(f"Alternative text: {block.alt_text.strip()}")
@@ -447,8 +453,18 @@ def _render_image_block(block: ImageBlock, number: int) -> str:
         lines.append(f"Caption: {block.caption.strip()}")
     if block.section.strip():
         lines.append(f"Section: {block.section.strip()}")
-    if block.context_text.strip():
-        lines.append(f"Nearby source text: {block.context_text.strip()}")
+    context_text = block.context_text.strip()
+    if context_text and existing_text:
+        # PDF pages (and some DOCX paragraphs) can attach already-extracted
+        # native text to an image as useful image context. Keep that context on
+        # the structured ImageBlock, but do not serialise the same passage a
+        # second time when an earlier TextBlock already contains it.
+        context_normalised = re.sub(r"[^a-z0-9]+", "", context_text.casefold())
+        existing_normalised = re.sub(r"[^a-z0-9]+", "", existing_text.casefold())
+        if context_normalised and context_normalised in existing_normalised:
+            context_text = ""
+    if context_text:
+        lines.append(f"Nearby source text: {context_text}")
     if block.ocr_text.strip():
         lines.append(f"Recognised text (OCR): {block.ocr_text.strip()}")
     if block.asset_id:
@@ -517,7 +533,11 @@ def serialize_extraction_with_block_spans(
             value = _serialize_table(block, table_number)
         elif isinstance(block, ImageBlock):
             image_number += 1
-            value = _render_image_block(block, image_number)
+            value = _render_image_block(
+                block,
+                image_number,
+                existing_text="\\n\\n".join(parts),
+            )
 
         span = append_block(value)
         if span is None:
@@ -2006,11 +2026,7 @@ def extract_pdf(
                                 f"PDF page {page_index}, image resource {resource_name} "
                                 f"(resource occurrence {image_index})"
                             ),
-                            # PDF page text is already stored as the page's
-                            # canonical text block. Repeating it beside each
-                            # image makes searchable sentences appear twice in
-                            # SQLite and can crowd out the actual image context.
-                            context_text="",
+                            context_text=page_text[:4000].strip(),
                             page_number=page_index,
                         )
                     )
