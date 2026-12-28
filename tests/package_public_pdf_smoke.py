@@ -305,6 +305,13 @@ def main() -> int:
                 ORDER BY sf.path, sb.block_index
                 """
             ).fetchall()
+            page_span_rows = db.execute(
+                """
+                SELECT sf.path, se.page_spans_json
+                FROM source_extractions AS se
+                JOIN source_files AS sf ON sf.path = se.source_path
+                """
+            ).fetchall()
 
         documents = {filename: text for filename, text in document_rows}
         if set(documents) != {sample["filename"] for sample in SAMPLES}:
@@ -322,6 +329,10 @@ def main() -> int:
                     "data": json.loads(block_json),
                 }
             )
+        page_span_data = {
+            Path(path).name: json.loads(spans_json)
+            for path, spans_json in page_span_rows
+        }
 
         results = []
         for sample in SAMPLES:
@@ -360,14 +371,25 @@ def main() -> int:
                 for item in blocks
             )
 
+            page_two_provenance = False
             if filename == "parkgate-parent-governor-letter.pdf":
-                page_two_text = "\n".join(
-                    json.dumps(item["data"], ensure_ascii=False)
-                    for item in blocks if item["page"] == 2
-                )
-                if "Parent Governor Nomination Form" not in page_two_text:
+                # Text-only PDFs preserve page attribution as offset spans,
+                # rather than assigning a separate page number to each
+                # paragraph in the canonical single text block.
+                heading = "Parent Governor Nomination Form"
+                heading_start = extracted.casefold().find(heading.casefold())
+                heading_end = heading_start + len(heading)
+                page_two_provenance = any(
+                    span.get("page_number") == 2
+                    and span.get("start_offset", -1) <= heading_start
+                    and heading_end <= span.get("end_offset", -1)
+                    for span in page_span_data.get(filename, [])
+                ) if heading_start >= 0 else False
+                if not page_two_provenance:
                     raise AssertionError(
-                        "The parent-governor form content lost its page-2 provenance."
+                        "The parent-governor form heading was not covered by "
+                        "a page-2 source span. "
+                        f"Spans: {page_span_data.get(filename, [])!r}"
                     )
 
             if filename == "parkgate-teaching-learning-policy.pdf" and table_count == 0:
@@ -385,6 +407,12 @@ def main() -> int:
                     "matched_phrases": len(matched),
                     "ocr_blocks": ocr_count,
                     "table_blocks": table_count,
+                    "page_spans": len(page_span_data.get(filename, [])),
+                    "page_two_form_provenance": (
+                        page_two_provenance
+                        if filename == "parkgate-parent-governor-letter.pdf"
+                        else None
+                    ),
                 }
             )
 
