@@ -56,6 +56,30 @@ class InMemorySessionInjectionTests(unittest.TestCase):
             self.assertEqual(session.providers, ["CPUExecutionProvider"])
 
 
+
+class ModelIntegrityTests(unittest.TestCase):
+    def test_model_bytes_are_checked_against_pinned_release_hashes(self):
+        model_bytes = {}
+        original_hashes = pdf_ocr._MODEL_SHA256.copy()
+        for filename in pdf_ocr._MODEL_COMPONENTS.values():
+            payload = f"verified:{filename}".encode("utf-8")
+            model_bytes[filename] = payload
+
+        expected_hashes = {
+            filename: hashlib.sha256(payload).hexdigest()
+            for filename, payload in model_bytes.items()
+        }
+        with patch.object(pdf_ocr, "_MODEL_SHA256", expected_hashes):
+            pdf_ocr._verify_model_bundle(model_bytes)
+
+            corrupted = dict(model_bytes)
+            corrupted[next(iter(corrupted))] += b"-tampered"
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 integrity check"):
+                pdf_ocr._verify_model_bundle(corrupted)
+
+        self.assertEqual(set(original_hashes), set(expected_hashes))
+
+
 class EmbeddedModelModuleTests(unittest.TestCase):
     def test_generated_module_decodes_model_bytes_and_checks_hashes(self):
         model_bytes = {
