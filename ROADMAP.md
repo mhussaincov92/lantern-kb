@@ -1205,7 +1205,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
 | Priority 4 — Row-aware chunking | **COMPLETE** at `c057d4364940d16970ce8d46efe523e83f091396`; Windows run #454 passed 430 offline tests, all 9 provider-pairwise cases, PyInstaller build, packaged ingestion/restart and updater preservation |
-| Priority 5 — Native PDF tables | **IN PROGRESS**; pdfplumber layout adapter, pypdf legacy fallback, separate OCR interface, shared OCR deduplication, PDF-only profile fingerprinting and ruled-table tests/package fixture added; focused/full/package verification pending; multi-page continuation remains |
+| Priority 5 — Native PDF tables | **IN PROGRESS** at implementation commit `b9a493a575607edc105de5bca65e8559dca44a0d`; pdfplumber layout adapter, pypdf legacy fallback, independent OCR interface, shared OCR deduplication, PDF-only profile fingerprinting and ruled-table unit/package fixtures added; focused/full/package verification pending; multi-page continuation remains |
 | Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
 | Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
 | Priority 8 — Release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
@@ -1361,3 +1361,20 @@ The adapter-modularity supporting milestone is complete on `feature/native-pipel
 5. Added root-level `TESTING.md` with the component-to-suite map, offline Python command, separate Windows package gates, and data-isolation rules. README's Regression tests section links to it.
 
 **Verification status:** no local or hosted test command has been run on commit `702790abd1ef999ed2e30e4db26aefd95d12c69b`. The six row-aware and one adapter-response additions have not yet been executed. Run #452 is prior evidence only and must not be reported as verification of these changes. No Actions run was dispatched by this sweep; the implementation commit includes `[skip ci]`. Priority 4 remains IN PROGRESS, and Priority 5–8 work was not started. No live Acer database or installation was accessed; no merge to `main` or release was made.
+
+
+### Priority 5 initial implementation — 28 December 2026
+
+**Branch:** `feature/native-pipeline-adapters`.  
+**Implementation commit:** `b9a493a575607edc105de5bca65e8559dca44a0d`.  
+**Base:** verified Priority 4 commit `c057d4364940d16970ce8d46efe523e83f091396`.
+
+**Implementation scope:** added the pinned `pdfplumber==0.11.11` native-layout adapter, an explicit `pypdf_legacy` layout adapter, shared PDF layout/OCR contracts and separate registries, a lazy RapidOCR bridge to the separately developed `pdf_ocr.PdfOcrSession` interface, and Unicode-aware shared OCR duplicate suppression. The PDF extractor now interleaves page-local table regions with pypdf text, preserves blank cell positions, joins visual line wraps within cells, keeps PDF rows positional without inventing headers, and falls back to the prior pypdf text/aligned-row path when layout extraction fails or native coordinates are unavailable. PDF image context remains in structured/source-specific metadata but is not serialised again beside already represented native page text.
+
+**Profile and compatibility boundary:** PDF layout/OCR settings and PDF-specific implementation revisions are included only in `.pdf` extraction profiles. The shared/non-PDF extraction profile revision remains unchanged, so changing the PDF layout adapter does not trigger re-extraction of DOCX, HTML, CSV, Markdown or text sources. Canonical text, SQLite schema and row-aware chunk offsets are unchanged.
+
+**Fixtures and packaging changes:** added deterministic ruled three-column unit fixtures, wrapped-header and reading-order assertions, empty-cell/fallback/adapter-switch/OCR-dedup tests, and a second ruled three-column PDF page to the frozen-executable ingestion smoke. Added the focused PDF test to the Windows workflow, PyInstaller collection/metadata flags for pdfplumber/pdfminer, and the direct/transitive licence notices.
+
+**Verification status:** no Python unit test, full regression, provider matrix, PyInstaller build, packaged ingestion, real Parkgate acceptance or Acer test has been run on this commit. The only layout evidence before commit was a separate local synthetic-fixture probe using the environment's pdfplumber 0.11.9; it found one six-row, three-column table and recovered the wrapped middle heading. This is not evidence for the pinned 0.11.11 runtime or the committed LanternKB integration. No GitHub Actions run was manually dispatched; the implementation commit carries `[skip ci]`. The prior successful #454 run verifies only the parent commit and Priority 4. Native ARM64 and multi-page table continuation remain unverified. No live Acer database, installation, source documents, merge to `main`, or release were used.
+
+**Next gate:** run the focused PDF adapter and structured-extraction suites, then the full offline Windows suite, all nine provider-pairwise cases, and the packaged Windows ingestion/restart/updater checks. Retain the real Parkgate PDF acceptance as an integration gate. Do not mark Priority 5 complete until these results are recorded.

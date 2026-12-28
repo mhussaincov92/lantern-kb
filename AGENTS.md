@@ -29,7 +29,7 @@ The roadmap is the agreed direction. It is not proof that planned features are i
   2. Finish structured extraction — COMPLETE on `feature/native-pipeline-adapters`.
   3. SQLite structural metadata — COMPLETE on `feature/native-pipeline-adapters`.
   4. Row-aware chunking — COMPLETE on `feature/native-pipeline-adapters` at `c057d4364940d16970ce8d46efe523e83f091396`; Windows run #454 passed 430 offline tests, all 9 provider-pairwise cases, and the packaged build/ingestion/restart/updater checks.
-  5. Native PDF tables — IN PROGRESS on `feature/native-pipeline-adapters`; the replaceable `pdfplumber` native-layout adapter, `pypdf_legacy` fallback, PDF-only profile selection, ruled three-column fixtures and packaged smoke assertions are added. Focused/full test and Windows package evidence for this implementation is pending; multi-page table continuity remains outstanding.
+  5. Native PDF tables — IN PROGRESS at `b9a493a575607edc105de5bca65e8559dca44a0d` on `feature/native-pipeline-adapters`; the replaceable `pdfplumber` native-layout adapter, `pypdf_legacy` fallback, PDF-only profile selection, independent OCR registry/bridge, shared OCR duplicate suppression, ruled three-column fixtures and packaged smoke assertions are committed. Focused/full test and Windows package evidence for this implementation is pending; multi-page table continuity remains outstanding.
   6. OCR feasibility — NOT STARTED as a numbered priority; native-layout library licensing/packaging was evaluated as part of Priority 5.
   7. Local OCR — NOT STARTED on this branch; the independent OCR adapter registry and lazy RapidOCR bridge are plumbing only. No OCR engine/model is bundled or active here.
   8. Release certification.
