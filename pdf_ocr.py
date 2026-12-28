@@ -91,13 +91,13 @@ def _create_in_memory_rapid_ocr(RapidOCR, onnxruntime, language, model_bytes):
         from omegaconf import flag_override, open_dict
 
         engine = RapidOCR(
+            # RapidOCR's bundled config already selects PP-OCRv6 small
+            # for detection/recognition and PP-OCRv4 mobile for orientation.
+            # Only language fields are runtime overrides: RapidOCR expects
+            # Enum values for model_type/ocr_version in its params API.
             params={
                 "Det.lang_type": language,
-                "Det.model_type": "small",
-                "Det.ocr_version": "PP-OCRv6",
                 "Rec.lang_type": language,
-                "Rec.model_type": "small",
-                "Rec.ocr_version": "PP-OCRv6",
             }
         )
 
