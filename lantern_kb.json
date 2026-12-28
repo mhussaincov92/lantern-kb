@@ -17,7 +17,7 @@
     "file_stability_check_seconds": 0.5,
     "pdf_ocr": {
       "enabled": true,
-      "language": "en",
+      "language": "multi",
       "dpi": 220,
       "max_page_pixels": 12000000,
       "max_pages": 2000
