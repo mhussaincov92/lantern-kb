@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import hashlib
 import math
 from pathlib import Path
 import threading
@@ -27,6 +28,31 @@ _MODEL_COMPONENTS = {
     "Cls": "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
     "Rec": "PP-OCRv6_rec_small.onnx",
 }
+
+_MODEL_SHA256 = {
+    "PP-OCRv6_det_small.onnx": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+    "ch_ppocr_mobile_v2.0_cls_mobile.onnx": "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+    "PP-OCRv6_rec_small.onnx": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+}
+
+
+def _verify_model_bundle(models: dict[str, bytes]) -> None:
+    """Validate all required model bytes before they reach ONNX Runtime."""
+    missing = [name for name in _MODEL_COMPONENTS.values() if name not in models]
+    if missing:
+        raise RuntimeError(
+            "The PDF OCR model bundle is incomplete: " + ", ".join(missing)
+        )
+
+    for filename, expected_hash in _MODEL_SHA256.items():
+        model = models[filename]
+        if not isinstance(model, bytes) or not model:
+            raise RuntimeError(f"The PDF OCR model is empty or invalid: {filename}")
+        actual_hash = hashlib.sha256(model).hexdigest()
+        if actual_hash != expected_hash:
+            raise RuntimeError(
+                f"The PDF OCR model failed its SHA-256 integrity check: {filename}"
+            )
 
 
 @dataclass(frozen=True)
@@ -55,14 +81,7 @@ def _load_embedded_model_bytes() -> dict[str, bytes] | None:
         return None
 
     models = load_models()
-    missing = [name for name in _MODEL_COMPONENTS.values() if name not in models]
-    if missing:
-        raise RuntimeError(
-            "The embedded PDF OCR model bundle is incomplete: "
-            + ", ".join(missing)
-        )
-    if any(not isinstance(models[name], bytes) or not models[name] for name in _MODEL_COMPONENTS.values()):
-        raise RuntimeError("The embedded PDF OCR model bundle contains invalid data.")
+    _verify_model_bundle(models)
     return models
 
 
@@ -123,9 +142,9 @@ def _load_rapid_ocr(language: str):
             RapidOCR, onnxruntime, language, embedded_models
         )
 
-    # Editable Python installs use the three model files supplied by the
-    # RapidOCR wheel. Missing files are a setup error, never a reason to fetch
-    # model data from the internet at application runtime.
+    # Editable Python installs read the same pinned wheel models into memory
+    # and construct ONNX sessions directly. This deliberately bypasses
+    # RapidOCR's ordinary model resolver, so it cannot initiate a download.
     model_root = Path(rapidocr.__file__).resolve().parent / "models"
     missing = [
         name for name in _MODEL_COMPONENTS.values()
@@ -137,22 +156,14 @@ def _load_rapid_ocr(language: str):
             "are missing: " + ", ".join(missing) + ". No model download was attempted."
         )
 
-    try:
-        return RapidOCR(
-            params={
-                "Global.model_root_dir": str(model_root),
-                "Det.lang_type": language,
-                "Det.model_type": "small",
-                "Det.ocr_version": "PP-OCRv6",
-                "Rec.lang_type": language,
-                "Rec.model_type": "small",
-                "Rec.ocr_version": "PP-OCRv6",
-            }
-        )
-    except Exception as exc:  # pragma: no cover - packaged model/runtime failure
-        raise RuntimeError(
-            "Local PDF OCR could not initialise its installed recognition models."
-        ) from exc
+    model_bytes = {
+        name: (model_root / name).read_bytes()
+        for name in _MODEL_COMPONENTS.values()
+    }
+    _verify_model_bundle(model_bytes)
+    return _create_in_memory_rapid_ocr(
+        RapidOCR, onnxruntime, language, model_bytes
+    )
 
 
 class PdfOcrSession:
