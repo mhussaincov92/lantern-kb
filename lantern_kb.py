@@ -3334,7 +3334,7 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
         "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
         "max_image_occurrences_per_document": MAX_IMAGE_OCCURRENCES_PER_DOCUMENT,
     }
-    if not extension or extension == ".pdf":
+    if extension == ".pdf":
         profile["pdf_ocr"] = {
             "implementation_revision": 2,
             "enabled": PDF_OCR_ENABLED,
