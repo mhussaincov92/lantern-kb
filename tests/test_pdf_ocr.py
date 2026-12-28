@@ -169,7 +169,7 @@ class PdfOcrFallbackTests(unittest.TestCase):
             if isinstance(block, extraction.ImageBlock)
         ]
         self.assertEqual(len(image_blocks), 1)
-        self.assertEqual(image_blocks[0].context_text, "")
+        self.assertIn(native_text, image_blocks[0].context_text)
         self.assertEqual(image_blocks[0].page_number, 1)
 
     def test_native_text_page_is_not_sent_to_ocr(self):
