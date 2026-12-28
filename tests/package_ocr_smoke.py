@@ -323,8 +323,13 @@ def main() -> int:
         if health.get("status") != "ok":
             raise AssertionError(f"Unexpected health response: {health}")
 
+        # This is the test client's HTTP wait for the complete /reindex batch,
+        # not an OCR engine timeout. Two rendered PDFs can take longer than
+        # the short default used by health checks on slower Windows runners.
         result = request_json(
-            f"http://127.0.0.1:{app_port}/reindex", method="POST"
+            f"http://127.0.0.1:{app_port}/reindex",
+            method="POST",
+            timeout=300,
         )
         if result.get("status") != "imported" or result.get("new_documents") != 2:
             app_log = log_path.read_text(encoding="utf-8", errors="replace")

@@ -348,6 +348,32 @@ class PdfOcrFallbackTests(unittest.TestCase):
             new_chinese_text,
         )
 
+    def test_ocr_preserves_new_multilingual_sentences_after_unicode_normalisation(self):
+        examples = (
+            (
+                "L’école accueille les élèves à cœur ouvert.",
+                "Les familles visiteront l’école vendredi après-midi.",
+            ),
+            (
+                "Die Schülerinnen und Schüler lernen über Umwelt und Nachhaltigkeit.",
+                "Die Schülerinnen besuchen am Freitag das Naturkundemuseum.",
+            ),
+            (
+                "学校尊重每一位学生，并为所有孩子提供安全的学习环境。",
+                "学校将在星期五举办家庭阅读活动。",
+            ),
+            (
+                "すべての子どもが安心して学べる学校を目指します。",
+                "来週、保護者向けの説明会を開催します。",
+            ),
+        )
+        for native_text, new_text in examples:
+            with self.subTest(native_text=native_text):
+                self.assertEqual(
+                    extraction._pdf_ocr_additional_lines(native_text, new_text),
+                    new_text,
+                )
+
     def test_image_context_deduplication_joins_native_blocks_with_real_newlines(self):
         first = "The first native block contains the school introduction."
         second = (
