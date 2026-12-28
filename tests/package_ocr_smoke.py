@@ -61,7 +61,18 @@ def create_scanned_pdf(path: Path, page_lines: tuple[tuple[str, ...], ...]) -> N
     font = ImageFont.truetype(str(font_path), 72)
     pages = []
     for lines in page_lines:
-        image = Image.new("RGB", (1800, 1200), "white")
+        # Size each synthetic scan to its longest line. A fixed-width image
+        # clipped the final word of long acceptance phrases at the right edge,
+        # which made the OCR test fail for pixels that were never in the PDF.
+        probe = Image.new("RGB", (1, 1), "white")
+        probe_draw = ImageDraw.Draw(probe)
+        widest_line = max(
+            (probe_draw.textbbox((0, 0), line, font=font)[2] for line in lines),
+            default=0,
+        )
+        probe.close()
+        image_width = max(1800, 100 + widest_line + 200)
+        image = Image.new("RGB", (image_width, 1200), "white")
         draw = ImageDraw.Draw(image)
         y = 220
         for line in lines:
