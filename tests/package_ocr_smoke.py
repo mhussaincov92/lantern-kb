@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import tempfile
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -159,6 +160,25 @@ def stop_process(process: subprocess.Popen) -> None:
 
 def normalise(value: str) -> str:
     return "".join(character for character in value.upper() if character.isalnum())
+
+
+def assert_no_extracted_onnx_models() -> None:
+    """Prove the running one-file app did not unpack model files to disk."""
+    runtime_roots = list(Path(tempfile.gettempdir()).glob("_MEI*"))
+    if not runtime_roots:
+        raise AssertionError(
+            "Could not locate the active PyInstaller one-file runtime directory."
+        )
+
+    extracted = []
+    for runtime_root in runtime_roots:
+        extracted.extend(runtime_root.rglob("*.onnx"))
+    if extracted:
+        sample = ", ".join(str(path) for path in extracted[:5])
+        raise AssertionError(
+            "OCR ONNX model files were extracted to disk instead of loaded "
+            f"from the embedded in-memory bundle: {sample}"
+        )
 
 
 def main() -> int:
@@ -363,9 +383,11 @@ def main() -> int:
                 "The selectable native page was unnecessarily OCR-processed."
             )
 
+        assert_no_extracted_onnx_models()
         print(
             "PASS: frozen Windows executable recovered both scanned pages, "
-            "retained native text in a mixed PDF, and persisted OCR page provenance."
+            "retained native text in a mixed PDF, persisted OCR page provenance, "
+            "and did not extract ONNX model files to disk."
         )
     finally:
         if process is not None:
