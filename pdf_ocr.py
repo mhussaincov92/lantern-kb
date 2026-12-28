@@ -12,7 +12,6 @@ from functools import lru_cache
 import math
 from pathlib import Path
 import threading
-from typing import Any
 
 
 DEFAULT_DPI = 220
@@ -39,17 +38,36 @@ def _load_rapid_ocr(language: str):
     include English and avoid first-run model downloads.
     """
     try:
-        from rapidocr import RapidOCR
         import onnxruntime  # noqa: F401 - fail early with a useful diagnostic
+        import rapidocr
+        from rapidocr import RapidOCR
     except Exception as exc:  # pragma: no cover - depends on installed runtime
         raise RuntimeError(
             "Local PDF OCR is unavailable because RapidOCR or ONNX Runtime "
             "could not be loaded."
         ) from exc
 
+    # Do not allow RapidOCR's model resolver to fetch model files at runtime.
+    # The wheel and PyInstaller build must contain these files; a missing model
+    # is a packaging error, not a reason to make an outbound network request.
+    model_root = Path(rapidocr.__file__).resolve().parent / "models"
+    required_models = (
+        "PP-OCRv6_det_small.onnx",
+        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "PP-OCRv6_rec_small.onnx",
+    )
+    missing = [name for name in required_models if not (model_root / name).is_file()]
+    if missing:
+        raise RuntimeError(
+            "Local PDF OCR is unavailable because bundled model files are missing: "
+            + ", ".join(missing)
+            + ". No model download was attempted."
+        )
+
     try:
         return RapidOCR(
             params={
+                "Global.model_root_dir": str(model_root),
                 "Det.lang_type": language,
                 "Det.model_type": "small",
                 "Det.ocr_version": "PP-OCRv6",
