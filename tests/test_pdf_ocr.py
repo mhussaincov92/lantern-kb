@@ -461,6 +461,53 @@ class PdfOcrFallbackTests(unittest.TestCase):
             new_sentence,
         )
 
+    def test_ocr_deduplication_uses_coordinate_ordered_native_lines(self):
+        # Content-stream order can differ from the visual order used by both
+        # the native TextBlocks and RapidOCR. Deduplication must compare the
+        # OCR result with the native visual lines, not the stream-order text.
+        content_stream_text = (
+            "Footer first, then the school paragraph, then the heading."
+        )
+        visual_sentence = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        native_lines = [
+            extraction._PdfLine(
+                y=200.0,
+                fragments=(),
+                cells=(),
+                plain_text=(
+                    "School of Sanctuary concepts will be taught and"
+                ),
+            ),
+            extraction._PdfLine(
+                y=180.0,
+                fragments=(),
+                cells=(),
+                plain_text="promoted within the PSHE curriculum.",
+            ),
+        ]
+        recognised_text = (
+            "School of Sanctuary concepts will be taught and promoted within\n"
+            "the PSHE curriculum."
+        )
+
+        comparison_text = extraction._native_pdf_text_for_ocr(
+            content_stream_text, native_lines
+        )
+        self.assertEqual(
+            comparison_text,
+            "School of Sanctuary concepts will be taught and\n"
+            "promoted within the PSHE curriculum.",
+        )
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(
+                comparison_text, recognised_text
+            ),
+            "",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

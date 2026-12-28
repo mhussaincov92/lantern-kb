@@ -1964,6 +1964,26 @@ def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | N
     )
 
 
+def _native_pdf_text_for_ocr(
+    page_text: str,
+    lines: list[_PdfLine],
+) -> str:
+    """Use the visual native line order when comparing against OCR output.
+
+    PyPDF's page_text follows PDF content-stream order, which can differ from
+    the coordinate-sorted TextBlocks that LanternKB serialises. RapidOCR also
+    orders detections by page coordinates, so comparing it with those same
+    native visual lines avoids false differences caused by stream order.
+    The original page_text and native extraction blocks remain untouched.
+    """
+    visual_lines = [
+        line.plain_text.strip()
+        for line in lines
+        if line.plain_text.strip()
+    ]
+    return "\n".join(visual_lines) if visual_lines else page_text
+
+
 def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
     """Remove duplicate OCR sentences without dropping partial new sentences."""
     native_normalised = _normalise_text_for_deduplication(native_text)
@@ -2238,8 +2258,11 @@ def extract_pdf(
                             )
                         ocr_result = ocr_session.recognize_page(page_index)
                         recognised_text = str(getattr(ocr_result, "text", "") or "")
+                        native_text_for_ocr = _native_pdf_text_for_ocr(
+                            page_text, lines
+                        )
                         additional_text = _pdf_ocr_additional_lines(
-                            page_text, recognised_text
+                            native_text_for_ocr, recognised_text
                         )
                         if additional_text:
                             additional_bytes = (
