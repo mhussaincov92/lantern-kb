@@ -126,7 +126,14 @@ class PdfOcrSession:
             raise RuntimeError(
                 f"PDF page renderer could not open the document ({type(exc).__name__})."
             ) from exc
-        self._engine = _load_rapid_ocr(self.language)
+        try:
+            self._engine = _load_rapid_ocr(self.language)
+        except Exception:
+            close = getattr(self._document, "close", None)
+            if callable(close):
+                close()
+            self._document = None
+            raise
 
     def recognize_page(self, page_number: int) -> OcrPageResult:
         """Recognise one page; page_number is one-based."""
@@ -171,11 +178,15 @@ class PdfOcrSession:
                 for value in (getattr(result, "txts", None) or ())
                 if str(value).strip()
             )
-            scores = tuple(
-                float(value)
-                for value in (getattr(result, "scores", None) or ())
-                if isinstance(value, (int, float)) and math.isfinite(float(value))
-            )
+            score_values = []
+            for value in (getattr(result, "scores", None) or ()):
+                try:
+                    score = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(score):
+                    score_values.append(score)
+            scores = tuple(score_values)
 
             boxes = getattr(result, "boxes", None)
             if boxes is not None and len(boxes) == len(texts):
