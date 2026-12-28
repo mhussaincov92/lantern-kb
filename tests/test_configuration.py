@@ -963,6 +963,69 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(result, root / "knowledge.sqlite3")
 
 
+    def test_pdf_ocr_settings_default_to_bounded_local_english_processing(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                kb._pdf_ocr_settings({"ingestion": {}}),
+                (True, "en", 220, 12_000_000, 2_000),
+            )
+
+    def test_pdf_ocr_settings_accept_explicit_disable_and_language_override(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                kb._pdf_ocr_settings({
+                    "ingestion": {
+                        "pdf_ocr": {
+                            "enabled": False,
+                            "language": "fr",
+                            "dpi": 180,
+                            "max_page_pixels": 8_000_000,
+                            "max_pages": 75,
+                        }
+                    }
+                }),
+                (False, "fr", 180, 8_000_000, 75),
+            )
+
+    def test_pdf_ocr_environment_overrides_json_settings(self):
+        settings = {
+            "ingestion": {
+                "pdf_ocr": {
+                    "enabled": False,
+                    "language": "fr",
+                    "dpi": 180,
+                    "max_page_pixels": 8_000_000,
+                    "max_pages": 75,
+                }
+            }
+        }
+        environment = {
+            "LANTERN_KB_PDF_OCR_ENABLED": "yes",
+            "LANTERN_KB_PDF_OCR_LANGUAGE": "en",
+            "LANTERN_KB_PDF_OCR_DPI": "240",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(
+                kb._pdf_ocr_settings(settings),
+                (True, "en", 240, 8_000_000, 75),
+            )
+
+    def test_invalid_pdf_ocr_settings_are_rejected(self):
+        invalid_configs = (
+            {"enabled": "sometimes"},
+            {"language": "english language name"},
+            {"dpi": 72},
+            {"dpi": True},
+            {"max_page_pixels": 999},
+            {"max_pages": 0},
+        )
+        with patch.dict(os.environ, {}, clear=True):
+            for invalid in invalid_configs:
+                with self.subTest(invalid=invalid):
+                    with self.assertRaisesRegex(RuntimeError, "ingestion.pdf_ocr"):
+                        kb._pdf_ocr_settings({"ingestion": {"pdf_ocr": invalid}})
+
+
 
 if __name__ == "__main__":
     unittest.main()
