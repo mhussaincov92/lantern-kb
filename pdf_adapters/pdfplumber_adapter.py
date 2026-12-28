@@ -35,6 +35,61 @@ class PdfPlumberSession(PdfLayoutSession):
         # while preserving bullet glyphs, punctuation and every word.
         return re.sub(r"\s+", " ", str(value)).strip()
 
+    @staticmethod
+    def _starts_bullet(value: str) -> bool:
+        text = str(value or "").lstrip()
+        if text.startswith(("~", "•", "·", "●", "▪", "‣", "◦", "○", "*")):
+            return True
+        return re.match(r"^[-–—]\s+", text) is not None
+
+    @classmethod
+    def _coalesce_wrapped_bullet_rows(
+        cls,
+        rows: list[tuple[str, ...]],
+    ) -> tuple[tuple[str, ...], ...]:
+        """Rejoin wrapped cell lines in tables laid out as bullet-list columns.
+
+        Some native PDFs expose each printed line as a separate table row even
+        when the visual cell is a single wrapped heading or bullet. Only apply
+        this heuristic when the table clearly contains repeated bullet entries.
+        Lowercase continuations are folded into the preceding cell; new bullet
+        entries remain separate and retain their original column positions.
+        """
+        if not any(
+            sum(cls._starts_bullet(cell) for cell in row) >= 2
+            for row in rows
+        ):
+            return tuple(rows)
+
+        mutable_rows = [list(row) for row in rows]
+        for row_index in range(1, len(mutable_rows)):
+            previous = mutable_rows[row_index - 1]
+            current = mutable_rows[row_index]
+            for column_index, current_cell in enumerate(current):
+                if not current_cell or cls._starts_bullet(current_cell):
+                    continue
+                if column_index >= len(previous):
+                    continue
+
+                prior = previous[column_index].rstrip()
+                continuation = current_cell.lstrip()
+                if not prior or not continuation or not continuation[0].islower():
+                    continue
+                if prior[-1] in ".!?;:":
+                    continue
+                if not (prior[-1].isalnum() or prior.endswith(("-", "‐", "‑"))):
+                    continue
+
+                joiner = "" if prior.endswith(("-", "‐", "‑")) else " "
+                previous[column_index] = prior + joiner + continuation
+                current[column_index] = ""
+
+        return tuple(
+            tuple(row)
+            for row in mutable_rows
+            if any(cell for cell in row)
+        )
+
     def extract_page(self, page_number: int, *, max_text_bytes: int | None = None) -> PdfPageLayout:
         if self._closed:
             raise RuntimeError("PDF layout session is closed.")
@@ -160,6 +215,9 @@ class PdfPlumberSession(PdfLayoutSession):
                 normalised_rows = [
                     row for row in normalised_rows if any(cell for cell in row)
                 ]
+                normalised_rows = list(
+                    self._coalesce_wrapped_bullet_rows(normalised_rows)
+                )
                 if not normalised_rows:
                     continue
                 column_count = max(len(row) for row in normalised_rows)

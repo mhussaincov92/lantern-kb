@@ -13,6 +13,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import pdf_adapters
 import structured_extraction
+from pdf_adapters.pdfplumber_adapter import PdfPlumberSession
 
 
 def write_ruled_three_column_pdf(path: Path) -> None:
@@ -87,7 +88,9 @@ def write_ruled_three_column_pdf(path: Path) -> None:
     commands.append("q 0.7 w")
     for x in (40, 216, 392, 568):
         commands.append(f"{x} 340 m {x} 700 l S")
-    for y in (700, 636, 572, 508, 444, 380, 340):
+    # Split the wrapped two-line heading at a physical row boundary. The
+    # adapter must restore it as one logical heading in each column.
+    for y in (700, 676, 636, 572, 508, 444, 380, 340):
         commands.append(f"40 {y} m 568 {y} l S")
     commands.append("Q")
     text("Closing paragraph after the ruled table.", 40, 300)
@@ -300,6 +303,7 @@ class PdfAdapterTests(unittest.TestCase):
         self.assertEqual(len(tables), 1)
         table = tables[0]
         self.assertEqual(table.page_number, 1)
+        self.assertEqual(len(table.rows), 6)
         self.assertEqual(
             table.rows[0],
             (
@@ -339,6 +343,26 @@ class PdfAdapterTests(unittest.TestCase):
         self.assertEqual(
             text.count("~ Be committed to their profession"),
             1,
+        )
+
+    def test_bullet_table_wrapped_continuations_rejoin_without_shifting_columns(self):
+        rows = (
+            ("We would like our", "We would like our", "We would like our governors and"),
+            ("children to:", "parents and carers to:", "teaching community to:"),
+            ("~ First long value", "~ Second value", "~ Third well-"),
+            ("and continuation", "~ New bullet", "being"),
+        )
+        self.assertEqual(
+            PdfPlumberSession._coalesce_wrapped_bullet_rows(rows),
+            (
+                (
+                    "We would like our children to:",
+                    "We would like our parents and carers to:",
+                    "We would like our governors and teaching community to:",
+                ),
+                ("~ First long value and continuation", "~ Second value", "~ Third well-being"),
+                ("", "~ New bullet", ""),
+            ),
         )
 
     def test_layout_adapter_preserves_spaces_in_native_prose_around_tables(self):
