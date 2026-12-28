@@ -1,12 +1,12 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priorities 1–4 are complete on `feature/native-pipeline-adapters`. Priority 5 (Native PDF tables) is now IN PROGRESS: the replaceable native-layout adapter, legacy fallback, independent OCR plumbing, deterministic fixtures and packaged smoke assertions are being added. Focused/full tests and the Windows package gate for this new work remain pending. Priorities 6–7 remain not started as numbered priorities; Priority 8 remains partial.
+> **Status:** Active roadmap. Priorities 1–4 are complete on `feature/native-pipeline-adapters`. Priority 5 (Native PDF tables) remains IN PROGRESS: the replaceable native-layout adapter, legacy fallback, independent OCR plumbing, wrapped-cell handling, deterministic tests and packaged native-PDF acceptance are implemented and verified. Cross-page table continuation remains open. Priorities 6–7 remain not started as numbered priorities; Priority 8 remains partial.
 >
 > **Status date:** 2026-12-28.
 >
-> **Last verified native-branch baseline:** `feature/native-pipeline-adapters`, commit `c057d4364940d16970ce8d46efe523e83f091396`; Windows run #454 passed Priority 4. The current Priority 5 implementation and its new tests/package fixture are not yet verified.
+> **Last verified Priority 5 implementation:** `feature/native-pipeline-adapters`, commit `2a6b6d296c6b608132550c7760e626b1652bc4f2`; Windows run #488 passed the complete native-PDF acceptance gates. Priority 5 remains in progress because cross-page table continuation has not yet been implemented and verified.
 >
-> **Latest successful native-branch CI:** run [#454](https://github.com/mhussaincov92/lantern-kb/actions/runs/52245552049) passed the 430-test Windows Python 3.11 offline suite, all 9 provider-pairwise cases, and the Windows PyInstaller build, packaged ingestion/restart, and updater data-preservation checks on commit `c057d4364940d16970ce8d46efe523e83f091396`. Historical runner-allocation failures in #425–#448 are recorded below; they were resolved by the successful #454 run. Priority 5 tests and package acceptance have not yet been run.
+> **Latest successful native-branch CI:** run [#488](https://github.com/mhussaincov92/lantern-kb/actions/runs/52374532624) passed 445 Windows Python 3.11 offline tests, all 9 provider-pairwise cases, the Windows PyInstaller build, both packaged PDF/DOCX ingestion and restart checks, the two official Parkgate PDF checks, updater data preservation, and the Windows executable artifact upload. The successful artifact is [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52374532624/artifacts/18084230696).
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
@@ -53,7 +53,7 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 7. **Local OCR — NOT STARTED.** No OCR engine is invoked or bundled. Any implementation must remain local/offline, bounded, provenance-aware, and native-text-first; mixed-page refinement follows the basic local OCR path.
 8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed again in Priority 3 run #405. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
-Priority status is evidence-based and branch-specific. Priorities 1–4 are complete on this development branch. Priority 5 is in progress but must not be marked complete until the focused PDF adapter tests, full Windows regression, provider-combination checks, and packaged executable acceptance all pass. OCR feasibility and local OCR remain separate later priorities.
+Priority status is evidence-based and branch-specific. Priorities 1–4 are complete on this development branch. Priority 5 has passed the focused PDF adapter tests, the full Windows regression (445 tests), all nine provider combinations, and packaged executable acceptance—including both official Parkgate policies and updater data preservation—in run #488. It remains IN PROGRESS because cross-page table continuation is not yet implemented and verified. OCR feasibility and local OCR remain separate later priorities.
 
 ## 3. Verified current baseline
 
@@ -102,7 +102,7 @@ This snapshot was checked against Priority 3 final implementation and verificati
 - CSV preserves logical records, quoted commas/newlines, ragged rows and empty positions. Short records are padded without shifting columns and emit `csv.ragged_rows`. Header inference remains disabled unless explicitly configured.
 - Markdown retains GFM pipe-table recognition, alignment, escaped pipes, inline-code handling and fenced-code exclusions. Text/table blocks now include source line ranges and section paths without changing the existing canonical table serialization.
 - EPUB chapters continue through the shared HTML extractor, preserving chapter order and chapter/image context.
-- PDF extraction retains the pypdf native-text path and conservative aligned-row heuristic as a fallback. Priority 5 adds a replaceable `pdfplumber` native-layout adapter that recognises ruled cell boundaries and wrapped cell content, while preserving text outside table regions in page reading order. It does not guess headers. Layout and OCR use independent adapter registries; the lazy RapidOCR bridge targets the separate local OCR session contract. This implementation still needs focused/full/package verification and does not yet provide cross-page table continuation.
+- PDF extraction retains the pypdf native-text path and conservative aligned-row heuristic as a fallback. Priority 5 adds a replaceable `pdfplumber` native-layout adapter that recognises ruled cell boundaries and wrapped cell content, while preserving text outside table regions in page reading order. It does not guess headers. Layout and OCR use independent adapter registries; the lazy RapidOCR bridge targets the separate local OCR session contract. A guarded bullet-table continuation rule rejoins lowercase wrapped cell lines without merging new bullet entries or shifting columns. Run #488 passed focused/full/package verification. Cross-page table continuation remains open. OCR is off by default; the torture bundle's raster pages have not been tested with the LanternKB OCR runtime.
 - Standalone image formats continue to retain original image bytes and source-linked occurrences. Image OCR and visual interpretation are not implemented.
 - SQLite remains the single authoritative knowledge store. Schema version 3 adds per-source `source_extractions` and ordered `source_blocks` alongside the existing documents, source files, chunks, embeddings, and image asset/occurrence tables. Source identity, raw-source SHA-256, profile fingerprint, block/serializer versions, warnings, page spans, block JSON, locations, section paths, and canonical-text offsets survive restarts and source-file deletion. Priority 4 row-aware chunking is complete and verified by run #454.
 
@@ -1205,7 +1205,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Priority 2 — Finish structured extraction | **COMPLETE on this branch** at `b5ff42e843bb39585244597e4651602c8cd7518b`; run #389 passed 401 Windows tests, 9/9 provider jobs, and packaged integration/persistence/update checks |
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
 | Priority 4 — Row-aware chunking | **COMPLETE** at `c057d4364940d16970ce8d46efe523e83f091396`; Windows run #454 passed 430 offline tests, all 9 provider-pairwise cases, PyInstaller build, packaged ingestion/restart and updater preservation |
-| Priority 5 — Native PDF tables | **IN PROGRESS**; implementation commit `b9a493a575607edc105de5bca65e8559dca44a0d`, with follow-up fix/test commit pending. pdfplumber layout adapter now carries positioned character fragments (including explicit word-space boundaries), preserves outside-table prose, retains pypdf fallback and independent OCR seam. Benchmark-shaped five-column unit fixture and public Parkgate native-table package gate added; verification pending; multi-page continuation remains |
+| Priority 5 — Native PDF tables | **IN PROGRESS**; latest verified implementation commit `2a6b6d296c6b608132550c7760e626b1652bc4f2`. pdfplumber carries positioned character fragments and explicit word-space boundaries, preserves outside-table prose, and retains the pypdf fallback and independent OCR seam. Ruled five-column torture-shaped fixture, wrapped bullet-table continuation tests, both official Parkgate PDFs, Windows package acceptance, updater preservation and artifact upload all passed in run #488 (445 offline tests; 9/9 provider cases). Cross-page table continuation remains open. |
 | Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
 | Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
 | Priority 8 — Release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
@@ -1375,7 +1375,26 @@ Windows run [#485](https://github.com/mhussaincov92/lantern-kb/actions/runs/5236
 
 **Run #486 packaged result:** the PyInstaller build and its initial integration/restart smoke passed. The next packaged ingestion smoke failed because the simple unruled text table on page 1 (`Apples 12 / Pears 8 / Plums 5`) was emitted as prose; page 2's ruled three-column table was correctly extracted. The public Parkgate PDF step, updater preservation check and artifact upload were consequently skipped. This identified a hybrid-dispatch regression: if pdfplumber returns no ruled table regions, the pypdf aligned-row detector must still run. Follow-up patch now dispatches per page (pdfplumber for ruled tables, pypdf legacy for pages without ruled regions) and adds a deterministic unruled-table regression. Next automatic run must verify this fix and then execute the public Parkgate acceptance script.
 
-The next automatic Windows run must pass the legacy packaged-ingestion smoke and then execute the public PSHE and Teaching & Learning policy acceptance test. Priority 5 remains in progress until that gate, the updater preservation check and artifact upload all pass. The OCR torture PDF's raster pages have not been processed by the LanternKB OCR runtime in this native branch; no OCR accuracy claim is made.
+**Run #488 closed the remaining initial native-PDF acceptance gates:** the legacy packaged-ingestion smoke passed, both official Parkgate policies passed, the updater preserved all user data, and the Windows executable artifact uploaded successfully. Priority 5 remains in progress only for the outstanding cross-page table-continuation work. The OCR torture PDF's raster pages have not been processed by the LanternKB OCR runtime in this native branch; no OCR accuracy claim is made.
+
+### Priority 5 wrapped-cell correction and full native-PDF acceptance — 28 December 2026
+
+**Branch:** `feature/native-pipeline-adapters`. **Verified implementation commit:** `2a6b6d296c6b608132550c7760e626b1652bc4f2`.
+
+Run [#487](https://github.com/mhussaincov92/lantern-kb/actions/runs/52372907297) passed the 443-test offline regression and all nine provider combinations. The executable built and the packaged PDF/DOCX ingestion/restart gates passed, but the public Teaching and Learning policy check found that its three wrapped column headings were split into separate physical table rows. Inspection of the original page confirmed that each pair of lines belongs to one logical heading within its column.
+
+**Correction:** commit `2a6b6d296c6b608132550c7760e626b1652bc4f2` added guarded wrapped-cell coalescing for bullet-list tables. Lowercase continuation lines are rejoined in the same column; hyphenated wraps are retained correctly; new bullet entries remain separate. The synthetic PDF fixture now splits its three headings across physical rows, and a focused regression covers heading and body continuations without shifting columns.
+
+**Run [#488](https://github.com/mhussaincov92/lantern-kb/actions/runs/52374532624) — SUCCESS:**
+- Windows Python 3.11 offline regression: **445/445 tests passed**.
+- Provider pairwise matrix: **9/9 passed**.
+- One-file Windows executable built and packaged.
+- Both packaged PDF/DOCX ingestion and SQLite restart-persistence checks passed.
+- Both official Parkgate PDFs passed the packaged acceptance test. The PSHE unique marker occurred exactly once; the Teaching and Learning policy retained its two distinct page-one tables and all three correct column relationships.
+- Updater safety passed: only `LanternKB.exe` was replaced; configuration, database, SQLite backup, source folders, logs and user files were preserved.
+- Artifact `LanternKB-windows-smoke-build` uploaded successfully (57,040,325 bytes; SHA-256 `1e2fa0b91acc643ff6717204858bd5dab01de0637ca127a0fd220439b573f19f`).
+
+**Remaining limits:** Priority 5 remains IN PROGRESS until cross-page table continuation is implemented and verified. OCR remained disabled for this native-table acceptance; the torture bundle's raster/OCR pages have not been processed by LanternKB's OCR runtime. This was hosted Windows CI only: no Acer installation, live database, or native ARM64 certification was tested. No merge to `main` or release was made.
 
 ### Priority 5 initial implementation — 28 December 2026
 
