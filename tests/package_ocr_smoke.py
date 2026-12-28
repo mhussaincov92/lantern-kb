@@ -125,9 +125,13 @@ def create_mixed_pdf(path: Path, native_pdf: Path, scanned_pdf: Path) -> None:
         writer.write(handle)
 
 
-def request_json(url: str, method: str = "GET") -> dict:
+def request_json(
+    url: str,
+    method: str = "GET",
+    timeout: float = 10,
+) -> dict:
     request = urllib.request.Request(url, method=method)
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read())
 
 
