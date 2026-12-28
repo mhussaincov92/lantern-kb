@@ -1,0 +1,201 @@
+"""Offline tests for native-first OCR fallback on scanned and mixed PDFs."""
+
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+import structured_extraction as extraction
+
+
+class FakeOcrSession:
+    def __init__(self, results=None, error=None):
+        self.results = dict(results or {})
+        self.error = error
+        self.pages_seen = []
+        self.closed = False
+
+    def recognize_page(self, page_number):
+        self.pages_seen.append(page_number)
+        if self.error is not None:
+            raise self.error
+        return self.results.get(
+            page_number,
+            SimpleNamespace(text="", mean_confidence=None, engine="fake-ocr"),
+        )
+
+    def close(self):
+        self.closed = True
+
+
+class PdfOcrFallbackTests(unittest.TestCase):
+    @staticmethod
+    def _page(text="", images=None):
+        return SimpleNamespace(
+            extract_text=lambda: text,
+            images=images or {},
+        )
+
+    def _extract(self, pages, session, **kwargs):
+        factory_calls = []
+
+        def make_session(path, **settings):
+            factory_calls.append((Path(path), settings))
+            return session
+
+        reader = SimpleNamespace(pages=list(pages))
+        result = extraction.extract_pdf(
+            Path("synthetic-scanned.pdf"),
+            reader_factory=lambda _path: reader,
+            ocr_enabled=True,
+            ocr_session_factory=make_session,
+            **kwargs,
+        )
+        return result, factory_calls
+
+    def test_image_only_page_becomes_searchable_ocr_text_with_page_provenance(self):
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="School dinners must be ordered in advance.",
+                mean_confidence=0.94,
+                engine="fake-ocr",
+            )
+        })
+        result, calls = self._extract([self._page()], session)
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(session.pages_seen, [1])
+        self.assertTrue(session.closed)
+        ocr_blocks = [
+            block for block in result.blocks
+            if isinstance(block, extraction.TextBlock) and block.kind == "ocr"
+        ]
+        self.assertEqual(len(ocr_blocks), 1)
+        self.assertEqual(ocr_blocks[0].page_number, 1)
+        self.assertIn("fake-ocr", ocr_blocks[0].location)
+        self.assertIn("0.94", ocr_blocks[0].location)
+        self.assertIn(
+            "School dinners must be ordered in advance.",
+            extraction.serialize_extraction(result),
+        )
+
+    def test_mixed_page_keeps_native_text_and_adds_only_new_ocr_lines(self):
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="NATIVE HEADER\nScanned paragraph remains searchable.",
+                mean_confidence=0.91,
+                engine="fake-ocr",
+            )
+        })
+        result, _calls = self._extract(
+            [self._page("NATIVE HEADER")],
+            session,
+        )
+        text = extraction.serialize_extraction(result)
+
+        self.assertEqual(text.count("NATIVE HEADER"), 1)
+        self.assertEqual(text.count("Scanned paragraph remains searchable."), 1)
+        self.assertTrue(any(
+            isinstance(block, extraction.TextBlock)
+            and block.kind == "ocr"
+            and block.page_number == 1
+            for block in result.blocks
+        ))
+        self.assertTrue(session.closed)
+
+    def test_large_embedded_image_triggers_ocr_even_with_long_native_text(self):
+        image = SimpleNamespace(data=b"x" * (16 * 1024), name="scan.bin")
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="Text inside the scanned figure.",
+                mean_confidence=0.88,
+                engine="fake-ocr",
+            )
+        })
+        native_text = "Selectable page introduction. " * 8
+        result, _calls = self._extract(
+            [self._page(native_text, images={"/Im0": image})],
+            session,
+        )
+
+        self.assertEqual(session.pages_seen, [1])
+        text = extraction.serialize_extraction(result)
+        self.assertIn("Selectable page introduction.", text)
+        self.assertIn("Text inside the scanned figure.", text)
+        self.assertTrue(any(
+            warning.code == "pdf.image_extraction_failed"
+            for warning in result.warnings
+        ))
+
+    def test_native_text_page_is_not_sent_to_ocr(self):
+        native_text = "Selectable text is already available on this page. " * 4
+        session = FakeOcrSession()
+        result, calls = self._extract([self._page(native_text)], session)
+
+        self.assertEqual(calls, [])
+        self.assertEqual(session.pages_seen, [])
+        self.assertFalse(session.closed)
+        self.assertIn(native_text.strip(), extraction.serialize_extraction(result))
+
+    def test_ocr_failure_is_reported_and_session_is_closed(self):
+        session = FakeOcrSession(error=RuntimeError("injected OCR failure"))
+        result, _calls = self._extract([self._page()], session)
+
+        warning = next(
+            warning for warning in result.warnings
+            if warning.code == "pdf.ocr_failed"
+        )
+        self.assertEqual(warning.severity, "error")
+        self.assertEqual(warning.location, "PDF page 1")
+        self.assertEqual(result.blocks, ())
+        self.assertTrue(session.closed)
+
+    def test_ocr_page_limit_stops_further_page_rendering(self):
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="Recovered first page.",
+                mean_confidence=0.9,
+                engine="fake-ocr",
+            )
+        })
+        result, _calls = self._extract(
+            [self._page(), self._page()],
+            session,
+            ocr_max_pages=1,
+        )
+
+        self.assertEqual(session.pages_seen, [1])
+        self.assertTrue(any(
+            warning.code == "pdf.ocr_page_limit"
+            for warning in result.warnings
+        ))
+        self.assertIn("Recovered first page.", extraction.serialize_extraction(result))
+        self.assertTrue(session.closed)
+
+    def test_ocr_text_obeys_existing_document_text_byte_limit(self):
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="This OCR result is deliberately longer than the limit.",
+                mean_confidence=0.9,
+                engine="fake-ocr",
+            )
+        })
+        result, _calls = self._extract(
+            [self._page()],
+            session,
+            max_bytes=12,
+        )
+
+        self.assertFalse(any(
+            isinstance(block, extraction.TextBlock) and block.kind == "ocr"
+            for block in result.blocks
+        ))
+        self.assertTrue(any(
+            warning.code == "pdf.ocr_failed"
+            and warning.severity == "error"
+            for warning in result.warnings
+        ))
+        self.assertTrue(session.closed)
+
+
+if __name__ == "__main__":
+    unittest.main()
