@@ -122,7 +122,7 @@ jobs:
         run: uv sync --extra build
 
       - name: Build one-file Windows executable
-        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB --collect-all rapidocr --collect-all onnxruntime --collect-all pypdfium2 --collect-all cv2 lantern_kb.py
+        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB --collect-all rapidocr --collect-all onnxruntime --collect-all pypdfium2 --collect-all cv2 --copy-metadata rapidocr --copy-metadata onnxruntime --copy-metadata pypdfium2 --copy-metadata pillow --copy-metadata opencv-python-headless lantern_kb.py
 
       - name: Verify executable was produced
         shell: pwsh
@@ -135,6 +135,7 @@ jobs:
             throw "The generated executable is empty"
           }
           Write-Output "Verified dist/LanternKB.exe ($($item.Length) bytes)"
+          Copy-Item "OCR_MODEL_NOTICES.md" "dist/OCR_MODEL_NOTICES.md"
 
       - name: Test packaged PDF/DOCX ingestion and SQLite restart recovery
         shell: pwsh
@@ -157,6 +158,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: LanternKB-windows-smoke-build
-          path: dist/LanternKB.exe
+          path: |
+            dist/LanternKB.exe
+            dist/OCR_MODEL_NOTICES.md
           if-no-files-found: error
           retention-days: 2
