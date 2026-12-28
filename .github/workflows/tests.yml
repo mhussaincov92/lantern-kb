@@ -121,8 +121,11 @@ jobs:
       - name: Install runtime and packaging dependencies
         run: uv sync --extra build
 
-      - name: Build one-file Windows executable
-        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB --collect-all rapidocr --collect-all onnxruntime --collect-all pypdfium2 --collect-all cv2 --copy-metadata rapidocr --copy-metadata onnxruntime --copy-metadata pypdfium2 --copy-metadata pillow --copy-metadata opencv-python-headless lantern_kb.py
+      - name: Embed and verify offline OCR models
+        run: uv run python tools/embed_ocr_models.py
+
+      - name: Build one-file Windows executable with in-memory OCR models
+        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB --additional-hooks-dir hooks --hidden-import lantern_kb_ocr_models --collect-all onnxruntime --collect-all pypdfium2 --collect-all cv2 --copy-metadata rapidocr --copy-metadata onnxruntime --copy-metadata pypdfium2 --copy-metadata pillow --copy-metadata opencv-python-headless lantern_kb.py
 
       - name: Verify executable was produced
         shell: pwsh
@@ -136,6 +139,7 @@ jobs:
           }
           Write-Output "Verified dist/LanternKB.exe ($($item.Length) bytes)"
           Copy-Item "OCR_MODEL_NOTICES.md" "dist/OCR_MODEL_NOTICES.md"
+          Copy-Item "licenses/RapidOCR-APACHE-2.0.txt" "dist/RapidOCR-APACHE-2.0.txt"
 
       - name: Test packaged PDF/DOCX ingestion and SQLite restart recovery
         shell: pwsh
@@ -161,5 +165,6 @@ jobs:
           path: |
             dist/LanternKB.exe
             dist/OCR_MODEL_NOTICES.md
+            dist/RapidOCR-APACHE-2.0.txt
           if-no-files-found: error
           retention-days: 2
