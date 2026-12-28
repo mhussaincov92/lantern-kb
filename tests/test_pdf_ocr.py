@@ -389,6 +389,54 @@ class PdfOcrFallbackTests(unittest.TestCase):
         self.assertNotIn("Nearby source text:", serialised)
         self.assertEqual(serialised.count("学校尊重每一位学生"), 1)
 
+    def test_ocr_keeps_a_whole_new_sentence_when_its_first_line_matches_native_text(self):
+        native_text = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        recognised_text = (
+            "School of Sanctuary concepts will\n"
+            "not be taught and promoted within\n"
+            "the PSHE curriculum."
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            recognised_text,
+        )
+
+    def test_ocr_sentence_groups_remove_long_reflowed_duplicate_but_keep_new_sentence(self):
+        duplicate_sentence = (
+            "School of Sanctuary concepts will be taught and promoted within "
+            "the PSHE curriculum."
+        )
+        new_sentence = "Families will receive further information next week."
+        native_text = f"{duplicate_sentence}\n{new_sentence}"
+        recognised_text = (
+            "School of Sanctuary\n"
+            "concepts will be taught\n"
+            "and promoted within the\n"
+            "PSHE curriculum.\n"
+            "Families will receive further information next week."
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            new_sentence,
+        )
+
+    def test_ocr_sentence_group_preserves_a_new_chinese_sentence(self):
+        native_text = "学校尊重每一位学生。"
+        recognised_text = (
+            "学校尊重每一位学生，\n"
+            "并为所有孩子提供安全的学习环境。"
+        )
+
+        self.assertEqual(
+            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
+            recognised_text,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1965,42 +1965,52 @@ def _pdf_run_to_table(lines: list[_PdfLine], page_number: int) -> TableBlock | N
 
 
 def _pdf_ocr_additional_lines(native_text: str, recognised_text: str) -> str:
-    """Remove page-wide OCR duplicates while retaining genuinely new content."""
+    """Remove duplicate OCR sentences without dropping partial new sentences."""
     native_normalised = _normalise_text_for_deduplication(native_text)
     native_tokens = _text_tokens_for_deduplication(native_text)
-    lines = [line.strip() for line in recognised_text.splitlines() if line.strip()]
-    duplicate_lines: set[int] = set()
 
-    if native_normalised:
-        # First remove OCR lines that are already contiguous passages in the
-        # native page, regardless of how either extractor wrapped the text.
-        for index, line in enumerate(lines):
-            if _ocr_fragment_matches_native(line, native_normalised, native_tokens):
-                duplicate_lines.add(index)
+    # RapidOCR returns one item per detected text box, which is often a visual
+    # line rather than a sentence. Keep adjacent lines together until a real
+    # sentence boundary (or blank paragraph boundary) is reached. Comparing
+    # whole groups means a shared opening line is never discarded when a later
+    # OCR line adds a meaningful word such as "not".
+    sentence_end = re.compile(r"""[.!?。！？]+["'’”»›)\]}）】」』]*$""")
+    groups: list[list[str]] = []
+    current_group: list[str] = []
 
-        # OCR can split a native word or sentence across short fragments.
-        # Compare small adjacent groups as well, but only discard a group when
-        # the complete compact text matches or has one minor token-level OCR
-        # error. Extra words and reordered/new information are retained.
-        for start in range(len(lines)):
-            for group_size in range(2, min(4, len(lines) - start) + 1):
-                indices = range(start, start + group_size)
-                if all(index in duplicate_lines for index in indices):
-                    continue
-                candidate = "\n".join(lines[start:start + group_size])
-                if _ocr_fragment_matches_native(
-                    candidate, native_normalised, native_tokens
-                ):
-                    duplicate_lines.update(indices)
+    for raw_line in recognised_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current_group:
+                groups.append(current_group)
+                current_group = []
+            continue
+
+        current_group.append(line)
+        group_tokens = _text_tokens_for_deduplication(" ".join(current_group))
+        # A terminal period after a very short abbreviation (for example
+        # "Dr.") should not prematurely split the paragraph.
+        if sentence_end.search(line) and len(group_tokens) > 1:
+            groups.append(current_group)
+            current_group = []
+
+    if current_group:
+        groups.append(current_group)
 
     additions: list[str] = []
     seen: set[str] = set()
-    for index, line in enumerate(lines):
-        normalised = _normalise_text_for_deduplication(line)
-        if index in duplicate_lines or not normalised or normalised in seen:
+    for group in groups:
+        candidate = "\n".join(group)
+        normalised = _normalise_text_for_deduplication(candidate)
+        if not normalised or normalised in seen:
             continue
-        additions.append(line)
+        if native_normalised and _ocr_fragment_matches_native(
+            candidate, native_normalised, native_tokens
+        ):
+            continue
+        additions.extend(group)
         seen.add(normalised)
+
     return "\n".join(additions).strip()
 
 
