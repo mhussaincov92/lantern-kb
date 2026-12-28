@@ -313,6 +313,21 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 with patch.object(kb, setting, value + 1):
                     self.assertNotEqual(kb.extraction_profile_fingerprint(), baseline)
 
+    def test_pdf_ocr_profile_changes_do_not_invalidate_non_pdf_sources(self):
+        text_profile = kb.extraction_profile_fingerprint(".txt")
+        pdf_profile = kb.extraction_profile_fingerprint(".pdf")
+
+        with patch.object(kb, "PDF_OCR_LANGUAGE", "fr"):
+            self.assertEqual(kb.extraction_profile_fingerprint(".txt"), text_profile)
+            self.assertNotEqual(kb.extraction_profile_fingerprint(".pdf"), pdf_profile)
+
+        with patch.object(kb, "PDF_OCR_ENABLED", False):
+            self.assertEqual(kb.extraction_profile_fingerprint(".txt"), text_profile)
+            self.assertNotEqual(
+                kb.extraction_profile_fingerprint(".pdf"),
+                pdf_profile,
+            )
+
     def test_serializer_version_change_reprocesses_unchanged_source_automatically(self):
         path = self.docs / "unchanged.txt"
         path.write_text(
@@ -324,14 +339,14 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(first_result["reprocessed_sources"], 1)
         current = self.source_record(path)
         self.assertEqual(current["serializer_version"], 3)
-        current_profile = kb.extraction_profile_fingerprint()
+        current_profile = kb.extraction_profile_fingerprint(path.suffix)
 
         with patch.object(
             kb.structured_extraction,
             "CANONICAL_TEXT_SERIALIZER_VERSION",
             1,
         ):
-            legacy_profile = kb.extraction_profile_fingerprint()
+            legacy_profile = kb.extraction_profile_fingerprint(path.suffix)
         self.assertNotEqual(legacy_profile, current_profile)
         self.assertEqual(kb.EXTRACTION_PROFILE_REVISION, 1)
         self.assertEqual(kb.structured_extraction.EXTRACTION_BLOCK_SCHEMA_VERSION, 1)
