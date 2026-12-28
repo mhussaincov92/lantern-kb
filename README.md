@@ -43,7 +43,7 @@ original selectable text. OCR results keep their PDF page number and report
 controlled warnings when a page cannot be recognised.
 
 OCR is local: document pages are not sent to an online recognition service.
-The default language is English. Set the `ingestion.pdf_ocr.language` value
+The default route is multilingual (`multi`). Set `ingestion.pdf_ocr.language` to a specific supported code when appropriate.
 to a supported RapidOCR language code, for example `en`, `fr`, `de` or
 `es`. The bundled PP-OCRv6 small model supports a broad set of languages,
 but not every language or writing system; see
@@ -63,7 +63,7 @@ Example configuration:
   "ingestion": {
     "pdf_ocr": {
       "enabled": true,
-      "language": "en",
+      "language": "multi",
       "dpi": 220,
       "max_page_pixels": 12000000,
       "max_pages": 2000
