@@ -372,29 +372,35 @@ def main() -> int:
                 # provenance for the duplicated marker. The marker-count
                 # acceptance condition above remains exactly one occurrence.
                 diagnostic_blocks = []
-                for item in block_data.get(filename, []):
+                for block_index, item in enumerate(block_data.get(filename, [])):
+                    if item["page"] != 1:
+                        continue
                     data = item["data"]
-                    block_text = str(data.get("text", "") or "")
+                    block_text = str(
+                        data.get("text")
+                        or json.dumps(data, ensure_ascii=False)
+                    )
                     compact = normalise(block_text)
                     if (
                         data.get("kind") == "ocr"
-                        or ("schoolofsanctuary" in compact and "pshe" in compact)
+                        or any(
+                            term in compact
+                            for term in (
+                                "school", "sanctuary", "pshe",
+                                "curriculum", "planning",
+                            )
+                        )
                     ):
                         flattened = re.sub(r"\s+", " ", block_text).strip()
-                        marker_at = flattened.casefold().find("school of sanctuary")
-                        preview = (
-                            flattened[max(0, marker_at - 160):marker_at + 560]
-                            if marker_at >= 0
-                            else flattened[:900]
-                        )
                         diagnostic_blocks.append(
                             {
+                                "block_index": block_index,
                                 "page": item["page"],
                                 "block_type": item["block_type"],
                                 "kind": data.get("kind"),
                                 "location": data.get("location"),
                                 "characters": len(block_text),
-                                "preview": preview,
+                                "text": flattened[:1400],
                             }
                         )
                 raise AssertionError(
