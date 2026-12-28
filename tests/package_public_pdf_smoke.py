@@ -368,10 +368,40 @@ def main() -> int:
                     extracted[max(0, match.start() - 180):match.end() + 180]
                     for match in marker_pattern.finditer(extracted)
                 ]
+                # Diagnostic-only evidence: show the source block type and
+                # provenance for the duplicated marker. The marker-count
+                # acceptance condition above remains exactly one occurrence.
+                diagnostic_blocks = []
+                for item in block_data.get(filename, []):
+                    data = item["data"]
+                    block_text = str(data.get("text", "") or "")
+                    compact = normalise(block_text)
+                    if (
+                        data.get("kind") == "ocr"
+                        or ("schoolofsanctuary" in compact and "pshe" in compact)
+                    ):
+                        flattened = re.sub(r"\s+", " ", block_text).strip()
+                        marker_at = flattened.casefold().find("school of sanctuary")
+                        preview = (
+                            flattened[max(0, marker_at - 160):marker_at + 560]
+                            if marker_at >= 0
+                            else flattened[:900]
+                        )
+                        diagnostic_blocks.append(
+                            {
+                                "page": item["page"],
+                                "block_type": item["block_type"],
+                                "kind": data.get("kind"),
+                                "location": data.get("location"),
+                                "characters": len(block_text),
+                                "preview": preview,
+                            }
+                        )
                 raise AssertionError(
                     f"{filename} contains a duplicated or missing unique marker "
                     f"{sample['unique_marker']!r}: count={marker_count}. "
-                    f"Occurrence contexts: {contexts!r}"
+                    f"Occurrence contexts: {contexts!r}. "
+                    f"Source block diagnostics: {diagnostic_blocks!r}"
                 )
 
             blocks = block_data.get(filename, [])
