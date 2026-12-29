@@ -50,7 +50,7 @@ Source-mode unit tests do not certify the one-file executable. The Windows packa
 4. Runs `tests/package_ocr_smoke.py` against synthetic image-only and mixed PDFs. It verifies real OCR, native-text preservation, source-page provenance, no model-file extraction, executable cold start, per-page render/recognition timings, process working-set/private memory, and temporary runtime size.
 5. Runs `tests/package_upgrade_safety_smoke.ps1` to verify that an executable update preserves user configuration, databases, sidecars, backups, source documents and logs.
 
-The package tests must use disposable temporary directories and databases. Never point them at the user's configured knowledge store. CI also resolves the full OCR dependency set using Windows ARM64 wheels only, but wheel resolution is not native-runtime certification. A successful x64 hosted-runner build is Windows x64 evidence; it is not a native Windows ARM64 OCR run.
+The package tests must use disposable temporary directories and databases. Never point them at the user's configured knowledge store. The workflow uses a native `windows-11-arm` runner to install the OCR extras (including source-building `pyclipper`), run the OCR tests, build an ARM64 one-file executable and exercise packaged OCR. A green ARM64 job is native runner evidence; the user's Acer acceptance is still a separate host check.
 
 Focused PDF adapter tests can be run independently:
 

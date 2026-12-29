@@ -49,7 +49,7 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 3. **SQLite structural metadata — COMPLETE on `feature/native-pipeline-adapters`.** Additive SQLite schema version 3 persists ordered source-specific blocks, extraction provenance, warnings and page spans; profile fingerprints drive automatic reprocessing. See Section 3.3 and the Priority 3 ledger entry. Image-specific asset/occurrence records already exist.
 4. **Row-aware chunking — COMPLETE on `feature/native-pipeline-adapters`.** Schema version 4, canonical-range chunk specifications, repeated table context, complete-row grouping, and staged replacements passed the full 430-test Windows offline suite, all 9 provider-pairwise cases, and the Windows packaged gates in run #454. See the Priority 4 progress record below.
 5. **Native PDF tables — IN PROGRESS.** The new implementation adds pdfplumber-based ruled-cell detection, a selectable pypdf legacy adapter, separate layout/OCR registries, OCR duplicate suppression, PDF-only profile settings, deterministic three-column fixtures, and packaged acceptance coverage. Focused/full tests and Windows packaging remain unverified; multi-page table continuity remains outstanding.
-6. **OCR feasibility — IN PROGRESS.** RapidOCR 3.10.1, ONNX Runtime 1.31.1, PDFium 5.16.1 and headless OpenCV 5.1.0.95 are being carried as an optional build extra. The model-embedding helper, bounded runtime, offline source tests, real packaged OCR smoke and Windows ARM64 wheel-only resolution check have been added; full CI/package acceptance is pending.
+6. **OCR feasibility — IN PROGRESS.** RapidOCR 3.10.1, ONNX Runtime 1.31.1, PDFium 5.16.1 and headless OpenCV 5.1.0.95 are being carried as an optional build extra. The model-embedding helper, bounded runtime, offline source tests, real packaged OCR smoke and native Windows ARM64 build-and-run CI job have been added; full CI/package acceptance is pending.
 7. **Local OCR — NOT STARTED as a product rollout.** The Priority 6 throwaway runtime is disabled by default and is not a released or default-on feature. Any later rollout still requires quality review, language/scan acceptance, and native ARM64/host testing.
 8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed again in Priority 3 run #405. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
@@ -1042,9 +1042,13 @@ Windows package proof reports executable size, cold-start time, per-page
 render/inference time, process working-set/private memory and PyInstaller
 temporary footprint, and asserts that ONNX model files were not extracted.
 
-Windows ARM64 wheel resolution is tested separately with binary wheels only.
-That check does not substitute for running the complete packaged OCR test on
-native Windows ARM64 hardware. The user's Acer acceptance remains outstanding.
+PyPI does not currently publish a Windows ARM64 wheel for RapidOCR's
+`pyclipper` dependency. A binary-wheel-only resolver therefore fails
+correctly. The pipeline now tests the practical source-build route on GitHub's
+native `windows-11-arm` runner with the ARM64 MSVC toolchain: install the
+optional dependencies, import the native modules, run OCR tests, build a
+one-file ARM64 executable and run the actual packaged OCR smoke. A green job
+would prove the hosted ARM64 route, not yet the user's Acer acceptance.
 
 Exit criteria:
 - a specific stack and licence decision is documented;
@@ -1217,7 +1221,7 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
 | Priority 4 — Row-aware chunking | **COMPLETE** at `c057d4364940d16970ce8d46efe523e83f091396`; Windows run #454 passed 430 offline tests, all 9 provider-pairwise cases, PyInstaller build, packaged ingestion/restart and updater preservation |
 | Priority 5 — Native PDF tables | **COMPLETE on this branch** at `dba49305d5e45b312f9660bf4cc37567e0e14bf5`. Native ruled-table layout, five-column torture-shaped fixture, wrapped bullet-cell repair, guarded cross-page continuation with per-row page provenance, and PDF-only profile revision 3 passed run #492: 449 offline tests, 9/9 provider cases, packaged two-page continuation persisted in SQLite, both Parkgate policies, updater preservation and artifact upload. Known scope: page-edge continuation is limited to adjacent aligned ruled grids; the pypdf unruled fallback is retained but is not cross-page merged. OCR remains a separate later priority. |
-| Priority 6 — OCR feasibility | **IN PROGRESS**; optional RapidOCR build extra, hashed in-memory model embedding, bounded offline PDFium/ONNX runtime, package benchmark instrumentation, and Windows ARM64 wheel-only resolution check added; full acceptance pending CI |
+| Priority 6 — OCR feasibility | **IN PROGRESS**; optional RapidOCR build extra, hashed in-memory model embedding, bounded offline PDFium/ONNX runtime, package benchmark instrumentation, and native Windows ARM64 package-build and execution job added after wheel-only resolution identified a source-built dependency; full acceptance pending CI |
 | Priority 7 — Local OCR | Not started as a default/product rollout; the Priority 6 proof runtime remains disabled by default and is not yet a release feature |
 | Priority 8 — Release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
 | Supporting milestone — adapter modularity and independent pipeline contracts | **Complete on this branch only**; seven stages, 385 Windows tests, 9/9 matrix jobs and packaged integration all passed in run #384. Not a numbered delivery priority |

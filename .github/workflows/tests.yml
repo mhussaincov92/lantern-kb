@@ -109,45 +109,65 @@ jobs:
           LANTERN_KB_PROVIDER_MATRIX_CASE: ${{ matrix.case_id }}
 
 
-  windows-arm64-wheel-resolution:
-    name: Windows ARM64 optional OCR wheel resolution
-    runs-on: ubuntu-latest
+  windows-arm64-ocr-package:
+    name: Native Windows ARM64 OCR build and package smoke
+    runs-on: windows-11-arm
+    timeout-minutes: 60
     steps:
-      - name: Set up Python
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up native ARM64 Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+          architecture: "arm64"
 
-      - name: Resolve all optional OCR dependencies using Windows ARM64 wheels only
-        shell: bash
+      - name: Set up ARM64 MSVC build tools
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Verify native ARM64 Python and compiler
+        shell: pwsh
         run: |
-          mkdir -p "$RUNNER_TEMP/windows-arm64-ocr-wheels"
-          python -m pip download \
-            --dest "$RUNNER_TEMP/windows-arm64-ocr-wheels" \
-            --only-binary=:all: \
-            --platform win_arm64 \
-            --python-version 311 \
-            --implementation cp \
-            --abi cp311 \
-            "onnxruntime==1.31.1" \
-            "opencv-python-headless==5.1.0.95" \
-            "pypdfium2==5.16.1" \
-            "rapidocr==3.10.1"
-          python - <<'PY'
-          from pathlib import Path
-          import os
-          wheel_dir = Path(os.environ["RUNNER_TEMP"]) / "windows-arm64-ocr-wheels"
-          wheels = sorted(path.name for path in wheel_dir.glob("*.whl"))
-          if not wheels:
-              raise SystemExit("No Windows ARM64 OCR dependency wheels were downloaded.")
-          for wheel in wheels:
-              print(wheel)
-          required = ("onnxruntime-", "opencv_python_headless-", "pypdfium2-", "rapidocr-")
-          missing = [name for name in required if not any(wheel.startswith(name) for wheel in wheels)]
-          if missing:
-              raise SystemExit("Missing required Windows ARM64 wheel distributions: " + ", ".join(missing))
-          print(f"PASS: resolved {len(wheels)} binary wheels for CPython 3.11 / Windows ARM64.")
-          PY
+          uv run python -c "import platform, sysconfig; print('Machine:', platform.machine()); print('Platform:', sysconfig.get_platform()); assert platform.machine().lower() in ('arm64', 'aarch64'); assert 'arm64' in sysconfig.get_platform().lower()"
+          cl.exe /Bv
+
+      - name: Install optional OCR dependencies, compiling source-only native extensions
+        run: uv sync --extra build --extra ocr
+
+      - name: Verify native OCR dependencies load
+        run: |
+          uv run python -c "import platform, cv2, onnxruntime, pyclipper, pypdfium2, rapidocr; print('Native machine:', platform.machine()); print('OpenCV:', cv2.__version__); print('ONNX Runtime:', onnxruntime.__version__); print('PDFium:', pypdfium2.V_PYPDFIUM2); print('RapidOCR:', rapidocr.__version__ if hasattr(rapidocr, '__version__') else 'imported'); print('pyclipper:', pyclipper.__version__ if hasattr(pyclipper, '__version__') else 'imported')"
+
+      - name: Run OCR extraction, model and lazy-import tests
+        run: |
+          uv run python -m unittest discover -s tests -p "test_pdf_ocr.py" -v
+          uv run python -m unittest discover -s tests -p "test_pdf_ocr_runtime.py" -v
+          uv run python -m unittest discover -s tests -p "test_ocr_model_bundle.py" -v
+
+      - name: Build native Windows ARM64 one-file executable
+        shell: pwsh
+        run: ./tools/build_windows_exe.ps1
+
+      - name: Verify bundled OCR on native Windows ARM64
+        run: uv run python tests/package_ocr_smoke.py dist/LanternKB.exe
+
+      - name: Upload Windows ARM64 executable smoke-build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: LanternKB-windows-arm64-ocr-smoke-build
+          path: |
+            dist/LanternKB.exe
+            dist/OCR_MODEL_NOTICES.md
+            dist/RapidOCR-APACHE-2.0.txt
+            dist/THIRD_PARTY_NOTICES.md
+          if-no-files-found: error
+          retention-days: 2
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
