@@ -13,6 +13,11 @@ import re
 import sys
 import unicodedata
 
+# Support both "python tools/evaluate_ocr_benchmark.py" and module imports.
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPOSITORY_ROOT))
+
 from pypdf import PdfReader
 
 import pdf_adapters
@@ -77,6 +82,10 @@ def _page_texts(result, page_count: int) -> dict[int, str]:
     unnumbered_native: list[structured_extraction.TextBlock] = []
 
     for block in result.blocks:
+        # Image blocks are source-asset/provenance records, not recognised
+        # prose. Including their hashes and [IMAGE] labels would inflate CER.
+        if isinstance(block, structured_extraction.ImageBlock):
+            continue
         if isinstance(block, structured_extraction.TextBlock) and block.page_number is None:
             if block.kind != "ocr":
                 unnumbered_native.append(block)

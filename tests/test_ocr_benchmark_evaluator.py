@@ -17,6 +17,12 @@ class OcrBenchmarkEvaluatorTests(unittest.TestCase):
                     location="PDF page 2, OCR RapidOCR, mean confidence 0.91",
                     page_number=2,
                 ),
+                extraction.ImageBlock(
+                    asset_id="a" * 64,
+                    media_type="image/png",
+                    location="PDF page 2, image resource",
+                    page_number=2,
+                ),
             ),
             page_spans=(
                 extraction.PageSpan(1, 0, 16, "PDF page 1"),
