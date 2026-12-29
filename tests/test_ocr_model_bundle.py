@@ -57,8 +57,8 @@ class InMemorySessionInjectionTests(unittest.TestCase):
         self.assertEqual(engine.params["Rec.lang_type"], "fr")
         self.assertEqual(
             set(engine.params),
-            {"Det.lang_type", "Rec.lang_type"},
-            "Model type/version must come from RapidOCR's pinned defaults.",
+            {"Det.lang_type", "Rec.lang_type", "Global.use_cls"},
+            "Model type/version must come from RapidOCR's pinned defaults; keep its 0/180 classifier enabled.",
         )
         for component, filename in pdf_ocr._MODEL_COMPONENTS.items():
             session = getattr(engine.cfg, component).session

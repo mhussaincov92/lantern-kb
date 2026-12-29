@@ -27,6 +27,7 @@ class FakeOcrSession(pdf_adapters.PdfOcrSession):
             text=result.text,
             mean_confidence=result.mean_confidence,
             engine=result.engine,
+            corrections=getattr(result, "corrections", ()),
         )
 
     def close(self):
