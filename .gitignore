@@ -237,3 +237,6 @@ lantern_knowledge.sqlite3-*
 # Local service logs
 *.log
 *.sqlite3.lantern-kb.lock
+
+# Generated OCR model module, embedded by the optional PyInstaller build
+/lantern_kb_ocr_models.py

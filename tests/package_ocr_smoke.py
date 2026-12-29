@@ -1,0 +1,544 @@
+"""Exercise real local OCR inside the frozen Windows LanternKB executable.
+
+The test creates disposable image-only and mixed-page PDFs, runs the EXE
+against a local embedding stub, and verifies recovered text/provenance in
+SQLite. It does not use cloud OCR, a live Ollama instance, or user data.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import signal
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+import tempfile
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+
+class EmbeddingHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/api/embeddings":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        request = json.loads(self.rfile.read(length) or b"{}")
+        if not request.get("prompt"):
+            self.send_error(400, "prompt is required")
+            return
+        payload = json.dumps({"embedding": [1.0, 0.25, 0.125]}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, _format, *_args):
+        pass
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def process_memory_metrics(pid: int) -> dict[str, int]:
+    """Read Windows peak/current memory for the running frozen process."""
+    if os.name != "nt":
+        raise RuntimeError("The packaged OCR memory probe requires Windows.")
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    handle = kernel32.OpenProcess(0x0400, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        counters = PROCESS_MEMORY_COUNTERS_EX()
+        counters.cb = ctypes.sizeof(counters)
+        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return {
+            "working_set_bytes": int(counters.WorkingSetSize),
+            "peak_working_set_bytes": int(counters.PeakWorkingSetSize),
+            "private_usage_bytes": int(counters.PrivateUsage),
+        }
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def directory_size_bytes(path: Path) -> int:
+    total = 0
+    for item in path.rglob("*"):
+        try:
+            if item.is_file():
+                total += item.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+_OCR_TIMING = re.compile(
+    r"PDF OCR page completed: page=(\d+) pixels=(\d+) "
+    r"render_ms=([0-9.]+) recognition_ms=([0-9.]+) "
+    r"total_ms=([0-9.]+) mean_confidence=([^\s]+)"
+)
+
+
+def parse_ocr_timings(log_text: str) -> list[dict[str, float | int | str]]:
+    return [
+        {
+            "page": int(match.group(1)),
+            "pixels": int(match.group(2)),
+            "render_ms": float(match.group(3)),
+            "recognition_ms": float(match.group(4)),
+            "total_ms": float(match.group(5)),
+            "mean_confidence": match.group(6),
+        }
+        for match in _OCR_TIMING.finditer(log_text)
+    ]
+
+
+def create_scanned_pdf(path: Path, page_lines: tuple[tuple[str, ...], ...]) -> None:
+    """Create a real image-only, multi-page PDF using large, clear text."""
+    font_path = Path("C:/Windows/Fonts/arial.ttf")
+    if not font_path.is_file():
+        raise RuntimeError("The Windows OCR smoke test requires the Arial font.")
+    font = ImageFont.truetype(str(font_path), 72)
+    pages = []
+    for lines in page_lines:
+        # Size each synthetic scan to its longest line. A fixed-width image
+        # clipped the final word of long acceptance phrases at the right edge,
+        # which made the OCR test fail for pixels that were never in the PDF.
+        probe = Image.new("RGB", (1, 1), "white")
+        probe_draw = ImageDraw.Draw(probe)
+        widest_line = max(
+            (probe_draw.textbbox((0, 0), line, font=font)[2] for line in lines),
+            default=0,
+        )
+        probe.close()
+        image_width = max(1800, 100 + widest_line + 200)
+        image = Image.new("RGB", (image_width, 1200), "white")
+        draw = ImageDraw.Draw(image)
+        y = 220
+        for line in lines:
+            draw.text((100, y), line, fill="black", font=font)
+            y += 180
+        pages.append(image)
+
+    try:
+        with path.open("wb") as handle:
+            pages[0].save(
+                handle,
+                format="PDF",
+                resolution=220.0,
+                save_all=True,
+                append_images=pages[1:],
+            )
+    finally:
+        for image in pages:
+            image.close()
+
+
+def create_native_pdf(path: Path, text: str) -> None:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject()
+    font.update({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    fonts = DictionaryObject()
+    fonts[NameObject("/F1")] = writer._add_object(font)
+    resources = DictionaryObject()
+    resources[NameObject("/Font")] = fonts
+    page[NameObject("/Resources")] = resources
+    stream = DecodedStreamObject()
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream.set_data(f"BT /F1 14 Tf 60 700 Td ({escaped}) Tj ET".encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
+def create_mixed_pdf(path: Path, native_pdf: Path, scanned_pdf: Path) -> None:
+    writer = PdfWriter()
+    writer.append_pages_from_reader(PdfReader(str(native_pdf)))
+    scanned_reader = PdfReader(str(scanned_pdf))
+    writer.add_page(scanned_reader.pages[0])
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
+def request_json(
+    url: str,
+    method: str = "GET",
+    timeout: float = 10,
+) -> dict:
+    request = urllib.request.Request(url, method=method)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read())
+
+
+def wait_for_health(process: subprocess.Popen, port: int, log_path: Path) -> dict:
+    deadline = time.monotonic() + 90
+    last_error = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"LanternKB exited with code {process.returncode}. "
+                f"Log: {log_path.read_text(encoding='utf-8', errors='replace')}"
+            )
+        try:
+            return request_json(f"http://127.0.0.1:{port}/health")
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            last_error = exc
+            time.sleep(0.5)
+    raise RuntimeError(
+        f"LanternKB did not become healthy: {last_error}. "
+        f"Log: {log_path.read_text(encoding='utf-8', errors='replace')}"
+    )
+
+
+def stop_process(process: subprocess.Popen) -> None:
+    if process.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            process.terminate()
+        process.wait(timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def normalise(value: str) -> str:
+    return "".join(character for character in value.upper() if character.isalnum())
+
+
+def assert_no_extracted_onnx_models(
+    runtime_roots_before: set[Path],
+) -> tuple[Path, ...]:
+    """Prove the running one-file app did not unpack model files to disk."""
+    runtime_roots = (
+        set(Path(tempfile.gettempdir()).glob("_MEI*")) - runtime_roots_before
+    )
+    if not runtime_roots:
+        raise AssertionError(
+            "Could not locate the new PyInstaller one-file runtime directory."
+        )
+
+    expected_models = {
+        "PP-OCRv6_det_small.onnx",
+        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+        "PP-OCRv6_rec_small.onnx",
+    }
+    extracted = []
+    for runtime_root in runtime_roots:
+        for model_name in expected_models:
+            extracted.extend(runtime_root.rglob(model_name))
+    if extracted:
+        sample = ", ".join(str(path) for path in extracted)
+        raise AssertionError(
+            "Bundled OCR model files were extracted to disk instead of loaded "
+            f"from the embedded in-memory bundle: {sample}"
+        )
+    return tuple(sorted(runtime_roots))
+
+
+def main() -> int:
+    if len(os.sys.argv) != 2:
+        raise SystemExit("Usage: package_ocr_smoke.py PATH_TO_LANTERNKB_EXE")
+
+    executable = Path(os.sys.argv[1]).resolve()
+    if not executable.is_file():
+        raise SystemExit(f"Executable not found: {executable}")
+
+    root = Path(os.environ.get("RUNNER_TEMP", Path.cwd())) / "lanternkb-ocr-smoke"
+    if root.exists():
+        import shutil
+        shutil.rmtree(root)
+    stage = root / "LanternKB Application Ω with spaces"
+    docs = root / "Scanned documents"
+    data = root / "User data"
+    stage.mkdir(parents=True)
+    docs.mkdir(parents=True)
+    data.mkdir(parents=True)
+
+    import shutil
+    staged_executable = stage / executable.name
+    shutil.copy2(executable, staged_executable)
+
+    scanned_pdf = docs / "packaged-scanned-only.pdf"
+    mixed_pdf = docs / "packaged-mixed.pdf"
+    native_pdf = root / "native-page.pdf"
+    scanned_page_pdf = root / "mixed-scanned-page.pdf"
+
+    create_scanned_pdf(
+        scanned_pdf,
+        (
+            ("LANTERN OCR SCANNED PAGE ONE", "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG"),
+            ("LANTERN OCR SCANNED PAGE TWO", "SECOND PAGE TEXT MUST ALSO BE RECOVERED"),
+        ),
+    )
+    create_native_pdf(
+        native_pdf,
+        "This selectable native PDF page must remain intact when the next page is scanned.",
+    )
+    create_scanned_pdf(
+        scanned_page_pdf,
+        (("MIXED PDF SCANNED PAGE", "NATIVE AND SCANNED TEXT BELONG TO ONE DOCUMENT"),),
+    )
+    create_mixed_pdf(mixed_pdf, native_pdf, scanned_page_pdf)
+
+    embedding_server = ThreadingHTTPServer(("127.0.0.1", 0), EmbeddingHandler)
+    embedding_thread = threading.Thread(
+        target=embedding_server.serve_forever, daemon=True
+    )
+    embedding_thread.start()
+
+    app_port = free_port()
+    database_path = data / "ocr-smoke.sqlite3"
+    config = {
+        "paths": {
+            "documents_directory": str(docs),
+            "database_file": str(database_path),
+        },
+        "server": {"host": "127.0.0.1", "port": app_port},
+        "ingestion": {
+            "pdf_layout_adapter": "pdfplumber",
+            "pdf_ocr": {
+                "enabled": True,
+                "adapter": "rapidocr",
+                "language": "en",
+                "dpi": 220,
+                "max_page_pixels": 12_000_000,
+                "max_pages": 20,
+            },
+            "auto_scan": {
+                "enabled": False,
+                "interval_seconds": 300,
+                "scan_on_startup": False,
+            },
+        },
+        "upstream": {
+            "ollama_url": f"http://127.0.0.1:{embedding_server.server_port}",
+            "embedding_model": "ci-test-embedding",
+            "default_model": "ci-test-chat-model",
+        },
+        "retrieval": {
+            "chunk_size": 420,
+            "chunk_step": 350,
+            "embedding_retries": 1,
+            "retry_backoff_seconds": 0,
+            "embedding_commit_batch_size": 1,
+        },
+        "timeouts": {
+            "connect_seconds": 2,
+            "chat_read_seconds": 5,
+            "document_embedding_read_seconds": 10,
+            "query_embedding_seconds": 5,
+        },
+        "logging": {"level": "INFO"},
+    }
+    (stage / "lantern_kb.json").write_text(
+        json.dumps(config, indent=2), encoding="utf-8"
+    )
+
+    runtime_roots_before = set(Path(tempfile.gettempdir()).glob("_MEI*"))
+    process = None
+    log_handle = None
+    try:
+        log_path = root / "lanternkb-ocr.log"
+        log_handle = log_path.open("w", encoding="utf-8")
+        process_started = time.perf_counter()
+        process = subprocess.Popen(
+            [str(staged_executable)],
+            cwd=stage,
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=(
+                subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+            ),
+        )
+        health = wait_for_health(process, app_port, log_path)
+        startup_seconds = time.perf_counter() - process_started
+        if health.get("status") != "ok":
+            raise AssertionError(f"Unexpected health response: {health}")
+
+        # This is the test client's HTTP wait for the complete /reindex batch,
+        # not an OCR engine timeout. Two rendered PDFs can take longer than
+        # the short default used by health checks on slower Windows runners.
+        reindex_started = time.perf_counter()
+        result = request_json(
+            f"http://127.0.0.1:{app_port}/reindex",
+            method="POST",
+            timeout=300,
+        )
+        reindex_seconds = time.perf_counter() - reindex_started
+        if result.get("status") != "imported" or result.get("new_documents") != 2:
+            app_log = log_path.read_text(encoding="utf-8", errors="replace")
+            raise AssertionError(
+                f"OCR smoke reindex did not import both PDFs: {result}\n"
+                f"Frozen executable application log:\n{app_log[-20000:]}"
+            )
+        if result.get("failed_sources", 0) or result.get("indexing_failures", 0):
+            raise AssertionError(f"OCR smoke import reported failures: {result}")
+
+        with sqlite3.connect(database_path) as db:
+            rows = db.execute(
+                "SELECT filename, extracted_text FROM documents ORDER BY filename"
+            ).fetchall()
+            block_rows = db.execute(
+                """
+                SELECT sf.path, sb.page_number, sb.block_json
+                FROM source_blocks AS sb
+                JOIN source_files AS sf ON sf.path = sb.source_path
+                ORDER BY sf.path, sb.block_index
+                """
+            ).fetchall()
+
+        stored = {filename: text for filename, text in rows}
+        scanned_text = stored.get(scanned_pdf.name, "")
+        mixed_text = stored.get(mixed_pdf.name, "")
+        scanned_normalised = normalise(scanned_text)
+        mixed_normalised = normalise(mixed_text)
+
+        required_scanned_phrases = (
+            "LANTERN OCR SCANNED PAGE ONE",
+            "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG",
+            "LANTERN OCR SCANNED PAGE TWO",
+            "SECOND PAGE TEXT MUST ALSO BE RECOVERED",
+        )
+        for phrase in required_scanned_phrases:
+            if normalise(phrase) not in scanned_normalised:
+                raise AssertionError(
+                    f"Image-only PDF OCR did not recover {phrase!r}. "
+                    f"Stored text: {scanned_text!r}"
+                )
+
+        native_phrase = "This selectable native PDF page must remain intact when the next page is scanned."
+        scanned_mixed_phrase = "NATIVE AND SCANNED TEXT BELONG TO ONE DOCUMENT"
+        if native_phrase not in mixed_text:
+            raise AssertionError(
+                f"Mixed PDF lost its native text. Stored text: {mixed_text!r}"
+            )
+        if normalise(scanned_mixed_phrase) not in mixed_normalised:
+            raise AssertionError(
+                f"Mixed PDF did not OCR its scanned page. Stored text: {mixed_text!r}"
+            )
+
+        scanned_blocks = [
+            (page_number, json.loads(block_json))
+            for source_path, page_number, block_json in block_rows
+            if Path(source_path).name == scanned_pdf.name
+        ]
+        mixed_blocks = [
+            (page_number, json.loads(block_json))
+            for source_path, page_number, block_json in block_rows
+            if Path(source_path).name == mixed_pdf.name
+        ]
+        scanned_ocr_pages = {
+            page_number for page_number, block in scanned_blocks
+            if block.get("kind") == "ocr"
+        }
+        mixed_ocr_pages = {
+            page_number for page_number, block in mixed_blocks
+            if block.get("kind") == "ocr"
+        }
+        if not {1, 2}.issubset(scanned_ocr_pages):
+            raise AssertionError(
+                f"Scanned PDF OCR page provenance is incomplete: {scanned_ocr_pages}"
+            )
+        if 2 not in mixed_ocr_pages:
+            raise AssertionError(
+                f"Mixed PDF OCR page provenance is missing page 2: {mixed_ocr_pages}"
+            )
+        if 1 in mixed_ocr_pages:
+            raise AssertionError(
+                "The selectable native page was unnecessarily OCR-processed."
+            )
+
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        page_timings = parse_ocr_timings(log_text)
+        if len(page_timings) < 3:
+            raise AssertionError(
+                "Expected per-page timing for three scanned pages; "
+                f"found {page_timings}."
+            )
+        memory = process_memory_metrics(process.pid)
+        runtime_roots = assert_no_extracted_onnx_models(runtime_roots_before)
+        temporary_bytes = sum(directory_size_bytes(path) for path in runtime_roots)
+        executable_bytes = staged_executable.stat().st_size
+        if not executable_bytes or not memory["peak_working_set_bytes"] or not temporary_bytes:
+            raise AssertionError("Package, memory or temporary-footprint measurements were empty.")
+        metrics = {
+            "executable_bytes": executable_bytes,
+            "cold_start_seconds": round(startup_seconds, 3),
+            "two_pdf_reindex_seconds": round(reindex_seconds, 3),
+            "ocr_page_count": len(page_timings),
+            "ocr_page_total_ms": [round(item["total_ms"], 2) for item in page_timings],
+            "ocr_page_render_ms": [round(item["render_ms"], 2) for item in page_timings],
+            "ocr_page_recognition_ms": [round(item["recognition_ms"], 2) for item in page_timings],
+            "peak_working_set_bytes": memory["peak_working_set_bytes"],
+            "working_set_bytes": memory["working_set_bytes"],
+            "private_usage_bytes": memory["private_usage_bytes"],
+            "pyinstaller_temporary_bytes": temporary_bytes,
+        }
+        print("OCR PACKAGE METRICS " + json.dumps(metrics, sort_keys=True))
+        print(
+            "PASS: frozen Windows executable recovered both scanned pages, "
+            "retained native text in a mixed PDF, persisted OCR page provenance, "
+            "logged page timings, measured memory/package footprint, ran from "
+            "a spaced Unicode path, and did not extract ONNX model files to disk."
+        )
+    finally:
+        if process is not None:
+            stop_process(process)
+        if log_handle is not None:
+            log_handle.close()
+        embedding_server.shutdown()
+        embedding_server.server_close()
+        embedding_thread.join(timeout=5)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,7 +7,7 @@ This document maps the automated checks to the parts of Lantern-KB they protect.
 From the repository root on a machine with the development dependencies installed:
 
 ```powershell
-uv sync
+uv sync --extra ocr
 uv run python -m unittest discover -s tests -v
 ```
 
@@ -29,6 +29,7 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | Retrieval ranking metrics and evaluation comparisons | `test_retrieval_evaluation.py`, `test_hybrid_retrieval.py`, `tools/retrieval_eval.py` |
 | Semantic cache, chunk replacement and restart recovery | `test_cache_generation.py`, `test_retrieval_index.py`, `test_row_aware_chunking.py` |
 | SQLite structural metadata and source provenance | `test_sqlite_structural_metadata.py`, `test_image_ingestion.py` |
+| PDF OCR selection, fallback, duplicate suppression and local runtime safety | `test_pdf_ocr.py`, `test_pdf_ocr_runtime.py`, `test_ocr_model_bundle.py` |
 | DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_pdf_adapters.py` (includes benchmark-shaped 7x5 vector table), `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
 | Original image assets and occurrence provenance | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
 | Configuration, migrations and process locking | `test_configuration.py`, `test_cache_generation.py` |
@@ -46,9 +47,10 @@ Source-mode unit tests do not certify the one-file executable. The Windows packa
 1. Builds `dist/LanternKB.exe` with PyInstaller.
 2. Runs `tests/package_integration_smoke.py` against an isolated temporary work directory. This exercises process startup, health, controlled embeddings, PDF/DOCX import, active-request shutdown, SQLite integrity, backup, restore and restart.
 3. Runs `tests/package_ingestion_smoke.py dist/LanternKB.exe`. This checks the frozen executable against PDF, DOCX, HTML, CSV, Markdown, EPUB and image fixtures, including the selectable native PDF layout adapter on a ruled three-column PDF, the legacy aligned-row fallback, row-aware DOCX chunks, persisted source metadata and image occurrences.
-4. Runs `tests/package_upgrade_safety_smoke.ps1` to verify that an executable update preserves user configuration, databases, sidecars, backups, source documents and logs.
+4. Runs `tests/package_ocr_smoke.py` against synthetic image-only and mixed PDFs. It verifies real OCR, native-text preservation, source-page provenance, no model-file extraction, executable cold start, per-page render/recognition timings, process working-set/private memory, and temporary runtime size.
+5. Runs `tests/package_upgrade_safety_smoke.ps1` to verify that an executable update preserves user configuration, databases, sidecars, backups, source documents and logs.
 
-The package tests must use disposable temporary directories and databases. Never point them at the user's configured knowledge store. A successful x64 hosted-runner build is Windows x64 evidence; it is not native Windows ARM64 certification.
+The package tests must use disposable temporary directories and databases. Never point them at the user's configured knowledge store. CI also resolves the full OCR dependency set using Windows ARM64 wheels only, but wheel resolution is not native-runtime certification. A successful x64 hosted-runner build is Windows x64 evidence; it is not a native Windows ARM64 OCR run.
 
 Focused PDF adapter tests can be run independently:
 
@@ -59,8 +61,10 @@ uv run python -m unittest discover -s tests -p "test_structured_extraction.py" -
 
 The PDF adapter suite exercises the native `pdfplumber` layout path, the
 selectable `pypdf_legacy` path, table-cell normalization, reading order,
-failure fallback, independent layout/OCR registries, the future RapidOCR
-session bridge, and shared native/OCR duplicate suppression. The packaged
+failure fallback, independent layout/OCR registries, the RapidOCR session
+bridge, and shared native/OCR duplicate suppression. The optional OCR extra
+is required to run the OmegaConf-to-ONNX session injection test rather than
+skip it. The packaged
 ingestion smoke includes a deterministic ruled three-column PDF fixture so
 the PyInstaller build is tested independently of the public Parkgate URLs.
 

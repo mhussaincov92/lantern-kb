@@ -49,11 +49,11 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 3. **SQLite structural metadata — COMPLETE on `feature/native-pipeline-adapters`.** Additive SQLite schema version 3 persists ordered source-specific blocks, extraction provenance, warnings and page spans; profile fingerprints drive automatic reprocessing. See Section 3.3 and the Priority 3 ledger entry. Image-specific asset/occurrence records already exist.
 4. **Row-aware chunking — COMPLETE on `feature/native-pipeline-adapters`.** Schema version 4, canonical-range chunk specifications, repeated table context, complete-row grouping, and staged replacements passed the full 430-test Windows offline suite, all 9 provider-pairwise cases, and the Windows packaged gates in run #454. See the Priority 4 progress record below.
 5. **Native PDF tables — IN PROGRESS.** The new implementation adds pdfplumber-based ruled-cell detection, a selectable pypdf legacy adapter, separate layout/OCR registries, OCR duplicate suppression, PDF-only profile settings, deterministic three-column fixtures, and packaged acceptance coverage. Focused/full tests and Windows packaging remain unverified; multi-page table continuity remains outstanding.
-6. **OCR feasibility — NOT STARTED.** A documented evaluation of local OCR engines, licences, Windows packaging, architecture support, resource use, and a throwaway packaged proof remains to be done.
-7. **Local OCR — NOT STARTED.** No OCR engine is invoked or bundled. Any implementation must remain local/offline, bounded, provenance-aware, and native-text-first; mixed-page refinement follows the basic local OCR path.
+6. **OCR feasibility — IN PROGRESS.** RapidOCR 3.10.1, ONNX Runtime 1.31.1, PDFium 5.16.1 and headless OpenCV 5.1.0.95 are being carried as an optional build extra. The model-embedding helper, bounded runtime, offline source tests, real packaged OCR smoke and Windows ARM64 wheel-only resolution check have been added; full CI/package acceptance is pending.
+7. **Local OCR — NOT STARTED as a product rollout.** The Priority 6 throwaway runtime is disabled by default and is not a released or default-on feature. Any later rollout still requires quality review, language/scan acceptance, and native ARM64/host testing.
 8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed again in Priority 3 run #405. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
-Priority status is evidence-based and branch-specific. Priorities 1–5 are COMPLETE on this development branch. Priority 5 was verified by run #492: 449/449 Windows offline tests, 9/9 provider combinations, packaged two-page native table continuation and SQLite row/page provenance, both Parkgate policy checks, updater preservation, and artifact upload. This is a scoped native ruled-table continuation heuristic, not universal table-identity recognition. OCR feasibility and local OCR remain separate later priorities.
+Priority status is evidence-based and branch-specific. Priorities 1–5 are COMPLETE on this development branch. Priority 5 was verified by run #492: 449/449 Windows offline tests, 9/9 provider combinations, packaged two-page native table continuation and SQLite row/page provenance, both Parkgate policy checks, updater preservation, and artifact upload. This is a scoped native ruled-table continuation heuristic, not universal table-identity recognition. Priority 6 now has an optional implementation/packaging proof in progress; its acceptance remains pending CI.
 
 ## 3. Verified current baseline
 
@@ -102,7 +102,7 @@ This snapshot was checked against Priority 3 final implementation and verificati
 - CSV preserves logical records, quoted commas/newlines, ragged rows and empty positions. Short records are padded without shifting columns and emit `csv.ragged_rows`. Header inference remains disabled unless explicitly configured.
 - Markdown retains GFM pipe-table recognition, alignment, escaped pipes, inline-code handling and fenced-code exclusions. Text/table blocks now include source line ranges and section paths without changing the existing canonical table serialization.
 - EPUB chapters continue through the shared HTML extractor, preserving chapter order and chapter/image context.
-- PDF extraction retains the pypdf native-text path and conservative aligned-row heuristic as a fallback. The replaceable `pdfplumber` native-layout adapter recognises ruled cell boundaries and wrapped cell content while preserving surrounding prose in page reading order; it does not guess headers. Layout and OCR use independent adapter registries, and the lazy RapidOCR bridge targets the separate local OCR session contract. Wrapped bullet-table lines are rejoined without swallowing new bullet entries. Cross-page continuation now joins adjacent, aligned ruled tables only when the previous grid reaches a page's bottom band and the next begins in the following page's top band. It records `source_pages` and per-row `row_page_numbers`; temporary geometry is not persisted. Run #492 passed full and packaged verification. The PDF-only extraction profile revision is now 3, so existing PDFs are reprocessed without changing non-PDF profiles. OCR remains off by default; the torture bundle's raster pages have not been tested with the LanternKB OCR runtime.
+- PDF extraction retains the pypdf native-text path and conservative aligned-row heuristic as a fallback. The replaceable `pdfplumber` native-layout adapter recognises ruled cell boundaries and wrapped cell content while preserving surrounding prose in page reading order; it does not guess headers. Layout and OCR use independent adapter registries, and the lazy RapidOCR bridge targets the separate local OCR session contract. Wrapped bullet-table lines are rejoined without swallowing new bullet entries. Cross-page continuation now joins adjacent, aligned ruled tables only when the previous grid reaches a page's bottom band and the next begins in the following page's top band. It records `source_pages` and per-row `row_page_numbers`; temporary geometry is not persisted. Run #492 passed full and packaged verification. The PDF-only extraction profile revision is now 3, so existing PDFs are reprocessed without changing non-PDF profiles. OCR remains off by default. The optional RapidOCR proof runtime is now present in source and package configuration; actual image-only/mixed-page OCR, performance and Windows packaging are being verified by the Priority 6 acceptance run.
 - Standalone image formats continue to retain original image bytes and source-linked occurrences. Image OCR and visual interpretation are not implemented.
 - SQLite remains the single authoritative knowledge store. Schema version 3 adds per-source `source_extractions` and ordered `source_blocks` alongside the existing documents, source files, chunks, embeddings, and image asset/occurrence tables. Source identity, raw-source SHA-256, profile fingerprint, block/serializer versions, warnings, page spans, block JSON, locations, section paths, and canonical-text offsets survive restarts and source-file deletion. Priority 4 row-aware chunking is complete and verified by run #454.
 
@@ -1027,13 +1027,24 @@ Exit criteria:
 
 **Goal:** prove an OCR stack can be shipped, not merely run on a developer machine.
 
-Tasks:
-- evaluate local OCR engines and wrappers;
-- check native binary and language-data licences;
-- verify Windows x64 and ARM64 feasibility;
-- build a throwaway packaging proof with a tiny scanned PDF/image;
-- measure executable size, cold start, per-page time, and memory;
-- prove no separate engine installation is required.
+The implementation candidate is RapidOCR 3.10.1 with ONNX Runtime 1.31.1
+(CPU provider), pypdfium2/PDFium 5.16.1 for page rendering, and
+opencv-python-headless 5.1.0.95. The four Python distributions are pinned in
+the optional `ocr` extra; normal dependency installation does not install
+them, and OCR remains disabled by default. Three model files are SHA-256
+verified and embedded into the PyInstaller Python archive as compressed
+Python data, then passed as bytes to ONNX Runtime. No Tesseract, Ghostscript,
+external OCR service, or model download is required.
+
+The exact model and component licences, notices and upstream attribution are
+recorded in `OCR_MODEL_NOTICES.md` and `THIRD_PARTY_NOTICES.md`. The
+Windows package proof reports executable size, cold-start time, per-page
+render/inference time, process working-set/private memory and PyInstaller
+temporary footprint, and asserts that ONNX model files were not extracted.
+
+Windows ARM64 wheel resolution is tested separately with binary wheels only.
+That check does not substitute for running the complete packaged OCR test on
+native Windows ARM64 hardware. The user's Acer acceptance remains outstanding.
 
 Exit criteria:
 - a specific stack and licence decision is documented;
@@ -1206,8 +1217,8 @@ This is the ongoing record for every implementation, fix, test result, and compl
 | Priority 3 — SQLite structural metadata | **COMPLETE on this branch** at `7d6554000adcf86a889363a8bf4cf1d8b7e09130`; schema v3, source-specific ordered blocks/provenance, full profile fingerprint and safe reprocessing verified in run #405 |
 | Priority 4 — Row-aware chunking | **COMPLETE** at `c057d4364940d16970ce8d46efe523e83f091396`; Windows run #454 passed 430 offline tests, all 9 provider-pairwise cases, PyInstaller build, packaged ingestion/restart and updater preservation |
 | Priority 5 — Native PDF tables | **COMPLETE on this branch** at `dba49305d5e45b312f9660bf4cc37567e0e14bf5`. Native ruled-table layout, five-column torture-shaped fixture, wrapped bullet-cell repair, guarded cross-page continuation with per-row page provenance, and PDF-only profile revision 3 passed run #492: 449 offline tests, 9/9 provider cases, packaged two-page continuation persisted in SQLite, both Parkgate policies, updater preservation and artifact upload. Known scope: page-edge continuation is limited to adjacent aligned ruled grids; the pypdf unruled fallback is retained but is not cross-page merged. OCR remains a separate later priority. |
-| Priority 6 — OCR feasibility | Not started; OCR-engine/licence/packaging/architecture feasibility evaluation and packaged proof remain outstanding |
-| Priority 7 — Local OCR | Not started; no OCR engine is invoked or bundled |
+| Priority 6 — OCR feasibility | **IN PROGRESS**; optional RapidOCR build extra, hashed in-memory model embedding, bounded offline PDFium/ONNX runtime, package benchmark instrumentation, and Windows ARM64 wheel-only resolution check added; full acceptance pending CI |
+| Priority 7 — Local OCR | Not started as a default/product rollout; the Priority 6 proof runtime remains disabled by default and is not yet a release feature |
 | Priority 8 — Release certification | Partial; Windows build, package ingestion/restart and updater-preservation CI checks pass; ARM64 certification, host acceptance, and release remain outstanding |
 | Supporting milestone — adapter modularity and independent pipeline contracts | **Complete on this branch only**; seven stages, 385 Windows tests, 9/9 matrix jobs and packaged integration all passed in run #384. Not a numbered delivery priority |
 | Release/main integration | Not merged into `main`; no release has been made |

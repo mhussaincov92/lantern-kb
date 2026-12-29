@@ -376,12 +376,19 @@ settings only for PDF sources, so changing the PDF adapter does not cause
 unrelated DOCX, HTML, CSV, Markdown or text files to be re-extracted.
 
 OCR is an independent optional stage, not a replacement for table layout.
-It is disabled by default and is intended for local/offline OCR adapters. The
-adapter contract is already present for the separately developed
-`pdf_ocr.PdfOcrSession` runtime; the `rapidocr` bridge is lazy and does not
-load OCR packages while OCR is disabled. Enabling it requires that the
-corresponding local OCR runtime and model resources are present in the build.
-Without them, OCR reports a warning and native text remains available.
+It is disabled by default and runs locally; no page image or extracted text is
+sent to a cloud OCR service. The optional `ocr` dependency extra provides
+RapidOCR 3.10.1, ONNX Runtime 1.31.1, PDFium 5.16.1 and headless OpenCV 5.1.0.95.
+A normal `uv sync` does not install this runtime. For editable Python testing,
+install it with `uv sync --extra ocr`; an OCR-enabled Windows one-file build
+uses `uv sync --extra build --extra ocr` and
+`tools/build_windows_exe.ps1`.
+
+The runtime is imported only when a PDF page actually needs OCR. The frozen
+build verifies the three pinned ONNX model hashes and embeds compressed model
+bytes inside the executable's Python archive. ONNX Runtime receives those
+bytes directly; the model files are not extracted into the temporary
+application directory. The OCR configuration remains disabled by default.
 
 Example configuration for a build that includes the local OCR runtime:
 

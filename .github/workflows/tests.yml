@@ -42,8 +42,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Install dependencies
-        run: uv sync
+      - name: Install core and optional OCR test dependencies
+        run: uv sync --extra ocr
 
       - name: Run focused SQLite structural metadata tests
         run: uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v
@@ -60,6 +60,12 @@ jobs:
           uv run python -m unittest discover -s tests -p "test_pdf_adapters.py" -v
           uv run python -m unittest discover -s tests -p "test_image_ingestion.py" -v
           uv run python -m unittest discover -s tests -p "test_document_ingestion.py" -v
+
+      - name: Run focused OCR extraction and runtime tests
+        run: |
+          uv run python -m unittest discover -s tests -p "test_pdf_ocr.py" -v
+          uv run python -m unittest discover -s tests -p "test_pdf_ocr_runtime.py" -v
+          uv run python -m unittest discover -s tests -p "test_ocr_model_bundle.py" -v
 
       - name: Run offline regression tests
         run: uv run python -m unittest discover -s tests -v
@@ -103,6 +109,46 @@ jobs:
           LANTERN_KB_PROVIDER_MATRIX_CASE: ${{ matrix.case_id }}
 
 
+  windows-arm64-wheel-resolution:
+    name: Windows ARM64 optional OCR wheel resolution
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Resolve all optional OCR dependencies using Windows ARM64 wheels only
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-arm64-ocr-wheels"
+          python -m pip download \
+            --dest "$RUNNER_TEMP/windows-arm64-ocr-wheels" \
+            --only-binary=:all: \
+            --platform win_arm64 \
+            --python-version 311 \
+            --implementation cp \
+            --abi cp311 \
+            "onnxruntime==1.31.1" \
+            "opencv-python-headless==5.1.0.95" \
+            "pypdfium2==5.16.1" \
+            "rapidocr==3.10.1"
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          wheel_dir = Path(os.environ["RUNNER_TEMP"]) / "windows-arm64-ocr-wheels"
+          wheels = sorted(path.name for path in wheel_dir.glob("*.whl"))
+          if not wheels:
+              raise SystemExit("No Windows ARM64 OCR dependency wheels were downloaded.")
+          for wheel in wheels:
+              print(wheel)
+          required = ("onnxruntime-", "opencv_python_headless-", "pypdfium2-", "rapidocr-")
+          missing = [name for name in required if not any(wheel.startswith(name) for wheel in wheels)]
+          if missing:
+              raise SystemExit("Missing required Windows ARM64 wheel distributions: " + ", ".join(missing))
+          print(f"PASS: resolved {len(wheels)} binary wheels for CPython 3.11 / Windows ARM64.")
+          PY
+
   windows-package-build:
     name: Windows PyInstaller package smoke build
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'workflow_dispatch'
@@ -121,10 +167,11 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install runtime and packaging dependencies
-        run: uv sync --extra build
+        run: uv sync --extra build --extra ocr
 
-      - name: Build one-file Windows executable
-        run: uv run pyinstaller --noconfirm --clean --onefile --name LanternKB --collect-all pdfplumber --collect-all pdfminer --copy-metadata pdfplumber --copy-metadata pdfminer.six lantern_kb.py
+      - name: Build one-file Windows executable with bundled OCR
+        shell: pwsh
+        run: ./tools/build_windows_exe.ps1
 
       - name: Verify executable was produced
         shell: pwsh
@@ -147,6 +194,9 @@ jobs:
       - name: Exercise packaged PDF/DOCX ingestion and restart persistence
         run: uv run python tests/package_ingestion_smoke.py dist/LanternKB.exe
 
+      - name: Verify bundled local OCR and record package benchmarks
+        run: uv run python tests/package_ocr_smoke.py dist/LanternKB.exe
+
       - name: Exercise public Parkgate native PDF tables
         run: uv run python tests/package_public_pdf_smoke.py dist/LanternKB.exe
 
@@ -159,6 +209,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: LanternKB-windows-smoke-build
-          path: dist/LanternKB.exe
+          path: |
+            dist/LanternKB.exe
+            dist/OCR_MODEL_NOTICES.md
+            dist/RapidOCR-APACHE-2.0.txt
+            dist/THIRD_PARTY_NOTICES.md
           if-no-files-found: error
           retention-days: 2

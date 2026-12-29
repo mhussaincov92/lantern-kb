@@ -14,10 +14,20 @@ from pathlib import Path
 from .base import PdfOcrAdapter, PdfOcrResult, PdfOcrSession
 
 
-try:
-    _RAPIDOCR_VERSION = version("rapidocr")
-except PackageNotFoundError:  # pragma: no cover - optional dependency metadata
-    _RAPIDOCR_VERSION = "not-installed"
+def _optional_distribution_version(distribution: str) -> str:
+    try:
+        return version(distribution)
+    except PackageNotFoundError:  # pragma: no cover - optional dependency metadata
+        return "not-installed"
+
+
+_RUNTIME_VERSIONS = (
+    f"rapidocr={_optional_distribution_version('rapidocr')}",
+    f"onnxruntime={_optional_distribution_version('onnxruntime')}",
+    f"pypdfium2={_optional_distribution_version('pypdfium2')}",
+    f"opencv-python-headless={_optional_distribution_version('opencv-python-headless')}",
+)
+_RAPIDOCR_VERSION = ";".join(_RUNTIME_VERSIONS)
 
 
 class _RapidOcrSession(PdfOcrSession):
