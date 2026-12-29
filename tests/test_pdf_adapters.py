@@ -102,6 +102,80 @@ def write_ruled_three_column_pdf(path: Path) -> None:
         writer.write(handle)
 
 
+def write_three_page_continued_table_pdf(
+    path: Path,
+    *,
+    edge_aligned: bool = True,
+    separator_after_first: bool = False,
+) -> None:
+    """Create a 3-page ruled table with a bottom/middle/top page sequence."""
+    writer = PdfWriter()
+    page_rows = (
+        (
+            (("Item", "Amount"), ("Alpha", "10"), ("Beta", "20"), ("Gamma", "30")),
+            (180, 12),  # page 1: table reaches the bottom edge band
+        ),
+        (
+            (("Item", "Amount"), ("Delta", "40"), ("Epsilon", "50"), ("Zeta", "60")),
+            (780, 12),  # page 2: table reaches both the top and bottom bands
+        ),
+        (
+            (("Item", "Amount"), ("Eta", "70"), ("Theta", "80")),
+            (780, 612),  # page 3: table begins at the top edge band
+        ),
+    )
+
+    for page_index, (rows, (top_y, bottom_y)) in enumerate(page_rows, start=1):
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject()
+        font.update({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        fonts = DictionaryObject()
+        fonts[NameObject("/F1")] = writer._add_object(font)
+        resources = DictionaryObject()
+        resources[NameObject("/Font")] = fonts
+        page[NameObject("/Resources")] = resources
+
+        x_offset = 0 if edge_aligned or page_index == 1 else 24
+        x_edges = (40 + x_offset, 280 + x_offset, 568 + x_offset)
+        row_height = (top_y - bottom_y) / len(rows)
+        commands = []
+        for row_index, row in enumerate(rows):
+            y = top_y - (row_index + 0.5) * row_height
+            for column_index, value in enumerate(row):
+                escaped = (
+                    value.replace("\\", "\\\\")
+                    .replace("(", "\\(")
+                    .replace(")", "\\)")
+                )
+                commands.append(
+                    f"BT /F1 10 Tf {x_edges[column_index] + 8:g} {y:g} Td ({escaped}) Tj ET"
+                )
+
+        commands.append("q 0.7 w")
+        for x in x_edges:
+            commands.append(f"{x} {bottom_y} m {x} {top_y} l S")
+        for row_index in range(len(rows) + 1):
+            y = top_y - row_index * row_height
+            commands.append(f"{x_edges[0]} {y} m {x_edges[-1]} {y} l S")
+        commands.append("Q")
+
+        if separator_after_first and page_index == 1:
+            # This native text is outside and follows the table, so it must
+            # prevent an apparently adjacent table on page 2 from being joined.
+            commands.append("BT /F1 8 Tf 40 4 Td (Page one footer note.) Tj ET")
+
+        stream = DecodedStreamObject()
+        stream.set_data("\\n".join(commands).encode("ascii"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
 def write_unruled_two_column_pdf(path: Path) -> None:
     """Create an aligned text table without vector rules or cell borders."""
     writer = PdfWriter()
@@ -363,6 +437,83 @@ class PdfAdapterTests(unittest.TestCase):
                 ("~ First long value and continuation", "~ Second value", "~ Third well-being"),
                 ("", "~ New bullet", ""),
             ),
+        )
+
+    def test_three_page_ruled_table_continuation_merges_with_row_page_provenance(self):
+        path = self.root / "three-page-continued-table.pdf"
+        write_three_page_continued_table_pdf(path)
+        result = structured_extraction.extract_pdf(
+            path,
+            layout_adapter=pdf_adapters.get_layout_adapter("pdfplumber"),
+        )
+        tables = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.TableBlock)
+        ]
+
+        self.assertEqual(len(tables), 1)
+        table = tables[0]
+        self.assertEqual(table.page_number, 1)
+        self.assertEqual(table.source_pages, (1, 2, 3))
+        self.assertEqual(
+            table.rows,
+            (
+                ("Item", "Amount"),
+                ("Alpha", "10"),
+                ("Beta", "20"),
+                ("Gamma", "30"),
+                ("Item", "Amount"),
+                ("Delta", "40"),
+                ("Epsilon", "50"),
+                ("Zeta", "60"),
+                ("Item", "Amount"),
+                ("Eta", "70"),
+                ("Theta", "80"),
+            ),
+        )
+        self.assertEqual(
+            table.row_page_numbers,
+            (1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3),
+        )
+        self.assertIsNone(table.layout_bbox)
+        self.assertIsNone(table.layout_page_size)
+
+        serialized = structured_extraction.serialize_extraction(result)
+        self.assertEqual(serialized.count("[TABLE 1:"), 1)
+        self.assertIn("PDF pages 1–3, continued table", serialized)
+        self.assertIn('"Column 1"="Theta" | "Column 2"="80"', serialized)
+
+    def test_adjacent_page_tables_with_misaligned_columns_are_not_merged(self):
+        path = self.root / "misaligned-page-tables.pdf"
+        write_three_page_continued_table_pdf(path, edge_aligned=False)
+        result = structured_extraction.extract_pdf(
+            path,
+            layout_adapter=pdf_adapters.get_layout_adapter("pdfplumber"),
+        )
+        tables = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.TableBlock)
+        ]
+        self.assertEqual(len(tables), 3)
+        self.assertEqual([table.source_pages for table in tables], [(1,), (2,), (3,)])
+
+    def test_prose_between_page_tables_prevents_continuation_merge(self):
+        path = self.root / "page-tables-with-footer.pdf"
+        write_three_page_continued_table_pdf(path, separator_after_first=True)
+        result = structured_extraction.extract_pdf(
+            path,
+            layout_adapter=pdf_adapters.get_layout_adapter("pdfplumber"),
+        )
+        tables = [
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.TableBlock)
+        ]
+        self.assertEqual(len(tables), 2)
+        self.assertEqual(tables[0].source_pages, (1,))
+        self.assertEqual(tables[1].source_pages, (2, 3))
+        self.assertIn(
+            "Page one footer note.",
+            structured_extraction.serialize_extraction(result),
         )
 
     def test_layout_adapter_preserves_spaces_in_native_prose_around_tables(self):

@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -69,16 +70,64 @@ class TableBlock:
     alignments: tuple[str, ...] = ()
     page_number: int | None = None
     section_path: tuple[str, ...] = ()
+    # PDF-only continuation provenance. Row page numbers align one-to-one with
+    # data rows; transient layout geometry is cleared before the result returns.
+    source_pages: tuple[int, ...] = ()
+    row_page_numbers: tuple[int, ...] = ()
+    layout_bbox: tuple[float, float, float, float] | None = None
+    layout_page_size: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         _validate_page_number(self.page_number)
-        object.__setattr__(self, "rows", tuple(tuple("" if cell is None else str(cell) for cell in row) for row in self.rows))
+        rows = tuple(tuple("" if cell is None else str(cell) for cell in row) for row in self.rows)
+        object.__setattr__(self, "rows", rows)
         object.__setattr__(self, "headers", tuple("" if cell is None else str(cell) for cell in self.headers))
         object.__setattr__(
             self, "header_rows",
             tuple(tuple("" if cell is None else str(cell) for cell in row) for row in self.header_rows),
         )
         object.__setattr__(self, "section_path", _normalise_section_path(self.section_path))
+
+        source_pages = tuple(self.source_pages)
+        for page in source_pages:
+            _validate_page_number(page)
+        if source_pages and tuple(sorted(set(source_pages))) != source_pages:
+            raise ValueError("Table source pages must be unique and in ascending order.")
+        if source_pages and self.page_number is not None and source_pages[0] != self.page_number:
+            raise ValueError("Table page_number must identify its first source page.")
+
+        row_page_numbers = tuple(self.row_page_numbers)
+        for page in row_page_numbers:
+            _validate_page_number(page)
+        if row_page_numbers:
+            if len(row_page_numbers) != len(rows):
+                raise ValueError("Table row_page_numbers must map one page to each data row.")
+            if not source_pages or any(page not in source_pages for page in row_page_numbers):
+                raise ValueError("Table row page numbers must belong to its source_pages.")
+            if tuple(sorted(row_page_numbers)) != row_page_numbers:
+                raise ValueError("Table row page numbers must follow source reading order.")
+        object.__setattr__(self, "source_pages", source_pages)
+        object.__setattr__(self, "row_page_numbers", row_page_numbers)
+
+        if (self.layout_bbox is None) != (self.layout_page_size is None):
+            raise ValueError("PDF table layout_bbox and layout_page_size must be supplied together.")
+        if self.layout_bbox is not None:
+            if self.page_number is None:
+                raise ValueError("PDF table layout geometry requires a source page number.")
+            bbox = tuple(float(value) for value in self.layout_bbox)
+            size = tuple(float(value) for value in self.layout_page_size)
+            if len(bbox) != 4 or len(size) != 2:
+                raise ValueError("PDF table layout geometry has an invalid shape.")
+            if not all(math.isfinite(value) for value in (*bbox, *size)):
+                raise ValueError("PDF table layout geometry must be finite.")
+            x0, top, x1, bottom = bbox
+            width, height = size
+            if x0 < 0 or top < 0 or x1 <= x0 or bottom <= top or width <= 0 or height <= 0:
+                raise ValueError("PDF table layout geometry must have positive page-relative area.")
+            if x1 > width + 2 or bottom > height + 2:
+                raise ValueError("PDF table layout geometry extends beyond its page.")
+            object.__setattr__(self, "layout_bbox", bbox)
+            object.__setattr__(self, "layout_page_size", size)
 
 
 @dataclass(frozen=True)
@@ -1982,6 +2031,8 @@ def _pdf_ordered_page_blocks(
                 header_source="",
                 location=f"PDF page {page_number}, table {table_index}",
                 page_number=page_number,
+                layout_bbox=region.bbox,
+                layout_page_size=(page_width, page_height),
             )
         )
         found_table = True
@@ -2007,6 +2058,8 @@ def _pdf_layout_ordered_page_blocks(
     text_lines,
     table_regions,
     page_number: int,
+    page_width: float,
+    page_height: float,
 ) -> tuple[list[ExtractionBlock], bool]:
     """Build page blocks from pdfplumber character geometry and table cells."""
     events: list[tuple[float, float, str, object]] = []
@@ -2076,6 +2129,132 @@ def _pdf_layout_ordered_page_blocks(
 
     flush_text()
     return output, found_table
+
+def _pdf_table_column_count(table: TableBlock) -> int:
+    return max((len(row) for row in table.rows), default=0)
+
+
+def _pdf_table_continuation_candidate(
+    previous: TableBlock,
+    current: TableBlock,
+) -> bool:
+    """Return true only for strongly aligned tables touching adjacent page edges."""
+    if previous.page_number is None or current.page_number is None:
+        return False
+    previous_pages = previous.source_pages or (previous.page_number,)
+    if not previous_pages or current.page_number != previous_pages[-1] + 1:
+        return False
+    if previous.layout_bbox is None or current.layout_bbox is None:
+        return False
+    if previous.layout_page_size is None or current.layout_page_size is None:
+        return False
+    if len(previous.rows) < 2 or len(current.rows) < 2:
+        return False
+    if _pdf_table_column_count(previous) < 2:
+        return False
+    if _pdf_table_column_count(previous) != _pdf_table_column_count(current):
+        return False
+    if (
+        previous.header_source != current.header_source
+        or previous.headers != current.headers
+        or previous.header_rows != current.header_rows
+    ):
+        return False
+
+    previous_x0, _previous_top, previous_x1, previous_bottom = previous.layout_bbox
+    current_x0, current_top, current_x1, _current_bottom = current.layout_bbox
+    previous_width, previous_height = previous.layout_page_size
+    current_width, current_height = current.layout_page_size
+
+    # Tables must reach the bottom/top page bands, not merely happen to be
+    # nearby on adjacent pages. Compare normalised x bounds so A4/Letter pages
+    # and small page-size variations can still match.
+    if previous_bottom / previous_height < 0.82:
+        return False
+    if current_top / current_height > 0.18:
+        return False
+
+    previous_aspect = previous_width / previous_height
+    current_aspect = current_width / current_height
+    if abs(previous_aspect - current_aspect) > 0.04:
+        return False
+    if abs(previous_x0 / previous_width - current_x0 / current_width) > 0.02:
+        return False
+    if abs(previous_x1 / previous_width - current_x1 / current_width) > 0.02:
+        return False
+    return True
+
+
+def _merge_pdf_page_table_continuations(
+    blocks: list[ExtractionBlock],
+) -> list[ExtractionBlock]:
+    """Join only adjacent, same-grid tables that cross consecutive page edges.
+
+    Text/image/OCR blocks between the tables deliberately prevent a merge. The
+    first source page remains the block's page_number, while source_pages and
+    row_page_numbers retain complete provenance for every joined row.
+    """
+    output: list[ExtractionBlock] = []
+
+    for block in blocks:
+        if not isinstance(block, TableBlock):
+            output.append(block)
+            continue
+
+        current = block
+        if current.page_number is not None:
+            current_source_pages = current.source_pages or (current.page_number,)
+            current_row_pages = current.row_page_numbers or tuple(
+                current.page_number for _ in current.rows
+            )
+            current = replace(
+                current,
+                source_pages=current_source_pages,
+                row_page_numbers=current_row_pages,
+            )
+
+        if (
+            output
+            and isinstance(output[-1], TableBlock)
+            and _pdf_table_continuation_candidate(output[-1], current)
+        ):
+            previous = output.pop()
+            previous_pages = previous.source_pages or (previous.page_number,)
+            current_pages = current.source_pages or (current.page_number,)
+            source_pages = tuple(dict.fromkeys((*previous_pages, *current_pages)))
+            row_pages = (
+                previous.row_page_numbers
+                or tuple(previous.page_number for _ in previous.rows)
+            ) + (
+                current.row_page_numbers
+                or tuple(current.page_number for _ in current.rows)
+            )
+            first_page = source_pages[0]
+            last_page = source_pages[-1]
+            current = replace(
+                previous,
+                rows=(*previous.rows, *current.rows),
+                page_number=first_page,
+                source_pages=source_pages,
+                row_page_numbers=row_pages,
+                location=f"PDF pages {first_page}–{last_page}, continued table",
+                # Keep only the latest segment geometry while processing so a
+                # three-or-more-page continuation can be recognised.
+                layout_bbox=current.layout_bbox,
+                layout_page_size=current.layout_page_size,
+            )
+            output.append(current)
+        else:
+            output.append(current)
+
+    # Layout geometry is an extraction-time aid, not durable semantic metadata.
+    return [
+        replace(block, layout_bbox=None, layout_page_size=None)
+        if isinstance(block, TableBlock)
+        else block
+        for block in output
+    ]
+
 
 def extract_pdf(
     path: Path,
@@ -2325,6 +2504,8 @@ def extract_pdf(
                     layout_text_lines,
                     layout_regions,
                     page_index,
+                    page_layout.width,
+                    page_layout.height,
                 )
             else:
                 page_blocks, page_has_table = _pdf_ordered_page_blocks(
@@ -2447,6 +2628,8 @@ def extract_pdf(
                     close()
                 except Exception:
                     pass
+
+    blocks = _merge_pdf_page_table_continuations(blocks)
 
     if not found_table:
         # Preserve the prior text-only PDF format: exactly one newline between
