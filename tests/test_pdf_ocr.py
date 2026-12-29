@@ -105,6 +105,22 @@ class PdfOcrFallbackTests(unittest.TestCase):
             extraction.serialize_extraction(result),
         )
 
+    def test_ocr_correction_provenance_is_persisted_in_page_location(self):
+        session = FakeOcrSession({
+            1: SimpleNamespace(
+                text="Page heading. Recovered sideways table row PMP-1O 0.84 bar.",
+                mean_confidence=0.91,
+                engine="fake-ocr",
+                corrections=("vertical_region_rotation_90",),
+            )
+        })
+        result, _calls = self._extract([self._page()], session)
+        block = next(
+            item for item in result.blocks
+            if isinstance(item, extraction.TextBlock) and item.kind == "ocr"
+        )
+        self.assertIn("vertical_region_rotation_90", block.location)
+
     def test_mixed_page_keeps_native_text_and_adds_only_new_ocr_lines(self):
         session = FakeOcrSession({
             1: SimpleNamespace(

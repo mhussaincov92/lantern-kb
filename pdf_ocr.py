@@ -60,11 +60,12 @@ def _verify_model_bundle(models: dict[str, bytes]) -> None:
 
 @dataclass(frozen=True)
 class OcrPageResult:
-    """Recognised text and confidence for one one-based PDF page."""
+    """Recognised text, confidence and applied page corrections."""
 
     text: str
     mean_confidence: float | None
     engine: str = ENGINE_NAME
+    corrections: tuple[str, ...] = ()
 
 
 def _load_embedded_model_bytes() -> dict[str, bytes] | None:
@@ -101,6 +102,10 @@ def _create_in_memory_rapid_ocr(RapidOCR, onnxruntime, language, model_bytes):
             params={
                 "Det.lang_type": language,
                 "Rec.lang_type": language,
+                # Keep the built-in line classifier explicitly enabled. It
+                # corrects upside-down 180-degree text lines; 90-degree regions
+                # are handled separately by the bounded crop recovery below.
+                "Global.use_cls": True,
             }
         )
 
@@ -167,6 +172,209 @@ def _load_rapid_ocr(language: str):
     return _create_in_memory_rapid_ocr(
         RapidOCR, onnxruntime, language, model_bytes
     )
+
+
+def _ocr_payload(result):
+    """Return text, valid scores and boxes from one RapidOCR result."""
+    raw_texts = getattr(result, "txts", None)
+    texts = tuple(
+        str(value).strip()
+        for value in (() if raw_texts is None else raw_texts)
+        if str(value).strip()
+    )
+    raw_scores = []
+    for value in (getattr(result, "scores", None) or ()):
+        try:
+            score = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(score) and 0.0 <= score <= 1.0:
+            raw_scores.append(score)
+    if len(raw_scores) != len(texts):
+        raw_scores = []
+    boxes = getattr(result, "boxes", None)
+    return texts, tuple(raw_scores), boxes
+
+
+def _vertical_text_region(boxes, image_size: tuple[int, int]):
+    """Find a compact cluster of OCR boxes whose text direction is vertical."""
+    image_width, image_height = image_size
+    if boxes is None or len(boxes) == 0 or image_width <= 0 or image_height <= 0:
+        return None
+
+    rectangles = []
+    for box in boxes:
+        try:
+            points = tuple((float(point[0]), float(point[1])) for point in box)
+            if len(points) < 4 or not all(
+                math.isfinite(value) for point in points for value in point
+            ):
+                continue
+            left = max(0, int(math.floor(min(point[0] for point in points))))
+            top = max(0, int(math.floor(min(point[1] for point in points))))
+            right = min(image_width, int(math.ceil(max(point[0] for point in points))))
+            bottom = min(image_height, int(math.ceil(max(point[1] for point in points))))
+            width = right - left
+            height = bottom - top
+            if width >= 6 and height >= 14 and height >= width * 1.45:
+                rectangles.append((left, top, right, bottom))
+        except (TypeError, ValueError, IndexError, OverflowError):
+            continue
+
+    if len(rectangles) < 3:
+        return None
+
+    left = min(item[0] for item in rectangles)
+    top = min(item[1] for item in rectangles)
+    right = max(item[2] for item in rectangles)
+    bottom = max(item[3] for item in rectangles)
+    region_width = right - left
+    region_height = bottom - top
+    region_area = region_width * region_height
+    page_area = image_width * image_height
+    if (
+        region_width < 24
+        or region_height < 48
+        or page_area <= 0
+        or region_area > page_area * 0.65
+    ):
+        return None
+
+    # A small safety margin keeps punctuation and descenders at the crop edge.
+    margin = max(8, min(32, int(round(min(region_width, region_height) * 0.025))))
+    return (
+        max(0, left - margin),
+        max(0, top - margin),
+        min(image_width, right + margin),
+        min(image_height, bottom + margin),
+    )
+
+
+def _ocr_quality(texts: tuple[str, ...], scores: tuple[float, ...]) -> float:
+    """Prefer useful recognised characters with confidence, not raw box count."""
+    quality = 0.0
+    for index, text in enumerate(texts):
+        character_count = sum(character.isalnum() for character in text)
+        if character_count < 1:
+            continue
+        confidence = scores[index] if index < len(scores) else 0.5
+        quality += character_count * confidence
+    return quality
+
+
+def _ordered_ocr_text(texts, scores, boxes):
+    if boxes is not None and len(boxes) == len(texts):
+        paired_scores = scores if len(scores) == len(texts) else (None,) * len(texts)
+        ordered = sorted(
+            zip(texts, paired_scores, boxes),
+            key=lambda item: (
+                float(min(point[1] for point in item[2])),
+                float(min(point[0] for point in item[2])),
+            ),
+        )
+        ordered_texts = [item[0] for item in ordered]
+        ordered_scores = [
+            float(item[1]) for item in ordered
+            if item[1] is not None and math.isfinite(float(item[1]))
+        ]
+        return ordered_texts, ordered_scores
+    return list(texts), list(scores)
+
+
+def _recognise_page_image(engine, image):
+    """Recognise a page and selectively recover a compact 90-degree text region.
+
+    RapidOCR's line classifier handles 0/180 degrees. For a sideways table,
+    detector geometry identifies tall text boxes; only their combined crop is
+    re-run at 90 and 270 degrees. The fallback is retained only if its
+    confidence-weighted character yield is materially better than the original
+    text from that region.
+    """
+    base_result = engine(image)
+    texts, scores, boxes = _ocr_payload(base_result)
+    ordered_texts, ordered_scores = _ordered_ocr_text(texts, scores, boxes)
+    corrections: list[str] = []
+    confidence_values = list(ordered_scores)
+
+    bounds = _vertical_text_region(boxes, image.size) if boxes is not None else None
+    if bounds is not None:
+        vertical_indices = []
+        for index, box in enumerate(boxes):
+            try:
+                width = max(float(point[0]) for point in box) - min(
+                    float(point[0]) for point in box
+                )
+                height = max(float(point[1]) for point in box) - min(
+                    float(point[1]) for point in box
+                )
+            except (TypeError, ValueError, IndexError):
+                continue
+            if width >= 6 and height >= width * 1.45:
+                vertical_indices.append(index)
+
+        baseline_vertical_texts = tuple(texts[index] for index in vertical_indices)
+        baseline_vertical_scores = tuple(
+            scores[index] for index in vertical_indices if index < len(scores)
+        )
+        baseline_quality = _ocr_quality(
+            baseline_vertical_texts, baseline_vertical_scores
+        )
+        best_candidate = None
+        region = image.crop(bounds)
+        try:
+            for rotation in (90, 270):
+                rotated = None
+                try:
+                    rotated = region.rotate(rotation, expand=True)
+                    candidate_result = engine(rotated)
+                    candidate_texts, candidate_scores, _candidate_boxes = _ocr_payload(
+                        candidate_result
+                    )
+                    candidate_quality = _ocr_quality(
+                        candidate_texts, candidate_scores
+                    )
+                    if candidate_quality > (best_candidate[0] if best_candidate else 0.0):
+                        best_candidate = (
+                            candidate_quality,
+                            rotation,
+                            candidate_texts,
+                            candidate_scores,
+                        )
+                finally:
+                    if rotated is not None:
+                        rotated.close()
+        finally:
+            region.close()
+
+        if best_candidate is not None:
+            candidate_quality, rotation, candidate_texts, candidate_scores = best_candidate
+            candidate_text = "\n".join(candidate_texts).strip()
+            original_text = "\n".join(ordered_texts)
+            new_lines = [
+                line for line in candidate_text.splitlines()
+                if line.strip() and line.strip().casefold() not in {
+                    existing.strip().casefold()
+                    for existing in original_text.splitlines()
+                    if existing.strip()
+                }
+            ]
+            minimum_quality = max(8.0, baseline_quality * 1.15)
+            if (
+                candidate_quality >= minimum_quality
+                and sum(character.isalnum() for character in candidate_text) >= 8
+                and new_lines
+            ):
+                ordered_texts.extend(("[Recovered rotated region]", *new_lines))
+                confidence_values.extend(candidate_scores)
+                corrections.append(f"vertical_region_rotation_{rotation}")
+
+    recognised = "\n".join(ordered_texts).strip()
+    confidence = (
+        sum(confidence_values) / len(confidence_values)
+        if confidence_values
+        else None
+    )
+    return recognised, confidence, tuple(corrections)
 
 
 class PdfOcrSession:
@@ -264,61 +472,24 @@ class PdfOcrSession:
 
             recognition_started = time.perf_counter()
             with _ENGINE_LOCK:
-                result = self._engine(image)
-            recognition_seconds = time.perf_counter() - recognition_started
-
-            texts = tuple(
-                str(value).strip()
-                for value in (getattr(result, "txts", None) or ())
-                if str(value).strip()
-            )
-            score_values = []
-            for value in (getattr(result, "scores", None) or ()):
-                try:
-                    score = float(value)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if math.isfinite(score):
-                    score_values.append(score)
-            scores = tuple(score_values)
-
-            boxes = getattr(result, "boxes", None)
-            if boxes is not None and len(boxes) == len(texts):
-                # RapidOCR returns one box per recognised line. Sort by the
-                # top edge and then left edge to keep deterministic page order.
-                ordered = sorted(
-                    zip(texts, scores if len(scores) == len(texts) else (None,) * len(texts), boxes),
-                    key=lambda item: (
-                        float(min(point[1] for point in item[2])),
-                        float(min(point[0] for point in item[2])),
-                    ),
+                recognised, confidence, corrections = _recognise_page_image(
+                    self._engine, image
                 )
-                ordered_texts = [item[0] for item in ordered]
-                ordered_scores = [
-                    item[1] for item in ordered
-                    if item[1] is not None and math.isfinite(float(item[1]))
-                ]
-            else:
-                ordered_texts = list(texts)
-                ordered_scores = list(scores) if len(scores) == len(texts) else []
-
-            recognised = "\n".join(ordered_texts).strip()
-            confidence = (
-                sum(ordered_scores) / len(ordered_scores)
-                if ordered_scores
-                else None
-            )
+            recognition_seconds = time.perf_counter() - recognition_started
             _LOGGER.info(
                 "PDF OCR page completed: page=%d pixels=%d render_ms=%.2f "
-                "recognition_ms=%.2f total_ms=%.2f mean_confidence=%s",
+                "recognition_ms=%.2f total_ms=%.2f mean_confidence=%s corrections=%s",
                 page_number,
                 rendered_pixels,
                 render_seconds * 1000.0,
                 recognition_seconds * 1000.0,
                 (time.perf_counter() - page_started) * 1000.0,
                 "n/a" if confidence is None else f"{confidence:.3f}",
+                ",".join(corrections) or "none",
             )
-            return OcrPageResult(recognised, confidence)
+            return OcrPageResult(
+                recognised, confidence, corrections=corrections
+            )
         except Exception as exc:
             _LOGGER.warning(
                 "PDF OCR page failed: page=%d elapsed_ms=%.2f failure=%s",

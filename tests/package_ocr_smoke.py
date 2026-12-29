@@ -240,6 +240,63 @@ def create_scanned_pdf(path: Path, page_lines: tuple[tuple[str, ...], ...]) -> N
             image.close()
 
 
+def create_rotated_region_pdf(path: Path) -> None:
+    """Create a page with a genuinely sideways table embedded in normal prose."""
+    font_path = Path("C:/Windows/Fonts/arial.ttf")
+    if not font_path.is_file():
+        raise RuntimeError("The Windows OCR smoke test requires the Arial font.")
+
+    page_image = Image.new("RGB", (1800, 1500), "white")
+    page_draw = ImageDraw.Draw(page_image)
+    page_title = ImageFont.truetype(str(font_path), 58)
+    body_font = ImageFont.truetype(str(font_path), 38)
+    table_font = ImageFont.truetype(str(font_path), 42)
+    page_draw.text(
+        (760, 160), "ROTATED REGION OCR RECOVERY TEST",
+        fill="black", font=page_title,
+    )
+    page_draw.text(
+        (760, 280),
+        "The following register was scanned sideways inside an upright page.",
+        fill="black", font=body_font,
+    )
+    page_draw.text(
+        (760, 355),
+        "LanternKB must recover the table without losing this heading.",
+        fill="black", font=body_font,
+    )
+
+    table = Image.new("RGB", (1000, 650), "white")
+    table_draw = ImageDraw.Draw(table)
+    rows = (
+        "ZONE | ASSET | VALUE | TIME | ACTION",
+        "A-1 | PMP-1O | 0.84 bar | 06:15 | RECHECK",
+        "A-2 | PMP-10 | 0.48 bar | 06:45 | RELEASE",
+        "B-4 | VAL-08 | 1204.50 L | 07:10 | HOLD",
+        "C-2 | VAL-O8 | 1204.05 L | 07:25 | REVIEW",
+        "REFERENCE | ROTATED-REGION-ACCEPTANCE-27 | KEEP DISTINCT",
+    )
+    y = 42
+    for row_number, line in enumerate(rows):
+        table_draw.text((35, y), line, fill="black", font=table_font)
+        y += 96
+        if row_number < len(rows) - 1:
+            table_draw.line((25, y - 12, 975, y - 12), fill="#777777", width=2)
+
+    rotated_table = table.rotate(90, expand=True)
+    try:
+        page_image.paste(rotated_table, (65, 420))
+    finally:
+        rotated_table.close()
+        table.close()
+
+    try:
+        with path.open("wb") as handle:
+            page_image.save(handle, format="PDF", resolution=220.0)
+    finally:
+        page_image.close()
+
+
 def create_native_pdf(path: Path, text: str) -> None:
     writer = PdfWriter()
     page = writer.add_blank_page(width=612, height=792)
@@ -378,6 +435,7 @@ def main() -> int:
 
     scanned_pdf = docs / "packaged-scanned-only.pdf"
     mixed_pdf = docs / "packaged-mixed.pdf"
+    rotated_pdf = docs / "packaged-rotated-region.pdf"
     native_pdf = root / "native-page.pdf"
     scanned_page_pdf = root / "mixed-scanned-page.pdf"
 
@@ -397,6 +455,7 @@ def main() -> int:
         (("MIXED PDF SCANNED PAGE", "NATIVE AND SCANNED TEXT BELONG TO ONE DOCUMENT"),),
     )
     create_mixed_pdf(mixed_pdf, native_pdf, scanned_page_pdf)
+    create_rotated_region_pdf(rotated_pdf)
 
     # A separate raster image exercises the same bundled local OCR engine
     # without a PDF renderer or a cloud service.
@@ -504,10 +563,10 @@ def main() -> int:
             timeout=300,
         )
         reindex_seconds = time.perf_counter() - reindex_started
-        if result.get("status") != "imported" or result.get("new_documents") != 3:
+        if result.get("status") != "imported" or result.get("new_documents") != 4:
             app_log = log_path.read_text(encoding="utf-8", errors="replace")
             raise AssertionError(
-                f"OCR smoke reindex did not import both PDFs and the standalone image: {result}\n"
+                f"OCR smoke reindex did not import three PDFs and the standalone image: {result}\n"
                 f"Frozen executable application log:\n{app_log[-20000:]}"
             )
         if result.get("failed_sources", 0) or result.get("indexing_failures", 0):
@@ -530,9 +589,11 @@ def main() -> int:
         scanned_text = stored.get(scanned_pdf.name, "")
         mixed_text = stored.get(mixed_pdf.name, "")
         standalone_image_text = stored.get(standalone_image.name, "")
+        rotated_text = stored.get(rotated_pdf.name, "")
         scanned_normalised = normalise(scanned_text)
         mixed_normalised = normalise(mixed_text)
         standalone_image_normalised = normalise(standalone_image_text)
+        rotated_normalised = normalise(rotated_text)
 
         required_scanned_phrases = (
             "LANTERN OCR SCANNED PAGE ONE",
@@ -556,6 +617,16 @@ def main() -> int:
         if normalise(scanned_mixed_phrase) not in mixed_normalised:
             raise AssertionError(
                 f"Mixed PDF did not OCR its scanned page. Stored text: {mixed_text!r}"
+            )
+        if "ROTATEDREGIONACCEPTANCE27" not in rotated_normalised:
+            raise AssertionError(
+                "The embedded sideways table was not recovered. "
+                f"Stored text: {rotated_text!r}"
+            )
+        if "ROTATED REGION OCR RECOVERY TEST" not in rotated_text:
+            raise AssertionError(
+                "The upright page heading was lost during rotated-region OCR. "
+                f"Stored text: {rotated_text!r}"
             )
         for phrase in (
             "LANTERN STANDALONE IMAGE OCR",
@@ -585,6 +656,24 @@ def main() -> int:
             page_number for page_number, block in mixed_blocks
             if block.get("kind") == "ocr"
         }
+        rotated_blocks = [
+            json.loads(block_json)
+            for source_path, _page_number, block_json in block_rows
+            if Path(source_path).name == rotated_pdf.name
+        ]
+        rotated_ocr_blocks = [
+            block for block in rotated_blocks
+            if block.get("kind") == "ocr"
+        ]
+        if not any(
+            "vertical_region_rotation_" in block.get("location", "")
+            for block in rotated_ocr_blocks
+        ):
+            raise AssertionError(
+                "Sideways-region recovery was not recorded in SQLite provenance: "
+                f"{rotated_ocr_blocks!r}"
+            )
+
         standalone_image_blocks = [
             json.loads(block_json)
             for source_path, _page_number, block_json in block_rows
@@ -626,9 +715,9 @@ def main() -> int:
 
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
         page_timings = parse_ocr_timings(log_text)
-        if len(page_timings) < 3:
+        if len(page_timings) < 4:
             raise AssertionError(
-                "Expected per-page timing for three scanned pages; "
+                "Expected per-page timing for four scanned pages; "
                 f"found {page_timings}."
             )
         memory = process_tree_memory_metrics(process.pid)
@@ -654,9 +743,10 @@ def main() -> int:
         }
         print("OCR PACKAGE METRICS " + json.dumps(metrics, sort_keys=True))
         print(
-            "PASS: frozen Windows executable recovered image-only PDF pages and "
-            "a standalone raster image, retained native text in a mixed PDF, "
-            "persisted page/image OCR provenance and the original image asset, "
+            "PASS: frozen Windows executable recovered image-only PDF pages, "
+            "a sideways embedded text region, and a standalone raster image; "
+            "retained native text in a mixed PDF; persisted correction provenance "
+            "and the original image asset; "
             "logged PDF page timings, measured memory/package footprint, ran from "
             "a spaced Unicode path, and did not extract ONNX model files to disk."
         )

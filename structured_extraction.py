@@ -2590,11 +2590,19 @@ def extract_pdf(
                                     if ocr_result.mean_confidence is None
                                     else f", mean confidence {ocr_result.mean_confidence:.3f}"
                                 )
+                                correction_note = (
+                                    ""
+                                    if not ocr_result.corrections
+                                    else ", corrections: " + ", ".join(ocr_result.corrections)
+                                )
                                 page_ocr_blocks.append(
                                     TextBlock(
                                         ocr_text,
                                         kind="ocr",
-                                        location=f"PDF page {page_index}, OCR {engine}{confidence}",
+                                        location=(
+                                            f"PDF page {page_index}, OCR {engine}"
+                                            f"{confidence}{correction_note}"
+                                        ),
                                         page_number=page_index,
                                     )
                                 )

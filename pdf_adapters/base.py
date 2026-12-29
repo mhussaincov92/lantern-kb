@@ -169,6 +169,7 @@ class PdfOcrResult:
     text: str
     mean_confidence: float | None = None
     engine: str = ""
+    corrections: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.text, str):
@@ -180,6 +181,10 @@ class PdfOcrResult:
             object.__setattr__(self, "mean_confidence", score)
         if not isinstance(self.engine, str):
             raise ValueError("PDF OCR engine names must be strings.")
+        corrections = tuple(self.corrections)
+        if any(not isinstance(value, str) or not value.strip() for value in corrections):
+            raise ValueError("PDF OCR correction labels must be non-empty strings.")
+        object.__setattr__(self, "corrections", corrections)
 
 
 class PdfOcrSession:

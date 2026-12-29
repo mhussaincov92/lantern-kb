@@ -43,6 +43,7 @@ class _RapidOcrSession(PdfOcrSession):
             text=result.text,
             mean_confidence=result.mean_confidence,
             engine=result.engine,
+            corrections=result.corrections,
         )
 
     def close(self) -> None:
