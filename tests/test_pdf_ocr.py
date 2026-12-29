@@ -114,7 +114,15 @@ class PdfOcrFallbackTests(unittest.TestCase):
             )
         })
         result, _calls = self._extract(
-            [self._page("NATIVE HEADER")],
+            [self._page(
+                "NATIVE HEADER",
+                images={
+                    "scan": SimpleNamespace(
+                        data=b"x" * (8 * 1024),
+                        name="mixed-page-scan.png",
+                    )
+                },
+            )],
             session,
         )
         text = extraction.serialize_extraction(result)
@@ -231,7 +239,14 @@ class PdfOcrFallbackTests(unittest.TestCase):
         )
         self.assertEqual(warning.severity, "warning")
         self.assertEqual(warning.location, "PDF page 1")
-        self.assertEqual(result.blocks, ())
+        self.assertFalse(any(
+            isinstance(block, extraction.TextBlock) and block.kind == "ocr"
+            for block in result.blocks
+        ))
+        self.assertTrue(any(
+            isinstance(block, extraction.ImageBlock)
+            for block in result.blocks
+        ))
         self.assertTrue(session.closed)
 
     def test_ocr_page_limit_stops_further_page_rendering(self):

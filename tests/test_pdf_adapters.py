@@ -614,12 +614,20 @@ class PdfAdapterTests(unittest.TestCase):
     def test_two_page_no_native_text_pdf_invokes_selected_ocr_adapter_and_keeps_page_provenance(self):
         from pypdf import PdfWriter
 
-        writer = PdfWriter()
-        writer.add_blank_page(width=300, height=400)
-        writer.add_blank_page(width=300, height=400)
         path = self.root / "two-page-no-native-text.pdf"
-        with path.open("wb") as handle:
-            writer.write(handle)
+        pages = [
+            types.SimpleNamespace(
+                extract_text=lambda: "",
+                images={
+                    "scan": types.SimpleNamespace(
+                        data=b"x" * (8 * 1024),
+                        name=f"scanned-page-{page_number}.png",
+                    )
+                },
+            )
+            for page_number in (1, 2)
+        ]
+        reader = types.SimpleNamespace(pages=pages)
 
         class FakeOcrSession(pdf_adapters.PdfOcrSession):
             def __init__(self):
@@ -656,6 +664,7 @@ class PdfAdapterTests(unittest.TestCase):
         adapter = FakeOcrAdapter(session)
         result = structured_extraction.extract_pdf(
             path,
+            reader_factory=lambda _path: reader,
             ocr_adapter=adapter,
             ocr_enabled=True,
             ocr_language="en",
