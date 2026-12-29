@@ -139,8 +139,11 @@ def write_three_page_continued_table_pdf(
         resources[NameObject("/Font")] = fonts
         page[NameObject("/Resources")] = resources
 
-        x_offset = 0 if edge_aligned or page_index == 1 else 24
-        x_edges = (40 + x_offset, 280 + x_offset, 568 + x_offset)
+        if edge_aligned:
+            x_edges = (40, 280, 568)
+        else:
+            x_offset = (page_index - 1) * 24
+            x_edges = (24 + x_offset, 264 + x_offset, 540 + x_offset)
         row_height = (top_y - bottom_y) / len(rows)
         commands = []
         for row_index, row in enumerate(rows):
@@ -169,7 +172,7 @@ def write_three_page_continued_table_pdf(
             commands.append("BT /F1 8 Tf 40 4 Td (Page one footer note.) Tj ET")
 
         stream = DecodedStreamObject()
-        stream.set_data("\\n".join(commands).encode("ascii"))
+        stream.set_data("\n".join(commands).encode("ascii"))
         page[NameObject("/Contents")] = writer._add_object(stream)
 
     with path.open("wb") as handle:
