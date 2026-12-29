@@ -131,18 +131,18 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v10.4.2
 
-      - name: Verify native ARM64 Python and compiler
+      - name: Install optional OCR dependencies, compiling source-only native extensions
         shell: pwsh
         run: |
-          uv run python -c "import platform, sysconfig; print('Machine:', platform.machine()); print('Platform:', sysconfig.get_platform()); assert platform.machine().lower() in ('arm64', 'aarch64'); assert 'arm64' in sysconfig.get_platform().lower()"
-          Write-Output "MSVC target architecture: $env:VSCMD_ARG_TGT_ARCH"
-
-      - name: Install optional OCR dependencies, compiling source-only native extensions
-        run: uv sync --extra build --extra ocr
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'arm64') {
+            throw 'MSVC target is not ARM64'
+          }
+          python -c "import platform, sysconfig; print('Machine:', platform.machine()); print('Platform:', sysconfig.get_platform()); assert platform.machine().lower() in ('arm64', 'aarch64'); assert 'arm64' in sysconfig.get_platform().lower()"
+          uv sync --extra build --extra ocr
 
       - name: Verify native OCR dependencies load
         run: |
-          uv run python -c "import platform, cv2, onnxruntime, pyclipper, pypdfium2, rapidocr; print('Native machine:', platform.machine()); print('OpenCV:', cv2.__version__); print('ONNX Runtime:', onnxruntime.__version__); print('PDFium:', pypdfium2.V_PYPDFIUM2); print('RapidOCR:', rapidocr.__version__ if hasattr(rapidocr, '__version__') else 'imported'); print('pyclipper:', pyclipper.__version__ if hasattr(pyclipper, '__version__') else 'imported')"
+          uv run python -c "import platform, cv2, onnxruntime, pyclipper, pypdfium2, rapidocr; assert platform.machine().lower() in ('arm64', 'aarch64'); print('Native machine:', platform.machine()); print('OpenCV:', cv2.__version__); print('ONNX Runtime:', onnxruntime.__version__); print('PDFium:', pypdfium2.V_PYPDFIUM2); print('RapidOCR:', rapidocr.__version__ if hasattr(rapidocr, '__version__') else 'imported'); print('pyclipper:', pyclipper.__version__ if hasattr(pyclipper, '__version__') else 'imported')"
 
       - name: Run OCR extraction, model and lazy-import tests
         run: |

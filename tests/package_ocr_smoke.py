@@ -55,44 +55,116 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def process_memory_metrics(pid: int) -> dict[str, int]:
-    """Read Windows peak/current memory for the running frozen process."""
+def process_tree_memory_metrics(root_pid: int) -> dict[str, int | list[int]]:
+    """Measure the frozen one-file app and its worker child processes."""
     if os.name != "nt":
         raise RuntimeError("The packaged OCR memory probe requires Windows.")
     from ctypes import wintypes
 
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
     class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
         _fields_ = [
-            ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
-            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
             ("PrivateUsage", ctypes.c_size_t),
         ]
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX), wintypes.DWORD]
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX),
+        wintypes.DWORD,
+    ]
     psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-    handle = kernel32.OpenProcess(0x0400, False, pid)
-    if not handle:
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    invalid_handle = wintypes.HANDLE(-1).value
+    if snapshot == invalid_handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        counters = PROCESS_MEMORY_COUNTERS_EX()
-        counters.cb = ctypes.sizeof(counters)
-        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return {
-            "working_set_bytes": int(counters.WorkingSetSize),
-            "peak_working_set_bytes": int(counters.PeakWorkingSetSize),
-            "private_usage_bytes": int(counters.PrivateUsage),
-        }
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        parent_by_pid: dict[int, int] = {}
+        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            parent_by_pid[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
-        kernel32.CloseHandle(handle)
+        kernel32.CloseHandle(snapshot)
+
+    process_ids = {int(root_pid)}
+    changed = True
+    while changed:
+        changed = False
+        for process_id, parent_id in parent_by_pid.items():
+            if parent_id in process_ids and process_id not in process_ids:
+                process_ids.add(process_id)
+                changed = True
+
+    current_working_set = 0
+    summed_peak_working_set = 0
+    private_usage = 0
+    measured_ids: list[int] = []
+    for process_id in sorted(process_ids):
+        handle = kernel32.OpenProcess(0x0400, False, process_id)  # PROCESS_QUERY_INFORMATION
+        if not handle:
+            if process_id == root_pid:
+                raise ctypes.WinError(ctypes.get_last_error())
+            continue
+        try:
+            counters = PROCESS_MEMORY_COUNTERS_EX()
+            counters.cb = ctypes.sizeof(counters)
+            if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                if process_id == root_pid:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                continue
+            measured_ids.append(process_id)
+            current_working_set += int(counters.WorkingSetSize)
+            summed_peak_working_set += int(counters.PeakWorkingSetSize)
+            private_usage += int(counters.PrivateUsage)
+        finally:
+            kernel32.CloseHandle(handle)
+
+    if not measured_ids:
+        raise RuntimeError("Could not measure the frozen application's process tree.")
+    return {
+        "process_count": len(measured_ids),
+        "process_ids": measured_ids,
+        "working_set_bytes": current_working_set,
+        "sum_process_peak_working_set_bytes": summed_peak_working_set,
+        "private_usage_bytes": private_usage,
+    }
 
 
 def directory_size_bytes(path: Path) -> int:
@@ -502,11 +574,11 @@ def main() -> int:
                 "Expected per-page timing for three scanned pages; "
                 f"found {page_timings}."
             )
-        memory = process_memory_metrics(process.pid)
+        memory = process_tree_memory_metrics(process.pid)
         runtime_roots = assert_no_extracted_onnx_models(runtime_roots_before)
         temporary_bytes = sum(directory_size_bytes(path) for path in runtime_roots)
         executable_bytes = staged_executable.stat().st_size
-        if not executable_bytes or not memory["peak_working_set_bytes"] or not temporary_bytes:
+        if not executable_bytes or not memory["sum_process_peak_working_set_bytes"] or not temporary_bytes:
             raise AssertionError("Package, memory or temporary-footprint measurements were empty.")
         metrics = {
             "executable_bytes": executable_bytes,
@@ -516,9 +588,11 @@ def main() -> int:
             "ocr_page_total_ms": [round(item["total_ms"], 2) for item in page_timings],
             "ocr_page_render_ms": [round(item["render_ms"], 2) for item in page_timings],
             "ocr_page_recognition_ms": [round(item["recognition_ms"], 2) for item in page_timings],
-            "peak_working_set_bytes": memory["peak_working_set_bytes"],
-            "working_set_bytes": memory["working_set_bytes"],
-            "private_usage_bytes": memory["private_usage_bytes"],
+            "process_count": memory["process_count"],
+            "process_ids": memory["process_ids"],
+            "sum_process_peak_working_set_bytes": memory["sum_process_peak_working_set_bytes"],
+            "process_tree_working_set_bytes": memory["working_set_bytes"],
+            "process_tree_private_usage_bytes": memory["private_usage_bytes"],
             "pyinstaller_temporary_bytes": temporary_bytes,
         }
         print("OCR PACKAGE METRICS " + json.dumps(metrics, sort_keys=True))
