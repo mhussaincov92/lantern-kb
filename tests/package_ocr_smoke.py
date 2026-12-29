@@ -398,6 +398,19 @@ def main() -> int:
     )
     create_mixed_pdf(mixed_pdf, native_pdf, scanned_page_pdf)
 
+    # A separate raster image exercises the same bundled local OCR engine
+    # without a PDF renderer or a cloud service.
+    standalone_image = docs / "packaged-standalone-scan.png"
+    image_font = ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 72)
+    image = Image.new("RGB", (1800, 700), "white")
+    try:
+        draw = ImageDraw.Draw(image)
+        draw.text((80, 180), "LANTERN STANDALONE IMAGE OCR", fill="black", font=image_font)
+        draw.text((80, 330), "THE ORIGINAL IMAGE MUST REMAIN IN SQLITE", fill="black", font=image_font)
+        image.save(standalone_image, format="PNG")
+    finally:
+        image.close()
+
     embedding_server = ThreadingHTTPServer(("127.0.0.1", 0), EmbeddingHandler)
     embedding_thread = threading.Thread(
         target=embedding_server.serve_forever, daemon=True
@@ -421,6 +434,13 @@ def main() -> int:
                 "dpi": 220,
                 "max_page_pixels": 12_000_000,
                 "max_pages": 20,
+            },
+            "image_ocr": {
+                "enabled": True,
+                "adapter": "rapidocr",
+                "language": "en",
+                "max_image_pixels": 12_000_000,
+                "max_frames": 10,
             },
             "auto_scan": {
                 "enabled": False,
@@ -484,10 +504,10 @@ def main() -> int:
             timeout=300,
         )
         reindex_seconds = time.perf_counter() - reindex_started
-        if result.get("status") != "imported" or result.get("new_documents") != 2:
+        if result.get("status") != "imported" or result.get("new_documents") != 3:
             app_log = log_path.read_text(encoding="utf-8", errors="replace")
             raise AssertionError(
-                f"OCR smoke reindex did not import both PDFs: {result}\n"
+                f"OCR smoke reindex did not import both PDFs and the standalone image: {result}\n"
                 f"Frozen executable application log:\n{app_log[-20000:]}"
             )
         if result.get("failed_sources", 0) or result.get("indexing_failures", 0):
@@ -509,8 +529,10 @@ def main() -> int:
         stored = {filename: text for filename, text in rows}
         scanned_text = stored.get(scanned_pdf.name, "")
         mixed_text = stored.get(mixed_pdf.name, "")
+        standalone_image_text = stored.get(standalone_image.name, "")
         scanned_normalised = normalise(scanned_text)
         mixed_normalised = normalise(mixed_text)
+        standalone_image_normalised = normalise(standalone_image_text)
 
         required_scanned_phrases = (
             "LANTERN OCR SCANNED PAGE ONE",
@@ -535,6 +557,15 @@ def main() -> int:
             raise AssertionError(
                 f"Mixed PDF did not OCR its scanned page. Stored text: {mixed_text!r}"
             )
+        for phrase in (
+            "LANTERN STANDALONE IMAGE OCR",
+            "THE ORIGINAL IMAGE MUST REMAIN IN SQLITE",
+        ):
+            if normalise(phrase) not in standalone_image_normalised:
+                raise AssertionError(
+                    f"Standalone-image OCR did not recover {phrase!r}. "
+                    f"Stored text: {standalone_image_text!r}"
+                )
 
         scanned_blocks = [
             (page_number, json.loads(block_json))
@@ -554,6 +585,32 @@ def main() -> int:
             page_number for page_number, block in mixed_blocks
             if block.get("kind") == "ocr"
         }
+        standalone_image_blocks = [
+            json.loads(block_json)
+            for source_path, _page_number, block_json in block_rows
+            if Path(source_path).name == standalone_image.name
+        ]
+        standalone_ocr_blocks = [
+            block for block in standalone_image_blocks
+            if block.get("ocr_text")
+        ]
+        if len(standalone_ocr_blocks) != 1:
+            raise AssertionError(
+                "Standalone-image OCR provenance was not persisted in SQLite."
+            )
+        standalone_ocr = standalone_ocr_blocks[0]
+        if standalone_ocr.get("ocr_engine") != "RapidOCR":
+            raise AssertionError(
+                f"Unexpected standalone image OCR engine metadata: {standalone_ocr!r}"
+            )
+        if "OCR language en" not in standalone_ocr.get("location", ""):
+            raise AssertionError(
+                f"Standalone image OCR language provenance is missing: {standalone_ocr!r}"
+            )
+        if not standalone_ocr.get("asset_id"):
+            raise AssertionError(
+                "Standalone-image OCR did not retain its original image asset."
+            )
         if not {1, 2}.issubset(scanned_ocr_pages):
             raise AssertionError(
                 f"Scanned PDF OCR page provenance is incomplete: {scanned_ocr_pages}"
@@ -597,9 +654,10 @@ def main() -> int:
         }
         print("OCR PACKAGE METRICS " + json.dumps(metrics, sort_keys=True))
         print(
-            "PASS: frozen Windows executable recovered both scanned pages, "
-            "retained native text in a mixed PDF, persisted OCR page provenance, "
-            "logged page timings, measured memory/package footprint, ran from "
+            "PASS: frozen Windows executable recovered image-only PDF pages and "
+            "a standalone raster image, retained native text in a mixed PDF, "
+            "persisted page/image OCR provenance and the original image asset, "
+            "logged PDF page timings, measured memory/package footprint, ran from "
             "a spaced Unicode path, and did not extract ONNX model files to disk."
         )
     finally:

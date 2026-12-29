@@ -110,6 +110,19 @@ class DocumentIngestionTests(unittest.TestCase):
             self.assertEqual(original_txt, kb.extraction_profile_fingerprint(".txt"))
             self.assertEqual(original_docx, kb.extraction_profile_fingerprint(".docx"))
 
+        original_pdf = kb.extraction_profile_fingerprint(".pdf")
+        with patch.object(
+            kb,
+            "PDF_OCR_PROFILE_REVISION",
+            kb.PDF_OCR_PROFILE_REVISION + 1,
+        ):
+            self.assertNotEqual(
+                original_pdf,
+                kb.extraction_profile_fingerprint(".pdf"),
+            )
+            self.assertEqual(original_txt, kb.extraction_profile_fingerprint(".txt"))
+            self.assertEqual(original_docx, kb.extraction_profile_fingerprint(".docx"))
+
     def test_pdf_and_docx_are_extracted_and_imported(self):
         pdf_path = self.docs_dir / "reference.pdf"
         docx_path = self.docs_dir / "reference.docx"

@@ -23,6 +23,67 @@ def _hold_database_lock_in_child(database_path, acquired, release):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_image_ocr_is_disabled_by_default_and_migrates_without_other_settings(self):
+        with patch.dict(kb.CONFIG, {"ingestion": {}}, clear=True), patch.dict(
+            os.environ, {}, clear=True
+        ):
+            settings = kb._image_ocr_settings()
+
+        self.assertFalse(settings["enabled"])
+        self.assertEqual(settings["adapter_id"], "rapidocr")
+        self.assertEqual(settings["language"], "en")
+        self.assertEqual(settings["max_image_pixels"], 12_000_000)
+        self.assertEqual(settings["max_frames"], 10)
+
+        merged = kb._merge_config_defaults({"ingestion": {}})
+        self.assertFalse(merged["ingestion"]["image_ocr"]["enabled"])
+
+    def test_image_ocr_configuration_accepts_explicit_offline_opt_in(self):
+        with patch.dict(kb.CONFIG, {"ingestion": {"image_ocr": {
+            "enabled": True,
+            "adapter": "rapidocr",
+            "language": "en",
+            "max_image_pixels": 8_000_000,
+            "max_frames": 4,
+        }}}, clear=True), patch.dict(os.environ, {}, clear=True):
+            settings = kb._image_ocr_settings()
+
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["max_image_pixels"], 8_000_000)
+        self.assertEqual(settings["max_frames"], 4)
+
+    def test_image_ocr_environment_overrides_are_validated(self):
+        environment = {
+            "LANTERN_KB_IMAGE_OCR_ENABLED": "true",
+            "LANTERN_KB_IMAGE_OCR_ADAPTER": "rapidocr",
+            "LANTERN_KB_IMAGE_OCR_LANGUAGE": "en",
+            "LANTERN_KB_IMAGE_OCR_MAX_IMAGE_PIXELS": "9000000",
+            "LANTERN_KB_IMAGE_OCR_MAX_FRAMES": "3",
+        }
+        with patch.dict(kb.CONFIG, {"ingestion": {}}, clear=True), patch.dict(
+            os.environ, environment, clear=True
+        ):
+            settings = kb._image_ocr_settings()
+
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["max_image_pixels"], 9_000_000)
+        self.assertEqual(settings["max_frames"], 3)
+
+    def test_invalid_image_ocr_adapter_and_limits_fail_closed(self):
+        invalid_settings = (
+            {"enabled": True, "adapter": "cloud"},
+            {"enabled": True, "adapter": "rapidocr", "max_image_pixels": 999_999},
+            {"enabled": True, "adapter": "rapidocr", "max_frames": 21},
+            {"enabled": True, "adapter": "rapidocr", "language": ""},
+        )
+        for invalid in invalid_settings:
+            with self.subTest(invalid=invalid):
+                with patch.dict(kb.CONFIG, {"ingestion": {"image_ocr": invalid}}, clear=True), patch.dict(
+                    os.environ, {}, clear=True
+                ):
+                    with self.assertRaises(RuntimeError):
+                        kb._image_ocr_settings()
+
     def test_csv_header_mode_defaults_to_no_guess_and_supports_explicit_opt_in(self):
         merged = kb._merge_config_defaults({"ingestion": {}})
         self.assertEqual(merged["ingestion"]["csv_header_mode"], "none")

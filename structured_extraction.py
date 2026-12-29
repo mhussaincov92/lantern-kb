@@ -2346,6 +2346,7 @@ def extract_pdf(
         for page_index, page in enumerate(reader.pages, start=1):
             page_image_blocks: list[ImageBlock] = []
             page_ocr_blocks: list[TextBlock] = []
+            page_has_image_resource = False
             page_has_large_image_resource = False
             page_layout = None
             remaining = None if max_bytes is None else max(0, max_bytes - extracted_bytes)
@@ -2439,6 +2440,8 @@ def extract_pdf(
             for image_index, (resource_name, image_file) in enumerate(image_items, start=1):
                 try:
                     image_data = bytes(image_file.data)
+                    if image_data:
+                        page_has_image_resource = True
                     if len(image_data) >= 4 * 1024:
                         page_has_large_image_resource = True
                     image_name = str(getattr(image_file, "name", "") or resource_name)
@@ -2517,7 +2520,12 @@ def extract_pdf(
             blocks.extend(page_blocks)
             found_table = found_table or page_has_table
     
-            if ocr_enabled and not ocr_initialisation_failed and (
+            # OCR is only meaningful when the page actually contains an
+            # image region. A truly blank separator must not start the OCR
+            # runtime merely because native text extraction returned empty.
+            # Large embedded scans also trigger supplemental OCR beside a
+            # substantial native-text layer.
+            if ocr_enabled and not ocr_initialisation_failed and page_has_image_resource and (
                 len(page_text.strip()) < 32 or page_has_large_image_resource
             ):
                 if ocr_pages_attempted >= ocr_max_pages:

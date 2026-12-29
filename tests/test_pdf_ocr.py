@@ -54,9 +54,15 @@ class FakeOcrAdapter(pdf_adapters.PdfOcrAdapter):
 class PdfOcrFallbackTests(unittest.TestCase):
     @staticmethod
     def _page(text="", images=None):
+        if images is None:
+            images = (
+                {"scan": SimpleNamespace(data=b"x" * (8 * 1024), name="scan.png")}
+                if not text.strip()
+                else {}
+            )
         return SimpleNamespace(
             extract_text=lambda: text,
-            images=images or {},
+            images=images,
         )
 
     def _extract(self, pages, session, **kwargs):
@@ -192,6 +198,18 @@ class PdfOcrFallbackTests(unittest.TestCase):
         self.assertEqual(len(image_blocks), 1)
         self.assertIn(native_text, image_blocks[0].context_text)
         self.assertEqual(image_blocks[0].page_number, 1)
+
+    def test_blank_separator_page_does_not_start_ocr(self):
+        session = FakeOcrSession()
+        result, calls = self._extract(
+            [self._page("", images={})],
+            session,
+        )
+
+        self.assertEqual(calls, [])
+        self.assertEqual(session.pages_seen, [])
+        self.assertEqual(result.blocks, ())
+        self.assertFalse(session.closed)
 
     def test_native_text_page_is_not_sent_to_ocr(self):
         native_text = "Selectable text is already available on this page. " * 4

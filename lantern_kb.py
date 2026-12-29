@@ -120,6 +120,15 @@ DEFAULT_CONFIG = {
             "max_page_pixels": 12_000_000,
             "max_pages": 2_000,
         },
+        # Standalone-image OCR is independent of the PDF switch and remains
+        # opt-in. SVG and other vector/unapproved formats are never rasterised.
+        "image_ocr": {
+            "enabled": False,
+            "adapter": "rapidocr",
+            "language": "en",
+            "max_image_pixels": 12_000_000,
+            "max_frames": 10,
+        },
         # CSV has no standard header marker. Default to positional rows; users
         # may explicitly opt in when their CSV files have a first-row header.
         "csv_header_mode": "none",
@@ -3177,7 +3186,76 @@ PDF_MAX_PAGES = 10_000
 # Bump these when the corresponding PDF pipeline logic changes independently
 # of the installed adapter package version. These revisions are PDF-only.
 PDF_LAYOUT_PROFILE_REVISION = 3
-PDF_OCR_PROFILE_REVISION = 1
+PDF_OCR_PROFILE_REVISION = 2
+IMAGE_OCR_PROFILE_REVISION = 1
+
+
+def _image_ocr_settings() -> dict[str, object]:
+    """Resolve standalone-image OCR settings without loading its native runtime."""
+    ingestion = CONFIG.get("ingestion", {})
+    if not isinstance(ingestion, dict):
+        raise RuntimeError("Configuration section 'ingestion' must be an object.")
+    settings = ingestion.get("image_ocr", {})
+    if not isinstance(settings, dict):
+        raise RuntimeError("ingestion.image_ocr must be an object.")
+
+    enabled_raw = os.getenv(
+        "LANTERN_KB_IMAGE_OCR_ENABLED", settings.get("enabled", False)
+    )
+    enabled = _parse_boolean_value(
+        enabled_raw, "ingestion.image_ocr.enabled (LANTERN_KB_IMAGE_OCR_ENABLED)"
+    )
+    adapter = os.getenv(
+        "LANTERN_KB_IMAGE_OCR_ADAPTER", settings.get("adapter", "rapidocr")
+    )
+    if not isinstance(adapter, str) or not adapter.strip():
+        raise RuntimeError("ingestion.image_ocr.adapter must be a non-empty string.")
+    adapter_id = adapter.strip().casefold()
+    if enabled and adapter_id != "rapidocr":
+        raise RuntimeError(
+            "ingestion.image_ocr.adapter must be 'rapidocr' when image OCR is enabled."
+        )
+
+    language = os.getenv(
+        "LANTERN_KB_IMAGE_OCR_LANGUAGE", settings.get("language", "en")
+    )
+    if not isinstance(language, str) or not language.strip() or len(language) > 24:
+        raise RuntimeError("ingestion.image_ocr.language must be a non-empty short language code.")
+
+    def bounded_integer(key: str, env_name: str, default: int, minimum: int, maximum: int) -> int:
+        raw = os.getenv(env_name, settings.get(key, default))
+        if isinstance(raw, bool):
+            raise RuntimeError(f"ingestion.image_ocr.{key} must be an integer.")
+        try:
+            value = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"ingestion.image_ocr.{key} must be an integer.") from exc
+        if not minimum <= value <= maximum:
+            raise RuntimeError(
+                f"ingestion.image_ocr.{key} must be between {minimum} and {maximum}."
+            )
+        return value
+
+    return {
+        "enabled": enabled,
+        "adapter_id": adapter_id,
+        "language": language.strip().lower(),
+        "max_image_pixels": bounded_integer(
+            "max_image_pixels", "LANTERN_KB_IMAGE_OCR_MAX_IMAGE_PIXELS",
+            12_000_000, 1_000_000, 20_000_000,
+        ),
+        "max_frames": bounded_integer(
+            "max_frames", "LANTERN_KB_IMAGE_OCR_MAX_FRAMES", 10, 1, 20
+        ),
+    }
+
+
+_IMAGE_OCR_SETTINGS = _image_ocr_settings()
+IMAGE_OCR_ENABLED = bool(_IMAGE_OCR_SETTINGS["enabled"])
+IMAGE_OCR_ADAPTER_ID = str(_IMAGE_OCR_SETTINGS["adapter_id"])
+IMAGE_OCR_LANGUAGE = str(_IMAGE_OCR_SETTINGS["language"])
+IMAGE_OCR_MAX_IMAGE_PIXELS = int(_IMAGE_OCR_SETTINGS["max_image_pixels"])
+IMAGE_OCR_MAX_FRAMES = int(_IMAGE_OCR_SETTINGS["max_frames"])
 
 
 def _pdf_pipeline_settings() -> dict[str, object]:
@@ -3328,6 +3406,11 @@ def _validate_docx_archive(path: Path) -> None:
 IMAGE_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg"
 }
+# Raster formats have explicit standalone-image OCR support. SVG is retained
+# as metadata only; no implicit vector rendering or network-backed asset fetch.
+IMAGE_OCR_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp"
+})
 MAX_IMAGE_ASSET_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT = 64 * 1024 * 1024
 MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
@@ -3359,10 +3442,11 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
         "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
         "max_image_occurrences_per_document": MAX_IMAGE_OCCURRENCES_PER_DOCUMENT,
     }
+    extension = str(source_extension or "").casefold()
     # PDF table/OCR policy changes affect PDFs only. Keep the profile of
     # DOCX/HTML/CSV/Markdown/plain-text files byte-for-byte stable so a new
     # PDF layout engine does not cause needless corpus-wide re-extraction.
-    if str(source_extension or "").casefold() == ".pdf":
+    if extension == ".pdf":
         profile["pdf_pipeline"] = {
             "layout_profile_revision": PDF_LAYOUT_PROFILE_REVISION,
             "ocr_profile_revision": PDF_OCR_PROFILE_REVISION,
@@ -3379,6 +3463,16 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
             "ocr_dpi": PDF_OCR_DPI,
             "ocr_max_page_pixels": PDF_OCR_MAX_PAGE_PIXELS,
             "ocr_max_pages": PDF_OCR_MAX_PAGES,
+        }
+    elif extension in IMAGE_EXTS:
+        profile["image_ocr_pipeline"] = {
+            "profile_revision": IMAGE_OCR_PROFILE_REVISION,
+            "enabled": IMAGE_OCR_ENABLED,
+            "adapter": IMAGE_OCR_ADAPTER_ID,
+            "language": IMAGE_OCR_LANGUAGE,
+            "max_image_pixels": IMAGE_OCR_MAX_IMAGE_PIXELS,
+            "max_frames": IMAGE_OCR_MAX_FRAMES,
+            "allowlisted_extensions": sorted(IMAGE_OCR_EXTS),
         }
     encoded = json.dumps(
         profile, ensure_ascii=False, sort_keys=True, separators=(",", ":")
@@ -3582,6 +3676,97 @@ def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
             path,
             max_bytes=MAX_IMAGE_ASSET_BYTES,
         )
+        if IMAGE_OCR_ENABLED:
+            image_ocr_warnings = []
+            image_ocr_result = None
+            if extension not in IMAGE_OCR_EXTS:
+                image_ocr_warnings.append(
+                    structured_extraction.ExtractionWarning(
+                        "image.ocr_unsupported_format",
+                        "OCR was not run because this image extension is not on the raster allowlist; the original image metadata was retained.",
+                        location=path.name,
+                    )
+                )
+            elif path.stat().st_size > MAX_IMAGE_ASSET_BYTES:
+                image_ocr_warnings.append(
+                    structured_extraction.ExtractionWarning(
+                        "image.ocr_file_size_limit",
+                        "OCR was not run because the source exceeds the 16 MiB standalone-image processing limit.",
+                        location=path.name,
+                    )
+                )
+            else:
+                try:
+                    from image_ocr import recognize_image_file
+
+                    image_ocr_result = recognize_image_file(
+                        path,
+                        language=IMAGE_OCR_LANGUAGE,
+                        max_image_pixels=IMAGE_OCR_MAX_IMAGE_PIXELS,
+                        max_frames=IMAGE_OCR_MAX_FRAMES,
+                    )
+                except Exception as exc:
+                    image_ocr_warnings.append(
+                        structured_extraction.ExtractionWarning(
+                            "image.ocr_failed",
+                            f"Local image OCR failed ({type(exc).__name__}); the original image was retained.",
+                            location=path.name,
+                        )
+                    )
+
+            if image_ocr_result is not None:
+                if image_ocr_result.text.strip():
+                    confidence = (
+                        ""
+                        if image_ocr_result.mean_confidence is None
+                        else f", mean confidence {image_ocr_result.mean_confidence:.3f}"
+                    )
+                    frame_summary = (
+                        f", frames {image_ocr_result.frames_processed}/"
+                        f"{image_ocr_result.frames_total}"
+                    )
+                    blocks = tuple(
+                        replace(
+                            block,
+                            ocr_text=image_ocr_result.text,
+                            ocr_engine=image_ocr_result.engine,
+                            ocr_confidence=image_ocr_result.mean_confidence,
+                            location=(
+                                f"{block.location}, OCR language {IMAGE_OCR_LANGUAGE}"
+                                f"{confidence}{frame_summary}"
+                            ),
+                        )
+                        if isinstance(block, structured_extraction.ImageBlock)
+                        else block
+                        for block in result.blocks
+                    )
+                    result = structured_extraction.ExtractionResult(
+                        blocks, result.warnings, result.assets, result.page_spans
+                    )
+                else:
+                    image_ocr_warnings.append(
+                        structured_extraction.ExtractionWarning(
+                            "image.ocr_no_text",
+                            "Local OCR completed but found no readable text; the original image was retained.",
+                            location=path.name,
+                        )
+                    )
+                if image_ocr_result.frames_processed < image_ocr_result.frames_total:
+                    image_ocr_warnings.append(
+                        structured_extraction.ExtractionWarning(
+                            "image.ocr_frame_limit",
+                            f"Image OCR processed {image_ocr_result.frames_processed} of {image_ocr_result.frames_total} frames because of the configured frame limit.",
+                            location=path.name,
+                        )
+                    )
+
+            if image_ocr_warnings:
+                result = structured_extraction.ExtractionResult(
+                    result.blocks,
+                    (*result.warnings, *image_ocr_warnings),
+                    result.assets,
+                    result.page_spans,
+                )
     else:
         result = structured_extraction.ExtractionResult(())
 

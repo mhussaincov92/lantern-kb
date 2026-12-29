@@ -109,6 +109,115 @@ class DurableImageIngestionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "supported image format"):
             structured_extraction.make_image_asset(b"not an image")
 
+    def test_standalone_image_ocr_is_opt_in_and_persisted_with_image_provenance(self):
+        import image_ocr
+
+        path = self.docs / "meeting_notice.png"
+        path.write_bytes(PNG_BYTES)
+        fake_result = image_ocr.ImageOcrResult(
+            text="School meeting begins at six thirty.",
+            mean_confidence=0.93,
+            engine="Fake RapidOCR",
+            frames_processed=1,
+            frames_total=1,
+        )
+
+        with patch.multiple(
+            kb,
+            IMAGE_OCR_ENABLED=True,
+            IMAGE_OCR_LANGUAGE="en",
+            IMAGE_OCR_MAX_IMAGE_PIXELS=12_000_000,
+            IMAGE_OCR_MAX_FRAMES=10,
+        ), patch(
+            "image_ocr.recognize_image_file", return_value=fake_result
+        ) as recognise:
+            result = kb.extract_file_result(path)
+
+        recognise.assert_called_once_with(
+            path,
+            language="en",
+            max_image_pixels=12_000_000,
+            max_frames=10,
+        )
+        image = next(
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.ImageBlock)
+        )
+        self.assertEqual(image.ocr_text, fake_result.text)
+        self.assertEqual(image.ocr_engine, "Fake RapidOCR")
+        self.assertAlmostEqual(image.ocr_confidence, 0.93)
+        self.assertIn("OCR language en", image.location)
+        self.assertIn("frames 1/1", image.location)
+        self.assertIn(
+            fake_result.text,
+            structured_extraction.serialize_extraction(result),
+        )
+        self.assertEqual(len(result.assets), 1)
+        self.assertEqual(result.assets[0].data, PNG_BYTES)
+
+    def test_disabled_standalone_image_ocr_never_calls_the_engine(self):
+        import image_ocr
+
+        path = self.docs / "ordinary.png"
+        path.write_bytes(PNG_BYTES)
+        with patch.object(kb, "IMAGE_OCR_ENABLED", False), patch(
+            "image_ocr.recognize_image_file",
+            side_effect=AssertionError("OCR must remain idle while disabled"),
+        ) as recognise:
+            result = kb.extract_file_result(path)
+
+        recognise.assert_not_called()
+        image = next(
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.ImageBlock)
+        )
+        self.assertEqual(image.ocr_text, "")
+        self.assertEqual(len(result.assets), 1)
+
+    def test_standalone_image_ocr_failure_keeps_original_asset_and_warning(self):
+        path = self.docs / "broken-ocr.png"
+        path.write_bytes(PNG_BYTES)
+
+        with patch.multiple(
+            kb,
+            IMAGE_OCR_ENABLED=True,
+            IMAGE_OCR_LANGUAGE="en",
+            IMAGE_OCR_MAX_IMAGE_PIXELS=12_000_000,
+            IMAGE_OCR_MAX_FRAMES=10,
+        ), patch(
+            "image_ocr.recognize_image_file",
+            side_effect=RuntimeError("injected failure"),
+        ):
+            result = kb.extract_file_result(path)
+
+        self.assertEqual(len(result.assets), 1)
+        self.assertEqual(result.assets[0].data, PNG_BYTES)
+        image = next(
+            block for block in result.blocks
+            if isinstance(block, structured_extraction.ImageBlock)
+        )
+        self.assertTrue(image.asset_id)
+        self.assertEqual(image.ocr_text, "")
+        self.assertTrue(any(
+            warning.code == "image.ocr_failed"
+            and warning.location == path.name
+            for warning in result.warnings
+        ))
+
+    def test_image_ocr_profile_changes_only_standalone_image_sources(self):
+        with patch.object(kb, "IMAGE_OCR_ENABLED", False):
+            image_off = kb.extraction_profile_fingerprint(".png")
+            pdf_before = kb.extraction_profile_fingerprint(".pdf")
+            docx_before = kb.extraction_profile_fingerprint(".docx")
+        with patch.object(kb, "IMAGE_OCR_ENABLED", True):
+            image_on = kb.extraction_profile_fingerprint(".png")
+            pdf_after = kb.extraction_profile_fingerprint(".pdf")
+            docx_after = kb.extraction_profile_fingerprint(".docx")
+
+        self.assertNotEqual(image_off, image_on)
+        self.assertEqual(pdf_before, pdf_after)
+        self.assertEqual(docx_before, docx_after)
+
     def test_docx_embedded_picture_keeps_heading_paragraph_and_caption_context(self):
         path = self.docs / "illustrated.docx"
         document = DocxDocument()
