@@ -142,7 +142,7 @@ jobs:
 
       - name: Verify native OCR dependencies load
         run: |
-          uv run python -c "import platform, cv2, onnxruntime, pyclipper, pypdfium2, rapidocr; assert platform.machine().lower() in ('arm64', 'aarch64'); print('Native machine:', platform.machine()); print('OpenCV:', cv2.__version__); print('ONNX Runtime:', onnxruntime.__version__); print('PDFium:', pypdfium2.V_PYPDFIUM2); print('RapidOCR:', rapidocr.__version__ if hasattr(rapidocr, '__version__') else 'imported'); print('pyclipper:', pyclipper.__version__ if hasattr(pyclipper, '__version__') else 'imported')"
+          uv run python -c "import importlib.metadata as metadata, platform, cv2, onnxruntime, pyclipper, pypdfium2, rapidocr; assert platform.machine().lower() in ('arm64', 'aarch64'); print('Native machine:', platform.machine()); print('OpenCV:', cv2.__version__); print('ONNX Runtime:', onnxruntime.__version__); print('PDFium:', metadata.version('pypdfium2')); print('RapidOCR:', metadata.version('rapidocr')); print('pyclipper:', metadata.version('pyclipper'))"
 
       - name: Run OCR extraction, model and lazy-import tests
         run: |
