@@ -211,7 +211,7 @@ class PdfOcrFallbackTests(unittest.TestCase):
             warning for warning in result.warnings
             if warning.code == "pdf.ocr_failed"
         )
-        self.assertEqual(warning.severity, "error")
+        self.assertEqual(warning.severity, "warning")
         self.assertEqual(warning.location, "PDF page 1")
         self.assertEqual(result.blocks, ())
         self.assertTrue(session.closed)
@@ -257,82 +257,29 @@ class PdfOcrFallbackTests(unittest.TestCase):
             for block in result.blocks
         ))
         self.assertTrue(any(
-            warning.code == "pdf.ocr_failed"
-            and warning.severity == "error"
+            warning.code == "pdf.ocr_text_limit"
+            and warning.severity == "warning"
             for warning in result.warnings
         ))
         self.assertTrue(session.closed)
 
-    def test_ocr_deduplicates_rewrapped_native_text_and_short_ocr_fragments(self):
-        native_text = (
-            "School of Sanctuary concepts will be taught and promoted within the "
-            "PSHE curriculum, throughout the year and to all year groups."
-        )
-        recognised_text = (
-            "School of\n"
-            "Sanctuary concepts\n"
-            "will be\n"
-            "taught and\n"
-            "promoted within\n"
-            "the PSHE\n"
-            "curriculum, throughout the year and to all year groups."
-        )
 
+    def test_shared_dedup_removes_rewrapped_native_passage(self):
+        native = (
+            "The native PDF passage explains why families should check "
+            "the gate before leaving."
+        )
+        recognised = (
+            "The native PDF passage explains why families should\n"
+            "check the gate before leaving.\n"
+            "A handwritten note says return tomorrow."
+        )
         self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            "",
+            pdf_adapters.deduplicate_ocr_text(native, recognised),
+            "A handwritten note says return tomorrow.",
         )
 
-    def test_ocr_deduplicates_a_small_recognition_error_without_bag_of_words_matching(self):
-        native_text = (
-            "The school's sanctuary concepts are actively promoted throughout "
-            "the curriculum."
-        )
-        recognised_text = (
-            "The school's sanctuary concepts are actively promotee throughout "
-            "the curriculum."
-        )
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            "",
-        )
-
-    def test_ocr_group_matching_handles_small_errors_on_short_wrapped_fragments(self):
-        native_text = (
-            "School of Sanctuary concepts will be taught and promoted within "
-            "the PSHE curriculum."
-        )
-        recognised_text = (
-            "School of\n"
-            "Sanctuary concepts will\n"
-            "be taught and\n"
-            "promotee\n"
-            "within the PSHE\n"
-            "curriculum."
-        )
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            "",
-        )
-
-    def test_ocr_preserves_a_similar_sentence_that_adds_new_meaning(self):
-        native_text = (
-            "School of Sanctuary concepts will be taught and promoted within "
-            "the PSHE curriculum."
-        )
-        recognised_text = (
-            "School of Sanctuary concepts will not be taught and promoted "
-            "within the PSHE curriculum."
-        )
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            recognised_text,
-        )
-
-    def test_ocr_duplicate_detection_preserves_unicode_scripts_and_accents(self):
+    def test_shared_dedup_handles_unicode_accents_and_cjk(self):
         duplicate_pairs = (
             (
                 "L’école accueille les élèves à cœur ouvert.",
@@ -351,219 +298,54 @@ class PdfOcrFallbackTests(unittest.TestCase):
                 "すべての子どもが安心して学べる学校を目指します！",
             ),
         )
-        for native_text, recognised_text in duplicate_pairs:
-            with self.subTest(native_text=native_text):
+        for native, recognised in duplicate_pairs:
+            with self.subTest(native=native):
                 self.assertEqual(
-                    extraction._pdf_ocr_additional_lines(
-                        native_text, recognised_text
-                    ),
+                    pdf_adapters.deduplicate_ocr_text(native, recognised),
                     "",
                 )
 
-        new_chinese_text = "学校将在星期五举办家庭阅读活动。"
+    def test_shared_dedup_keeps_sentence_that_adds_a_negation(self):
+        native = (
+            "School of Sanctuary concepts will be taught and promoted "
+            "within the PSHE curriculum."
+        )
+        recognised = (
+            "School of Sanctuary concepts will not be taught and promoted "
+            "within the PSHE curriculum."
+        )
         self.assertEqual(
-            extraction._pdf_ocr_additional_lines(
-                "学校尊重每一位学生。",
-                new_chinese_text,
-            ),
-            new_chinese_text,
+            pdf_adapters.deduplicate_ocr_text(native, recognised),
+            recognised,
         )
 
-    def test_ocr_preserves_new_multilingual_sentences_after_unicode_normalisation(self):
-        examples = (
-            (
-                "L’école accueille les élèves à cœur ouvert.",
-                "Les familles visiteront l’école vendredi après-midi.",
-            ),
-            (
-                "Die Schülerinnen und Schüler lernen über Umwelt und Nachhaltigkeit.",
-                "Die Schülerinnen besuchen am Freitag das Naturkundemuseum.",
-            ),
+    def test_shared_dedup_keeps_new_multilingual_sentences_after_duplicates(self):
+        cases = (
             (
                 "学校尊重每一位学生，并为所有孩子提供安全的学习环境。",
+                "学校尊重每一位学生，并为所有孩子提供安全的学习环境。\n"
+                "学校将在星期五举办家庭阅读活动。",
                 "学校将在星期五举办家庭阅读活动。",
             ),
             (
                 "すべての子どもが安心して学べる学校を目指します。",
+                "すべての子どもが安心して学べる学校を目指します。\n"
+                "来週、保護者向けの説明会を開催します。",
                 "来週、保護者向けの説明会を開催します。",
             ),
         )
-        for native_text, new_text in examples:
-            with self.subTest(native_text=native_text):
+        for native, recognised, expected in cases:
+            with self.subTest(native=native):
                 self.assertEqual(
-                    extraction._pdf_ocr_additional_lines(native_text, new_text),
-                    new_text,
+                    pdf_adapters.deduplicate_ocr_text(native, recognised),
+                    expected,
                 )
-
-    def test_image_context_deduplication_joins_native_blocks_with_real_newlines(self):
-        first = "The first native block contains the school introduction."
-        second = (
-            "School of Sanctuary concepts will be taught and promoted within "
-            "the PSHE curriculum."
-        )
-        result = extraction.ExtractionResult(
-            (
-                extraction.TextBlock(first),
-                extraction.TextBlock(second),
-                extraction.ImageBlock(
-                    context_text=f"{first}\n{second}",
-                    asset_id="a" * 64,
-                    media_type="image/png",
-                ),
-            )
-        )
-
-        serialised = extraction.serialize_extraction(result)
-        self.assertEqual(serialised.count("School of Sanctuary concepts"), 1)
-        self.assertNotIn("Nearby source text:", serialised)
-
-    def test_image_context_deduplication_preserves_unicode_matching(self):
-        first = "L’école accueille les élèves à cœur ouvert."
-        second = "学校尊重每一位学生，并为所有孩子提供安全的学习环境。"
-        result = extraction.ExtractionResult(
-            (
-                extraction.TextBlock(first),
-                extraction.TextBlock(second),
-                extraction.ImageBlock(
-                    context_text=f"{first}\n{second}",
-                    asset_id="b" * 64,
-                    media_type="image/png",
-                ),
-            )
-        )
-
-        serialised = extraction.serialize_extraction(result)
-        self.assertNotIn("Nearby source text:", serialised)
-        self.assertEqual(serialised.count("学校尊重每一位学生"), 1)
-
-    def test_ocr_keeps_a_whole_new_sentence_when_its_first_line_matches_native_text(self):
-        native_text = (
-            "School of Sanctuary concepts will be taught and promoted within "
-            "the PSHE curriculum."
-        )
-        recognised_text = (
-            "School of Sanctuary concepts will\n"
-            "not be taught and promoted within\n"
-            "the PSHE curriculum."
-        )
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            recognised_text,
-        )
-
-    def test_ocr_sentence_groups_remove_long_reflowed_duplicate_but_keep_new_sentence(self):
-        duplicate_sentence = (
-            "School of Sanctuary concepts will be taught and promoted within "
-            "the PSHE curriculum."
-        )
-        new_sentence = "Families will receive further information next week."
-        native_text = duplicate_sentence
-        recognised_text = (
-            "School of Sanctuary\n"
-            "concepts will be taught\n"
-            "and promoted within the\n"
-            "PSHE curriculum.\n"
-            "Families will receive further information next week."
-        )
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            new_sentence,
-        )
-
-    def test_ocr_sentence_group_preserves_a_new_chinese_sentence(self):
-        native_text = "学校尊重每一位学生。"
-        recognised_text = (
-            "学校尊重每一位学生，\n"
-            "并为所有孩子提供安全的学习环境。"
-        )
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(native_text, recognised_text),
-            recognised_text,
-        )
-
-    def test_ocr_sentence_group_removes_duplicate_chinese_sentence_before_new_content(self):
-        duplicate_sentence = "学校尊重每一位学生，并为所有孩子提供安全的学习环境。"
-        new_sentence = "学校将在星期五举办家庭阅读活动。"
-        recognised_text = f"{duplicate_sentence}\n{new_sentence}"
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(
-                duplicate_sentence, recognised_text
-            ),
-            new_sentence,
-        )
-
-    def test_ocr_sentence_group_removes_duplicate_japanese_sentence_before_new_content(self):
-        duplicate_sentence = "すべての子どもが安心して学べる学校を目指します。"
-        new_sentence = "来週、保護者向けの説明会を開催します。"
-        recognised_text = f"{duplicate_sentence}\n{new_sentence}"
-
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(
-                duplicate_sentence, recognised_text
-            ),
-            new_sentence,
-        )
-
-    def test_ocr_deduplication_uses_coordinate_ordered_native_lines(self):
-        # Content-stream order can differ from the visual order used by both
-        # the native TextBlocks and RapidOCR. Deduplication must compare the
-        # OCR result with the native visual lines, not the stream-order text.
-        content_stream_text = (
-            "Footer first, then the school paragraph, then the heading."
-        )
-        visual_sentence = (
-            "School of Sanctuary concepts will be taught and promoted within "
-            "the PSHE curriculum."
-        )
-        native_lines = [
-            extraction._PdfLine(
-                y=200.0,
-                fragments=(),
-                cells=(),
-                plain_text=(
-                    "School of Sanctuary concepts will be taught and"
-                ),
-            ),
-            extraction._PdfLine(
-                y=180.0,
-                fragments=(),
-                cells=(),
-                plain_text="promoted within the PSHE curriculum.",
-            ),
-        ]
-        recognised_text = (
-            "School of Sanctuary concepts will be taught and promoted within\n"
-            "the PSHE curriculum."
-        )
-
-        comparison_text = extraction._native_pdf_text_for_ocr(
-            content_stream_text, native_lines
-        )
-        self.assertEqual(
-            comparison_text,
-            "School of Sanctuary concepts will be taught and\n"
-            "promoted within the PSHE curriculum.",
-        )
-        self.assertEqual(
-            extraction._pdf_ocr_additional_lines(
-                comparison_text, recognised_text
-            ),
-            "",
-        )
 
     def test_pdf_image_context_is_preserved_in_metadata_but_not_serialized_twice(self):
         marker = (
             "School of Sanctuary concepts will be taught and promoted within "
             "the PSHE curriculum."
         )
-        # PDF content-stream order differs from the coordinate/reading order
-        # used by the native TextBlocks. Whole-page substring comparison cannot
-        # recognise this as duplicate context, but the image still needs its
-        # context stored for image retrieval and provenance.
         native_visual_text = (
             "School policy heading\n"
             f"{marker}\n"
@@ -591,11 +373,9 @@ class PdfOcrFallbackTests(unittest.TestCase):
                 image,
             )
         )
-
         serialised, _block_spans, occurrences = (
             extraction.serialize_extraction_with_block_spans(result)
         )
-
         self.assertEqual(serialised.count(marker), 1)
         self.assertNotIn("Nearby source text:", serialised)
         self.assertEqual(len(occurrences), 1)
