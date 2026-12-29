@@ -93,6 +93,23 @@ class DocumentIngestionTests(unittest.TestCase):
             "note\\\\x01.txt",
         )
 
+    def test_pdf_layout_revision_changes_only_pdf_extraction_profiles(self):
+        original_pdf = kb.extraction_profile_fingerprint(".pdf")
+        original_txt = kb.extraction_profile_fingerprint(".txt")
+        original_docx = kb.extraction_profile_fingerprint(".docx")
+
+        with patch.object(
+            kb,
+            "PDF_LAYOUT_PROFILE_REVISION",
+            kb.PDF_LAYOUT_PROFILE_REVISION + 1,
+        ):
+            self.assertNotEqual(
+                original_pdf,
+                kb.extraction_profile_fingerprint(".pdf"),
+            )
+            self.assertEqual(original_txt, kb.extraction_profile_fingerprint(".txt"))
+            self.assertEqual(original_docx, kb.extraction_profile_fingerprint(".docx"))
+
     def test_pdf_and_docx_are_extracted_and_imported(self):
         pdf_path = self.docs_dir / "reference.pdf"
         docx_path = self.docs_dir / "reference.docx"

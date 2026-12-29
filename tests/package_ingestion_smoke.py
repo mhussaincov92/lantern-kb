@@ -171,6 +171,76 @@ def create_searchable_pdf(path: Path, text: str) -> None:
     table_stream = DecodedStreamObject()
     table_stream.set_data("\n".join(table_commands).encode("ascii"))
     table_page[NameObject("/Contents")] = writer._add_object(table_stream)
+
+    # Pages 3 and 4 form one native ruled table across a page break. The
+    # first segment touches the bottom band; the next starts in the top band.
+    def add_continued_table_page(
+        rows: tuple[tuple[str, str], ...],
+        *,
+        top_y: int,
+        bottom_y: int,
+    ) -> None:
+        continued_page = writer.add_blank_page(width=612, height=792)
+        continued_font = DictionaryObject()
+        continued_font.update({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        continued_fonts = DictionaryObject()
+        continued_fonts[NameObject("/F1")] = writer._add_object(continued_font)
+        continued_resources = DictionaryObject()
+        continued_resources[NameObject("/Font")] = continued_fonts
+        continued_page[NameObject("/Resources")] = continued_resources
+
+        x_edges = (40, 280, 568)
+        row_height = (top_y - bottom_y) / len(rows)
+        commands = []
+        for row_index, row in enumerate(rows):
+            y = top_y - (row_index + 0.5) * row_height
+            for column_index, value in enumerate(row):
+                escaped = (
+                    value.replace("\\", "\\\\")
+                    .replace("(", "\\(")
+                    .replace(")", "\\)")
+                )
+                commands.append(
+                    f"BT /F1 10 Tf {x_edges[column_index] + 8:g} {y:g} Td ({escaped}) Tj ET"
+                )
+
+        commands.append("q 0.7 w")
+        for x in x_edges:
+            commands.append(f"{x} {bottom_y} m {x} {top_y} l S")
+        for row_index in range(len(rows) + 1):
+            y = top_y - row_index * row_height
+            commands.append(f"{x_edges[0]} {y} m {x_edges[-1]} {y} l S")
+        commands.append("Q")
+
+        stream = DecodedStreamObject()
+        stream.set_data("\n".join(commands).encode("ascii"))
+        continued_page[NameObject("/Contents")] = writer._add_object(stream)
+
+    add_continued_table_page(
+        (
+            ("Ticket", "Status"),
+            ("PB-001", "Open"),
+            ("PB-002", "Hold"),
+            ("PB-003", "Closed"),
+        ),
+        top_y=180,
+        bottom_y=12,
+    )
+    add_continued_table_page(
+        (
+            ("Ticket", "Status"),
+            ("PB-004", "Open"),
+            ("PB-005", "Closed"),
+            ("PB-006", "Hold"),
+        ),
+        top_y=780,
+        bottom_y=612,
+    )
+
     with path.open("wb") as handle:
         writer.write(handle)
 
@@ -420,6 +490,11 @@ def main() -> int:
                     raise AssertionError("PDF text was not stored in SQLite")
                 if pdf_table_text not in pdf_stored:
                     raise AssertionError(f"Legacy native PDF table rows were not extracted: {pdf_stored}")
+                if "PDF pages 3–4, continued table" not in pdf_stored or "PB-005" not in pdf_stored:
+                    raise AssertionError(
+                        "Packaged native PDF continuation was not combined across pages 3 and 4: "
+                        f"{pdf_stored}"
+                    )
                 for expected_pdf_fragment in (
                     pdf_three_column_heading,
                     pdf_three_column_before,
@@ -505,6 +580,17 @@ def main() -> int:
                         ORDER BY sb.source_path, sb.block_index
                         """
                     ).fetchall()
+                    pdf_continuation_blocks = db.execute(
+                        """
+                        SELECT sb.page_number, sb.location, sb.block_json
+                        FROM source_blocks AS sb
+                        JOIN source_files AS sf ON sf.path = sb.source_path
+                        WHERE sf.path LIKE ?
+                          AND sb.block_type = 'table'
+                          AND sb.location = ?
+                        """,
+                        ("%packaged-reference.pdf", "PDF pages 3–4, continued table"),
+                    ).fetchall()
                     docx_chunks = db.execute(
                         """
                         SELECT c.chunk_number, c.start_offset, c.end_offset,
@@ -528,6 +614,37 @@ def main() -> int:
                     )
                 if not source_block_rows:
                     raise AssertionError("No general document structure was persisted for the packaged import.")
+                if len(pdf_continuation_blocks) != 1:
+                    raise AssertionError(
+                        "Expected exactly one durable cross-page PDF table block; "
+                        f"found {len(pdf_continuation_blocks)}."
+                    )
+                continuation = json.loads(pdf_continuation_blocks[0]["block_json"])
+                if pdf_continuation_blocks[0]["page_number"] != 3:
+                    raise AssertionError("Continued PDF table must retain its first source page as page_number.")
+                if continuation.get("source_pages") != [3, 4]:
+                    raise AssertionError(
+                        f"PDF continuation source_pages were not persisted: {continuation.get('source_pages')}"
+                    )
+                if continuation.get("row_page_numbers") != [3, 3, 3, 3, 4, 4, 4, 4]:
+                    raise AssertionError(
+                        "PDF continuation row/page provenance was not persisted: "
+                        f"{continuation.get('row_page_numbers')}"
+                    )
+                expected_continued_rows = [
+                    ["Ticket", "Status"],
+                    ["PB-001", "Open"],
+                    ["PB-002", "Hold"],
+                    ["PB-003", "Closed"],
+                    ["Ticket", "Status"],
+                    ["PB-004", "Open"],
+                    ["PB-005", "Closed"],
+                    ["PB-006", "Hold"],
+                ]
+                if continuation.get("rows") != expected_continued_rows:
+                    raise AssertionError(
+                        f"Packaged PDF continuation rows were lost or reordered: {continuation.get('rows')}"
+                    )
                 if not docx_chunks:
                     raise AssertionError("No packaged DOCX chunks were saved.")
                 row_aware_chunks = [row for row in docx_chunks if int(row["chunk_layout_version"]) == 2]
