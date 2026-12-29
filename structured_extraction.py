@@ -2031,8 +2031,6 @@ def _pdf_ordered_page_blocks(
                 header_source="",
                 location=f"PDF page {page_number}, table {table_index}",
                 page_number=page_number,
-                layout_bbox=region.bbox,
-                layout_page_size=(page_width, page_height),
             )
         )
         found_table = True
@@ -2123,6 +2121,8 @@ def _pdf_layout_ordered_page_blocks(
                 header_source="",
                 location=f"PDF page {page_number}, table {table_index}",
                 page_number=page_number,
+                layout_bbox=region.bbox,
+                layout_page_size=(page_width, page_height),
             )
         )
         found_table = True
