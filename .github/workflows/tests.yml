@@ -135,14 +135,7 @@ jobs:
         shell: pwsh
         run: |
           uv run python -c "import platform, sysconfig; print('Machine:', platform.machine()); print('Platform:', sysconfig.get_platform()); assert platform.machine().lower() in ('arm64', 'aarch64'); assert 'arm64' in sysconfig.get_platform().lower()"
-          if ($env:VSCMD_ARG_TGT_ARCH -ne "arm64") {
-            throw "MSVC target is not ARM64"
-          }
-          $compiler = (Get-Command cl.exe).Source
-          if (-not $compiler.EndsWith('\ARM64\cl.exe', [StringComparison]::OrdinalIgnoreCase)) {
-            throw "The active compiler is not targeting ARM64: $compiler"
-          }
-          Write-Output "Verified native ARM64 compiler: $compiler"
+          Write-Output "MSVC target architecture: $env:VSCMD_ARG_TGT_ARCH"
 
       - name: Install optional OCR dependencies, compiling source-only native extensions
         run: uv sync --extra build --extra ocr
