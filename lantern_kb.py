@@ -6389,6 +6389,18 @@ def _format_ranked_candidates(
             context = str(candidate.get("chunk_context") or "")
             if context:
                 excerpt = context + CHUNK_CONTEXT_SEPARATOR + excerpt
+            if candidate.get("ocr_confusable_match"):
+                query_identifier = str(candidate.get("ocr_confusable_query") or "")
+                indexed_variant = str(
+                    candidate.get("ocr_confusable_indexed_variant") or ""
+                )
+                excerpt = (
+                    "[Possible OCR-confusable identifier match: the query asked for "
+                    f"{query_identifier!r}, while the indexed text contains "
+                    f"{indexed_variant!r}. Verify the original source image before "
+                    "treating these identifiers as identical.]\n"
+                    + excerpt
+                )
             score = candidate.get("rrf_score")
             if score is None:
                 score = candidate.get("bm25_score")

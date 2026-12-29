@@ -242,6 +242,57 @@ def build_match_expression(
     return expression, "ready", len(unique_tokens)
 
 
+def _ocr_confusable_identifier_tokens(query: str) -> tuple[str, ...]:
+    """Find identifier-like query tokens where one OCR glyph may be confused."""
+    tokens = _QUERY_TOKEN_PATTERN.findall(query)
+    identifiers = []
+    for token in tokens:
+        if (
+            len(token) >= 5
+            and any(char.isalpha() for char in token)
+            and any(char.isdigit() for char in token)
+            and token.casefold() not in {item.casefold() for item in identifiers}
+        ):
+            identifiers.append(token)
+        if len(identifiers) >= 3:
+            break
+    return tuple(identifiers)
+
+
+_OCR_CONFUSABLE_GLYPHS = {
+    "O": "0",
+    "0": "O",
+    "I": "1",
+    "1": "I",
+    "B": "8",
+    "8": "B",
+    "S": "5",
+    "5": "S",
+    "Z": "2",
+    "2": "Z",
+}
+
+
+def _ocr_confusable_variants(token: str, *, limit: int = 12) -> tuple[str, ...]:
+    """Produce bounded one-character variants; never rewrite stored text."""
+    variants = []
+    seen = {token.casefold()}
+    for index, character in enumerate(token):
+        replacement = _OCR_CONFUSABLE_GLYPHS.get(character.upper())
+        if replacement is None:
+            continue
+        if character.isalpha() and character.islower():
+            replacement = replacement.lower()
+        candidate = token[:index] + replacement + token[index + 1:]
+        folded = candidate.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            variants.append(candidate)
+        if len(variants) >= limit:
+            break
+    return tuple(variants)
+
+
 def search_lexical_candidates(
     connection_factory: Callable[[], object],
     embedding_model: str,
@@ -251,12 +302,13 @@ def search_lexical_candidates(
     max_query_chars: int = 512,
     max_tokens: int = 32,
 ) -> dict[str, object]:
-    """Return a bounded BM25-ranked candidate list from a ready FTS5 index.
+    """Return BM25 candidates plus a clearly labelled OCR-confusable fallback.
 
-    The caller should supply a short-lived read-only connection factory. This
-    function never writes to SQLite and never logs or returns the raw query.
-    Candidate identity is the model-independent passage span, not the
-    model-specific chunk rowid.
+    Exact identifier matches always take precedence. Only when an identifier
+    token has no exact index match are bounded one-character O/0, I/1, B/8,
+    S/5 or Z/2 alternatives searched. Fallback candidates are tagged so the
+    caller can tell the user to verify the original scan; canonical extracted
+    text and stored identifiers are never silently rewritten.
     """
     if not isinstance(embedding_model, str) or not embedding_model.strip():
         raise ValueError("embedding_model must be a non-empty string")
@@ -302,40 +354,105 @@ def search_lexical_candidates(
                     "error_category": "index_not_ready",
                 }
 
-            rows = db.execute(
-                f"""
-                SELECT
-                    c.id AS chunk_id,
-                    c.document_id,
-                    c.chunk_number,
-                    c.start_offset,
-                    c.end_offset,
-                    c.chunk_context,
-                    bm25({FTS_TABLE}) AS bm25_score
-                FROM {FTS_TABLE}
-                JOIN chunks AS c ON c.id = {FTS_TABLE}.rowid
-                WHERE {FTS_TABLE} MATCH ?
-                  AND c.embedding_model = ?
-                  AND CAST({FTS_TABLE}.document_id AS INTEGER) = c.document_id
-                  AND CAST({FTS_TABLE}.chunk_number AS INTEGER) = c.chunk_number
-                  AND CAST({FTS_TABLE}.start_offset AS INTEGER) = c.start_offset
-                  AND CAST({FTS_TABLE}.end_offset AS INTEGER) = c.end_offset
-                ORDER BY bm25_score ASC,
-                         c.document_id ASC,
-                         c.chunk_number ASC,
-                         c.start_offset ASC,
-                         c.end_offset ASC
-                LIMIT ?
-                """,
-                (expression, model_name, limit),
-            ).fetchall()
+            def fetch_rows(match_expression: str, row_limit: int):
+                return db.execute(
+                    f"""
+                    SELECT
+                        c.id AS chunk_id,
+                        c.document_id,
+                        c.chunk_number,
+                        c.start_offset,
+                        c.end_offset,
+                        c.chunk_context,
+                        {FTS_TABLE}.chunk_text AS indexed_text,
+                        bm25({FTS_TABLE}) AS bm25_score
+                    FROM {FTS_TABLE}
+                    JOIN chunks AS c ON c.id = {FTS_TABLE}.rowid
+                    WHERE {FTS_TABLE} MATCH ?
+                      AND c.embedding_model = ?
+                      AND CAST({FTS_TABLE}.document_id AS INTEGER) = c.document_id
+                      AND CAST({FTS_TABLE}.chunk_number AS INTEGER) = c.chunk_number
+                      AND CAST({FTS_TABLE}.start_offset AS INTEGER) = c.start_offset
+                      AND CAST({FTS_TABLE}.end_offset AS INTEGER) = c.end_offset
+                    ORDER BY bm25_score ASC,
+                             c.document_id ASC,
+                             c.chunk_number ASC,
+                             c.start_offset ASC,
+                             c.end_offset ASC
+                    LIMIT ?
+                    """,
+                    (match_expression, model_name, row_limit),
+                ).fetchall()
+
+            exact_rows = fetch_rows(expression, limit)
+            fallback_variants: dict[str, str] = {}
+            for identifier in _ocr_confusable_identifier_tokens(query):
+                exact_identifier_expression, _status, _count = build_match_expression(
+                    identifier, max_query_chars=max_query_chars, max_tokens=1
+                )
+                if exact_identifier_expression is None:
+                    continue
+                if fetch_rows(exact_identifier_expression, 1):
+                    continue
+                for variant in _ocr_confusable_variants(identifier):
+                    fallback_variants.setdefault(variant.casefold(), identifier)
+
+            fallback_rows = []
+            if fallback_variants:
+                variant_expression = " OR ".join(
+                    '"' + variant.replace('"', '""') + '"'
+                    for variant in fallback_variants
+                )
+                fallback_rows = fetch_rows(variant_expression, limit)
+
+        merged_rows: dict[tuple[int, int, int, int], dict[str, object]] = {}
+        ordered_keys: list[tuple[int, int, int, int]] = []
+        for row in fallback_rows:
+            key = (
+                int(row["document_id"]),
+                int(row["chunk_number"]),
+                int(row["start_offset"]),
+                int(row["end_offset"]),
+            )
+            indexed_text = str(row["indexed_text"] or "")
+            matched_variant = next(
+                (
+                    variant for variant in fallback_variants
+                    if variant in indexed_text.casefold()
+                ),
+                "",
+            )
+            if not matched_variant:
+                continue
+            merged_rows[key] = {
+                "row": row,
+                "ocr_confusable_match": True,
+                "ocr_confusable_query": fallback_variants[matched_variant],
+                "ocr_confusable_indexed_variant": matched_variant,
+            }
+            ordered_keys.append(key)
+
+        for row in exact_rows:
+            key = (
+                int(row["document_id"]),
+                int(row["chunk_number"]),
+                int(row["start_offset"]),
+                int(row["end_offset"]),
+            )
+            if key not in merged_rows:
+                merged_rows[key] = {
+                    "row": row,
+                    "ocr_confusable_match": False,
+                    "ocr_confusable_query": "",
+                    "ocr_confusable_indexed_variant": "",
+                }
+                ordered_keys.append(key)
 
         candidates = []
-        for rank, row in enumerate(rows, start=1):
-            document_id = int(row["document_id"])
-            chunk_number = int(row["chunk_number"])
-            start_offset = int(row["start_offset"])
-            end_offset = int(row["end_offset"])
+        for rank, key in enumerate(ordered_keys[:limit], start=1):
+            record = merged_rows[key]
+            row = record["row"]
+            document_id, chunk_number, start_offset, end_offset = key
             candidates.append(
                 {
                     "chunk_id": int(row["chunk_id"]),
@@ -344,14 +461,14 @@ def search_lexical_candidates(
                     "start_offset": start_offset,
                     "end_offset": end_offset,
                     "chunk_context": str(row["chunk_context"] or ""),
-                    "passage_key": (
-                        document_id,
-                        chunk_number,
-                        start_offset,
-                        end_offset,
-                    ),
+                    "passage_key": key,
                     "rank": rank,
                     "bm25_score": float(row["bm25_score"]),
+                    "ocr_confusable_match": bool(record["ocr_confusable_match"]),
+                    "ocr_confusable_query": str(record["ocr_confusable_query"]),
+                    "ocr_confusable_indexed_variant": str(
+                        record["ocr_confusable_indexed_variant"]
+                    ),
                 }
             )
 

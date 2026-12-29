@@ -148,6 +148,47 @@ class HybridRetrievalPathTests(unittest.TestCase):
         self.assertIn("qcvss8380_pa.mbn", context)
         self.assertIn("firmware-target.txt", context)
 
+    def test_ocr_confusable_identifier_retrieval_warns_without_correcting_source(self):
+        self._add_passage(
+            "rotated-register.pdf",
+            "The scanned asset register lists identifier VP-10 with value 0.84 bar.",
+            (0.0, 0.0, 1.0, 0.0),
+        )
+        rebuilt = retrieval_index.ensure_index(kb.database, kb.EMBED_MODEL)
+        self.assertEqual(rebuilt["status"], "ready")
+
+        result = retrieval_index.search_lexical_candidates(
+            kb.database,
+            kb.EMBED_MODEL,
+            "Find asset VP-1O.",
+            limit=5,
+        )
+        self.assertEqual(result["status"], "ready")
+        fallback = next(
+            candidate for candidate in result["candidates"]
+            if candidate["ocr_confusable_match"]
+        )
+        context, generation = kb._format_ranked_candidates(
+            [fallback],
+            top_k=1,
+            generation=None,
+            ranking_name="test",
+        )
+        self.assertIsNone(generation)
+        self.assertIn("Possible OCR-confusable identifier match", context)
+        self.assertIn("VP-1O", context)
+        self.assertIn("vp-10", context)
+        self.assertIn("Verify the original source image", context)
+        self.assertIn("VP-10", context)
+
+        with kb.database() as db:
+            stored = db.execute(
+                "SELECT extracted_text FROM documents WHERE filename = ?",
+                ("rotated-register.pdf",),
+            ).fetchone()["extracted_text"]
+        self.assertNotIn("VP-1O", stored)
+        self.assertIn("VP-10", stored)
+
     def test_fts_failure_falls_back_to_original_semantic_search(self):
         query_vector = np.asarray((1.0, 0.0, 0.0, 0.0), dtype=np.float32)
         degraded = {

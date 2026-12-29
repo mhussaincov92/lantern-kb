@@ -467,6 +467,72 @@ class RetrievalIndexTests(unittest.TestCase):
         self.assertEqual(status, "too_many_tokens")
         self.assertEqual(token_count, 4)
 
+    def test_ocr_confusable_identifier_fallback_is_labelled_and_never_rewrites_source(self):
+        self.require_fts5()
+        self.add_document(
+            "rotated-register.pdf",
+            "The inspection register lists asset code VP-10 and value 0.84 bar.",
+        )
+        self.assertEqual(
+            ri.ensure_index(self.connection, "model-a")["status"],
+            "ready",
+        )
+
+        result = ri.search_lexical_candidates(
+            self.connection,
+            "model-a",
+            "Find asset VP-1O.",
+            limit=5,
+        )
+        self.assertEqual(result["status"], "ready")
+        self.assertGreaterEqual(result["candidate_count"], 1)
+        fallback = next(
+            candidate for candidate in result["candidates"]
+            if candidate["ocr_confusable_match"]
+        )
+        self.assertEqual(fallback["ocr_confusable_query"], "VP-1O")
+        self.assertEqual(fallback["ocr_confusable_indexed_variant"], "vp-10")
+        self.assertEqual(fallback["rank"], 1)
+
+        with self.connection() as db:
+            stored = db.execute(
+                "SELECT extracted_text FROM documents WHERE filename = ?",
+                ("rotated-register.pdf",),
+            ).fetchone()["extracted_text"]
+        self.assertIn("VP-10", stored)
+        self.assertNotIn("VP-1O", stored)
+
+    def test_exact_identifier_match_prevents_confusable_fallback(self):
+        self.require_fts5()
+        self.add_document("exact.pdf", "The scanned record explicitly says VP-1O.")
+        self.add_document("near-match.pdf", "A separate record says VP-10.")
+        self.assertEqual(
+            ri.ensure_index(self.connection, "model-a")["status"],
+            "ready",
+        )
+
+        result = ri.search_lexical_candidates(
+            self.connection,
+            "model-a",
+            "VP-1O",
+            limit=5,
+        )
+        self.assertEqual(result["status"], "ready")
+        self.assertTrue(result["candidates"])
+        self.assertFalse(any(
+            candidate["ocr_confusable_match"]
+            for candidate in result["candidates"]
+        ))
+        with self.connection() as db:
+            filenames = {
+                int(row["id"]): row["filename"]
+                for row in db.execute("SELECT id, filename FROM documents")
+            }
+        self.assertEqual(
+            filenames[result["candidates"][0]["document_id"]],
+            "exact.pdf",
+        )
+
     def test_lexical_search_requires_ready_index_and_filters_embedding_model(self):
         self.require_fts5()
         self.add_document(
