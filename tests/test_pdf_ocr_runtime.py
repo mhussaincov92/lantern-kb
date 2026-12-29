@@ -8,6 +8,7 @@ import sys
 import unittest
 
 import pdf_ocr
+from pdf_adapters.rapidocr_adapter import RapidOcrAdapter
 
 
 class PdfOcrRuntimeSafetyTests(unittest.TestCase):
@@ -45,6 +46,17 @@ class PdfOcrRuntimeSafetyTests(unittest.TestCase):
                 Path("does-not-need-to-exist.pdf"),
                 max_page_pixels=999_999,
             )
+
+    def test_adapter_version_fingerprint_includes_all_native_runtime_packages(self):
+        fingerprint = RapidOcrAdapter.adapter_version
+        for distribution in (
+            "rapidocr=",
+            "onnxruntime=",
+            "pypdfium2=",
+            "opencv-python-headless=",
+        ):
+            with self.subTest(distribution=distribution):
+                self.assertIn(distribution, fingerprint)
 
     def test_model_bundle_rejects_missing_component(self):
         with self.assertRaisesRegex(RuntimeError, "incomplete"):
