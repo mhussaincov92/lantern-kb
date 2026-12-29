@@ -246,28 +246,26 @@ def create_rotated_region_pdf(path: Path) -> None:
     if not font_path.is_file():
         raise RuntimeError("The Windows OCR smoke test requires the Arial font.")
 
-    page_image = Image.new("RGB", (1800, 1500), "white")
+    page_image = Image.new("RGB", (2200, 2400), "white")
     page_draw = ImageDraw.Draw(page_image)
     page_title = ImageFont.truetype(str(font_path), 58)
     body_font = ImageFont.truetype(str(font_path), 38)
     table_font = ImageFont.truetype(str(font_path), 42)
     page_draw.text(
-        (760, 160), "ROTATED REGION OCR RECOVERY TEST",
+        (70, 150), "ROTATED REGION OCR RECOVERY TEST",
         fill="black", font=page_title,
     )
     page_draw.text(
-        (760, 280),
+        (70, 270),
         "The following register was scanned sideways inside an upright page.",
         fill="black", font=body_font,
     )
     page_draw.text(
-        (760, 355),
+        (70, 345),
         "LanternKB must recover the table without losing this heading.",
         fill="black", font=body_font,
     )
 
-    table = Image.new("RGB", (1000, 650), "white")
-    table_draw = ImageDraw.Draw(table)
     rows = (
         "ZONE | ASSET | VALUE | TIME | ACTION",
         "A-1 | PMP-1O | 0.84 bar | 06:15 | RECHECK",
@@ -276,18 +274,37 @@ def create_rotated_region_pdf(path: Path) -> None:
         "C-2 | VAL-O8 | 1204.05 L | 07:25 | REVIEW",
         "REFERENCE | ROTATED-REGION-ACCEPTANCE-27 | KEEP DISTINCT",
     )
-    y = 42
-    for row_number, line in enumerate(rows):
-        table_draw.text((35, y), line, fill="black", font=table_font)
-        y += 96
-        if row_number < len(rows) - 1:
-            table_draw.line((25, y - 12, 975, y - 12), fill="#777777", width=2)
-
-    rotated_table = table.rotate(90, expand=True)
+    probe = Image.new("RGB", (1, 1), "white")
     try:
-        page_image.paste(rotated_table, (65, 420))
+        probe_draw = ImageDraw.Draw(probe)
+        widest_line = max(
+            probe_draw.textbbox((0, 0), line, font=table_font)[2]
+            for line in rows
+        )
     finally:
-        rotated_table.close()
+        probe.close()
+
+    table_width = max(1300, 70 + widest_line + 100)
+    table_height = 650
+    table = Image.new("RGB", (table_width, table_height), "white")
+    table_draw = ImageDraw.Draw(table)
+    y = 42
+    try:
+        for row_number, line in enumerate(rows):
+            table_draw.text((35, y), line, fill="black", font=table_font)
+            y += 96
+            if row_number < len(rows) - 1:
+                table_draw.line(
+                    (25, y - 12, table_width - 25, y - 12),
+                    fill="#777777",
+                    width=2,
+                )
+        rotated_table = table.rotate(90, expand=True)
+        try:
+            page_image.paste(rotated_table, (65, 500))
+        finally:
+            rotated_table.close()
+    finally:
         table.close()
 
     try:

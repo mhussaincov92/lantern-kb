@@ -1,0 +1,450 @@
+LANTERNKB OCR TORTURE TEST v2 - GROUND TRUTH TRANSCRIPTION
+Synthetic benchmark. Do not import this file into the benchmark source folder.
+Transcription is provided in logical reading order; page tables use row-wise order and multi-column pages are column/region ordered.
+
+==============================================================================
+PAGE 01 - native_selectable_text_and_vector
+==============================================================================
+MEREFIELD CIVIC ARCHIVE / SYNTHETIC TRAINING SERIES
+OCR TORTURE TEST
+LanternKB benchmark - version 2
+Thirty-two pages. Mixed native text, image-only scans, a hybrid page, tables, forms, diagrams, maps, unusual orientation, difficult print and multi-format-inspired public-sector layouts.
+CHALLENGE MAP
+02-05 clean scan, two/three columns, hybrid native and scanned body.
+06-11 forms, native/raster tables, repeated headers, rotation and landscape.
+12-18 policy schedules, sidebars, degraded scans, bleed-through, marks and handwriting.
+19-22 chart, flowchart, site map and dense financial record.
+23-32 footnotes, fax, tiny print, rotated inserts, sparse pages, infographic and A3 register.
+SYNTHETIC DATA ONLY - DO NOT USE OPERATIONALLY.
+The answer key and ground truth are separate. Never import them beside the challenge PDF.
+
+==============================================================================
+PAGE 02 - image_only_scan
+==============================================================================
+NORTHBRIDGE CIVIC LEARNING TRUST
+TEMPORARY ACCESS AND EQUIPMENT RETURN
+File AEL-27-0416 | Issue 06 | 18 November 2026
+TO: Site coordinators and records staff
+FROM: North Annex Duty Office
+DATE: Wednesday 25 November 2026
+SUBJECT: Temporary access window and instrument return
+The authorised access window begins at 06:40 and ends at 08:25. No contractor may enter before 06:55 unless Duty Control records an exception under code EX-27.
+Use Gate 4, not Gate 9. The key is held at the East Wing Dispatch desk. Call 01632 960 781 and quote reference AEL-27-0416. The visitor register must show the actual arrival time, not the scheduled time.
+Do not confuse asset tag VP-1O with VP-10. The final character in VP-1O is a capital letter O; the final character in VP-10 is the numeral zero. The return count is 19 items, including three sealed sample jars.
+Record the closing pressure as 0.084 MPa and the meter reading as 1,204.50 litres. A negative change of -0.08 kPa requires a review; +0.08 kPa is a different measurement.
+File the signed paper copy under North Annex / Plant / November / 2026. The digital archive key is NAC-7F2-16. The retention schedule is eighteen months, unless a later hold notice is recorded.
+
+==============================================================================
+PAGE 03 - image_only_scan
+==============================================================================
+COMMUNITY ACCESS BULLETIN - Issue 14
+LEFT COLUMN
+We would like families to use the temporary entrance on Vale Street while the west footpath is repaired. The usual route remains closed between 08:15 and 15:40.
+Pupils arriving by minibus should wait at Stop C, not Stop G. The new marshal point is marked with a blue triangle on plan MAP-27-03.
+If a child requires step-free access, telephone the office before 08:00. The temporary ramp is rated to 280 kg and must remain clear of storage boxes.
+The breakfast club opens at 07:35. Late arrivals must use the intercom marked B-12. Do not press B-21; this rings the caretaker in the detached hall.
+RIGHT COLUMN
+Parents and carers should keep the vehicle loop clear from 08:20 to 08:50. A delivery booked for 09:10 must use Bay 2 and quote delivery code DEL-0B7.
+Governors will review the arrangement on 2 December 2026. The meeting paper includes the traffic count, access audit and a risk matrix on page 6.
+Visitors must wear a temporary badge. Badge 06-18 is not the same as badge 06-I8. The second badge contains a capital I.
+Please report a damaged barrier using reference BARR-2711. If the barrier is already open, do not attempt to close it manually; contact the duty team on extension 247.
+SIDEBAR TODAY ONLY: Use Stop C for minibuses. Stop G remains out of service until the inspection certificate is signed.
+SIDEBAR CHECK THE BADGE: Badge 06-18 and badge 06-I8 are separate records. Do not merge them during data entry.
+CONTACT: Duty office extension 247. Records desk extension 219. Quote bulletin AB-27-14.
+
+==============================================================================
+PAGE 04 - image_only_scan
+==============================================================================
+THREE-PART COMMUNITY RESPONSE MATRIX - Revision D
+COLUMN 1 - CHILDREN AND YOUNG PEOPLE
+We would like our pupils to report a blocked path to the nearest marshal. Use route code P-04 for the east gate and P-09 for the nursery lane.
+Children should wait inside the marked yellow box, not beside the delivery bay. The safe waiting point opens at 08:05 and closes at 08:55.
+If an alarm sounds, follow the green arrows to Assembly Point 3. Do not return to the classroom for bags or coats.
+A pupil who needs a quiet route may use Corridor Q, provided a member of staff is present.
+COLUMN 2 - PARENTS AND CARERS
+We would like our families to check the weekly notice before travelling. The Tuesday collection time is 15:05, not 15:50.
+Please use family code FAM-205 when requesting the alternate collection point. Code FAM-250 belongs to a different household record.
+A late collection after 16:30 is logged against record LATE-16-30. The office must record who collected the pupil and the time.
+Contact the transport desk on extension 214 if the marked bus stop is inaccessible.
+COLUMN 3 - GOVERNORS AND STAFF
+We would like our staff to complete the access checklist before the first lesson. Form ACC-07 must be signed by the site lead.
+Governors should review the incident trend for October and November; a count of 09 must not be read as 90.
+The maintenance contractor arrives at 09:15 and must leave by 09:25. Permit code PER-0O4 uses a capital O in its final position. Permit PER-004 is the separate calibration record.
+Keep the upper gate locked when the site is unattended. Record any exception in register R-27-11.
+
+==============================================================================
+PAGE 05 - mixed_native_and_raster_body
+==============================================================================
+NATIVE HEADER: MEREFIELD SERVICE NOTE - MB-731. Issued 19 November 2026.
+SCANNED BODY: MEREFIELD SERVICE NOTE - MB-731. CONTROLLED COPY / BODY IMAGE / DUPLICATED HEADING.
+The west circulation pump was inspected after the reported vibration. Two readings were captured at 07:12 and 07:18; the difference was 0.06 mm/s. The service limit is 2.40 mm/s. The recorded value was 2.34 mm/s.
+Do not confuse asset code VP-1O with VP-10. The first code ends in capital O. The replacement seal is batch SEAL-8826, not SEAL-882G.
+Room B-14 remains closed until a second check is signed by the duty engineer. The inspection record is linked to work order WO-27-00418 and plan sheet P-06.
+A follow-up visit is booked for Thursday 26 November 2026 at 09:35. The responsible desk is North Annex Records, extension 247.
+The closing temperature was 18.6 C; the preceding value was 18.9 C. A fall of -0.3 C is not the same as a rise of +0.3 C.
+Record the final disposition as REVIEW, not RELEASE, until the second check.
+
+==============================================================================
+PAGE 06 - image_only_scan
+==============================================================================
+INCIDENT AND ACCESS REVIEW FORM IR-27-062
+RECORD ID: IR-27-062
+CASE REFERENCE: CASE-0B8
+LOCATION: North Annex / Zone C
+REPORTED TIME: 08:06
+INCIDENT DATE: 2026-11-20
+ASSET TAG: VP-1O
+RELATED RECORD: WO-27-00418
+CONTACT POINT: North Records / extension 247
+DISPOSITION - SELECT ONE ONLY
+[ X ] ISOLATE
+[   ] MONITOR
+[   ] RELEASE
+[   ] REVIEW
+REASON: repeat alarm after two stable readings; do not close the record.
+Reviewer initials: M. Vale. Date: 20/11/2026. Page code: IR-27-062-A.
+STATUS KEY: ISOLATE = keep access closed. MONITOR = record further readings. RELEASE = authorised close-out.
+
+==============================================================================
+PAGE 07 - native_selectable_text_and_vector
+==============================================================================
+SHIFT LOG - NATIVE PDF TABLE
+Ref | Area | Target | Window | Measured value / note | Required action
+M-041 | Pump 2 | 18.6 C | 06:15-06:35 | 18.4 C | Manual verify
+M-042 | Pump 3 | 0.084 MPa | 06:35-06:55 | 0.082 MPa | Auto hold
+M-043 | Valve 11 | 1,204.50 L | 06:55-07:15 | 1,204.05 L | Witness
+M-044 | Bay 05 | -0.08 kPa | 07:15-07:35 | +0.08 kPa | Escalate
+M-045 | Store 1 | 0.750 L | 07:35-07:55 | 0.705 L | Record only
+M-046 | Roof 2 | 2.40 mm/s | 07:55-08:15 | 2.34 mm/s | Review
+M-047 | East riser | 4.8 bar | 08:15-08:35 | 4.6 bar | Second check
+The log contains M-044 and the measured values -0.08 kPa and +0.08 kPa. Do not normalise away the sign.
+
+==============================================================================
+PAGE 08 - image_only_scan
+==============================================================================
+NORTH ANNEX PLANT REGISTER
+Grouped header: Asset identification / Service window / Reading and condition
+Asset | Location | Tag | Start | Finish | Measured value | Condition / seal
+A-017 | Boiler room | V-1O | 06:15 | 06:40 | 0.084 MPa | seal 8826
+A-018 | Roof plant | V-10 | 06:40 | 07:05 | 0.082 MPa | seal 882G
+A-019 | East riser | V-11 | 07:05 | 07:25 | 0.075 m3 | witness 04
+A-020 | Pump hall | V-12 | 07:25 | 07:55 | 1,204.50 L | check 2
+A-021 | Bay O5 | V-13 | 07:55 | 08:10 | not available | manual read
+A-022 | Bay 05 | V-14 | 08:10 | 08:25 | 0.750 L | seal 8831
+A-023 | Store 1 | V-15 | 08:25 | 08:50 | -0.08 kPa | HOLD
+A-024 | Store I | V-16 | 08:50 | 09:05 | +0.08 kPa | REVIEW
+Bay O5 and Bay 05 are different locations. Store 1 and Store I are separate. The tag V-1O ends with a capital O; V-10 ends with zero.
+
+==============================================================================
+PAGE 09 - image_only_scan
+==============================================================================
+NORTH ANNEX PLANT REGISTER - CONTINUED
+Table key AEL-REG-27. Repeated header: Asset | Location / note | Tag | Time | Value | Action / owner
+A-025 | West pump chamber - second access required | VP-21 | 09:05 | 2.34 mm/s | M. Vale / review
+A-026 | Upper roof plant - access by ladder only | VP-22 | 09:20 | 2.40 mm/s | R. Stone / witness
+A-027 | Subfloor meter - reading taken from remote display | MT-0B | 09:35 | 1,205.06 L | N. Hall / confirm
+A-028 | East duct - cover left in place pending permit | DT-12 | 09:50 | 0.084 MPa | Permit P-271 / hold
+A-029 | West store - seal code written across fold | SE-8O6 | 10:05 | seal 8806 | A. Reed / inspect
+A-030 | North corridor - row continues from previous page | CN-30 | 10:20 | not recorded | Carry forward note
+A-031 | Roof drain - decimal comma used on source sheet | RD-31 | 10:35 | 1,25 bar | Recheck units
+A-030 continues a note from page 1 of the register. Do not attach its location text to A-029. The table header is repeated and should not be indexed as a new asset.
+Preceding rows A-017 through A-024 appear on page 8. This page does not restart the asset sequence.
+
+==============================================================================
+PAGE 10 - native_selectable_text_and_vector
+==============================================================================
+ESTATE WORKS PROGRAMME - QUARTER 4
+Workstream | Site | Owner | Wk 44 | Wk 45 | Wk 46 | Wk 47 | Wk 48 | Dependency / note
+Access audit | North Annex | J. Vale | PLAN | VISIT | REVIEW | SIGN | CLOSE | Gate 4 must stay open
+Roof survey | East Wing | R. Stone | VISIT | VISIT | REPORT | HOLD | HOLD | Permit P-271 required
+Lighting | Vale Street | N. Hall | ORDER | DELIVER | FIT | TEST | CLOSE | Part LS-0B, not LS-08
+Lift service | South Hall | A. Reed | HOLD | CHECK | CHECK | RELEASE | CLOSE | Load limit 280 kg
+Meter review | Plant Block | M. Vale | READ | COMPARE | RECHECK | REPORT | CLOSE | 1,205.06 L is reference
+Fire doors | Library | T. Green | SAMPLE | SAMPLE | REPAIR | TEST | SIGN | Door D-1O is capital O
+Week labels refer to the Monday start date. The line for lighting identifies part LS-0B; LS-08 is a different catalogue code. Door D-1O ends in capital O; Door D-10 is the adjacent bay. The access audit is not complete until the SIGN column is recorded.
+
+==============================================================================
+PAGE 11 - image_only_scan
+==============================================================================
+ROTATED ATTACHMENT - SCAN ORIENTATION TEST
+Attachment 11B. The central table is deliberately rotated 90 degrees within a portrait page.
+Rotated maintenance schedule - read after orientation
+Zone | Asset | Value | Inspection | Next action
+A-1 | PMP-1O | 0.84 bar | 06:15 | RECHECK
+A-2 | PMP-10 | 0.48 bar | 06:45 | RELEASE
+B-4 | VAL-08 | 1,204.50 L | 07:10 | HOLD
+C-2 | VAL-0B | 1,204.05 L | 07:25 | REVIEW
+D-7 | SEN-17 | 18.6 C | 08:00 | SIGN OFF
+Attachment reference ROT-11B. The value for zone B-4 is 1,204.50 L. Zone C-2 has value 1,204.05 L.
+
+==============================================================================
+PAGE 12 - image_only_scan
+==============================================================================
+SCHEDULE 4 - RECORD RETENTION AND REVIEW
+4.1 Routine operational logs: Retain for 18 months after closure. If a review or claim is opened, suspend disposal and attach hold code HOLD-27A.
+4.1.1 Exception records: A temporary exception is retained for 36 months if it changes a safety decision. Record both the effective date and the date the exception was entered.
+4.2 Equipment test certificates: Retain for 6 years from the date the equipment is removed from service. A replacement certificate does not erase the previous certificate.
+4.2.1 Superseded certificates: Keep the previous certificate as a linked version. Do not replace certificate CERT-0B8 with CERT-088; these are distinct records.
+4.3 Visitor and contractor records: Retain for 12 months from the visit date unless a specific incident reference extends the retention period.
+4.4 Inspection photographs: Retain for 24 months. If an image contains a serial label, store the label transcription and the original image reference together.
+4.5 Appeal or dispute file: Retain until the final decision plus 12 months. Do not calculate the period from the first correspondence date.
+FOOTNOTE 1: Closure date means the date the authorised owner marks the record complete. FOOTNOTE 2: Hold prevents routine deletion. FOOTNOTE 3: The retention clock is paused while a hold remains active.
+Cross-reference: clause 2.7.3; appendix R; table 4A. Footnote 2 applies to all rows marked HOLD.
+
+==============================================================================
+PAGE 13 - image_only_scan
+==============================================================================
+ACCESSIBILITY ACTION PLAN - IMPLEMENTATION NOTES
+Plan AAP-27-03. Review cycle: termly.
+1. Scope and governance. The plan covers the main building, nursery wing, sports hall, library and external routes. Each action has an owner, completion date and evidence reference.
+1.1. The premises lead maintains the master register. The inclusion governor reviews overdue actions at the first meeting in each term.
+1.2. Where a building project changes a route, the access audit must be updated before the route is reopened. Use plan code MAP-27-03, not MAP-27-O3.
+2. Communication. Families may request the plan in large print, audio or an editable document. Record the format requested and the date supplied.
+2.1. Do not use colour alone to show status. Add a word label such as OPEN, IN PROGRESS or COMPLETE.
+3. Physical environment. Door clear width must be at least 850 mm. A measurement of 805 mm is below target even where the door appears wide.
+3.1. The ramp gradient is recorded as 1:14. The alternative ratio 1:4 is not equivalent. Record the landing dimensions separately.
+3.2. Provide a hearing loop in Room H-12. Test reference HL-012 must be stored with the service certificate.
+4. Monitoring. A completed action is not closed until the evidence reference is attached. If evidence is missing, retain the status as IN PROGRESS.
+4.1. The next review is 15 January 2027. The prior review took place on 18 September 2026.
+Target 3.2: All public routes must have a signed access check by 31 January 2027. Evidence ref ACC-3.2.
+A route is not accessible merely because the door can be opened. Its clear width, turning space and approach must all be checked.
+Every closed action needs a date, owner, measured result and evidence reference.
+
+==============================================================================
+PAGE 14 - image_only_scan
+==============================================================================
+DUPLICATE - LOW CONTRAST PHOTOCOPY
+The ledger batch is 007. Courier reference CD-0B8. Dispatch lane EAST-12.
+The crate labelled EAST-12 contains 18 filters, not 81. The spare crate EAST-21 contains 42 filters, not 24.
+Seal 5O5 was broken at 07:05 and replaced by seal 5O5-A. The printed serial ends with capital O, not zero. Do not transcribe 5O5 as 505.
+Final scale value: 12.08 kg. The acceptable range is 11.80 kg to 12.20 kg inclusive. Record the measured value before rounding.
+Do not round the pressure reading to 0.075 MPa. The values differ by a factor of ten.
+The release desk is A. North, desk id N-07. North, desk id N-07, are two references in the original paper log.
+Upper margin note: CHECK SECOND COPY - NOT FOR DISPOSAL.
+Stamp: COPY 3 - RECEIVED.
+
+==============================================================================
+PAGE 15 - image_only_scan
+==============================================================================
+ARCHIVE COPY - VERSO SHOW-THROUGH
+Front-side record: archive box BX-204, folder 17, item 06. The item was received on 4 May 2026.
+The original count is 34 folios. A later pencil note says 43, but the signed inventory confirms 34.
+Folder label REF-0B8 is distinct from REF-088. The third character is a capital B in the first code and the digit 8 in the second.
+The annex seal is green. The copy stamp is pale blue. The word VOID appears on the reverse only and is not the status of the front-side record.
+Page 2 contains the transfer signature. Page 3 contains the authorised date. Do not swap the two references.
+Box BX-204 remains in shelf position C-17. A shelf move requires a new custody entry.
+FRONT-SIDE STATUS: RETAIN - reviewed and confirmed. The faded reverse impression is not an instruction to destroy this record.
+
+==============================================================================
+PAGE 16 - image_only_scan
+==============================================================================
+INSPECTION SHEET WITH OVERPRINTS
+Check | Expected | Observed | Result
+Door clearance | 850 mm | 852 mm | PASS
+Ramp gradient | 1:14 | 1:14 | PASS
+Alarm panel | PANEL-07 | PANEL-0T | RECHECK
+Seal number | SE-8806 | SE-88O6 | VERIFY
+Meter reading | 1,205.06 L | 1,205.60 L | HOLD
+Overprint watermark: DRAFT - NOT VERIFIED.
+Stamp: RECEIVED / 21 NOV 2026 / 14:06.
+Handwritten-style marginal note: check panel 07 again - J.V.
+Authorised initials J.V. Review date 22/11/2026. Record code INS-16-27.
+
+==============================================================================
+PAGE 17 - image_only_scan
+==============================================================================
+REGIONAL SERVICE NOTE / NOTA DE SERVICIO
+ENGLISH - REF EN-271: The north entrance remains closed until 14:30. Use the accessible route beside the library. The meter reads 1,204.50 litres.
+CYMRAEG - CY-271: Mae mynedfa’r gogledd ar gau tan 14:30. Defnyddiwch y llwybr hygyrch wrth ymyl y llyfrgell. Cyfeirnod: CY-271.
+FRANÇAIS - FR-271: L’entrée nord reste fermée jusqu’à 14 h 30. Utilisez le parcours accessible près de la bibliothèque. Pression: 1,25 bar.
+DEUTSCH - DE-271: Der Nordeingang bleibt bis 14:30 Uhr geschlossen. Bitte den barrierefreien Weg an der Bibliothek benutzen. Maß: 18,6 °C.
+POLSKI - PL-271: Wejście północne pozostaje zamknięte do 14:30. Proszę użyć dostępnej trasy obok biblioteki. Numer sprawy: ŁD-271.
+ESPAÑOL - ES-271: La entrada norte permanece cerrada hasta las 14:30. Utilice la ruta accesible junto a la biblioteca. Presión: 1,25 bar.
+Score each language separately. Do not silently transliterate or discard diacritics.
+
+==============================================================================
+PAGE 18 - image_only_scan
+==============================================================================
+VISITOR FEEDBACK / MANUAL COMPLETION
+VISIT REFERENCE: VIS-27-118
+DATE: 23/11/2026
+AREA VISITED: East Wing Library
+ACCESS ROUTE USED: Route B / ramp 2
+COMMENTS - SIMULATED HANDWRITING: ramp was clear at 09:20; sign was hard to read. please replace sign S-1O with S-10. call me after 15:30 - initials K.R.
+Required action: follow up by 26/11/2026. The handwriting sample is for exploratory review only.
+
+==============================================================================
+PAGE 19 - image_only_scan
+==============================================================================
+MONTHLY ACCESS REQUESTS - DATA SUMMARY
+Reporting period April to October 2026. Chart title: Number of completed requests.
+JAN 12; FEB 18; MAR 16; APR 25; MAY 22; JUN 31; JUL 28.
+Highest month: June recorded 31 completed requests. October is not included in this chart.
+Lowest month: January recorded 12 completed requests. The chart begins in January.
+The vertical axis is a count of completed requests, not a percentage. Do not infer a value for August, September or October.
+
+==============================================================================
+PAGE 20 - image_only_scan
+==============================================================================
+RECORD TRIAGE - DECISION FLOW
+Process map PR-27-04.
+Report received: LOG-27-0612.
+Decision: Is the source record complete? NO -> Return to author for missing fields. YES -> Check location and date fields.
+Potential duplicate found? CHECK -> Compare exact identifier.
+If identifier does not match: Hold for manual review. If evidence matches: INDEX.
+If conflict remains: Escalate to records lead. If no conflict remains: Close with page provenance.
+Flowchart key: YES and NO labels belong to their own arrows. A record with a conflicting identifier must be held for manual review; a matched record may be indexed with page provenance.
+
+==============================================================================
+PAGE 21 - image_only_scan
+==============================================================================
+NORTH ANNEX SITE PLAN - GRID REFERENCE
+Plan MAP-27-03. Not to scale.
+Grid labels: A1 through F5.
+HALL 1 = public hall; STORE = equipment store; NURSERY = early years wing; LIBRARY = east library; PLANT = plant room; SPORTS = sports hall.
+SERVICE ROAD - KEEP CLEAR is marked in red. Main accessible entrance is at grid D4.
+MAIN ENTRANCE: D4. SERVICE GATE: A2. ASSEMBLY POINT: E5.
+
+==============================================================================
+PAGE 22 - native_selectable_text_and_vector
+==============================================================================
+INVOICE - FACILITIES RESPONSE
+Invoice INV-27-0086. Supplier account SUP-0B8. Issue date 24/11/2026.
+Supplier: North Annex Repair Desk, Unit 4, Vale Yard, account SUP-0B8.
+Bill to: Merefield Civic Archive, Accounts Section, reference AEL-27-0416.
+Code | Description | Qty | Unit price | Line total
+LS-0B | Low-energy lamp module | 12 | £18.40 | £220.80
+SR-14 | Safety rail kit | 2 | £84.50 | £169.00
+LAB-06 | Installation labour | 3.5 h | £42.00 | £147.00
+CHK-02 | Post-installation check | 1 | £25.00 | £25.00
+CR-01 | Credit for returned part | 1 | -£12.50 | -£12.50
+Subtotal £549.30. VAT rate 20%. VAT amount £109.86. Total due £659.16.
+Payment terms: 30 days from issue date. Quote invoice INV-27-0086 and supplier account SUP-0B8. The credit line is negative £12.50; do not add it as a positive charge.
+
+==============================================================================
+PAGE 23 - image_only_scan
+==============================================================================
+MINUTES OF THE ESTATES REVIEW PANEL
+Meeting ref ERP-27-11. Held 23 November 2026.
+1. Attendance. Present: chair A. North; J. Vale; M. Reed; secretary T. Green. Apologies: R. Stone. The quorum was confirmed at 09:05.
+2. Previous minutes. The panel approved minute 27/08 subject to correction of reference CASE-0B8. The previous draft incorrectly showed CASE-088.
+3. Access audit. The clear width at Door 14 measured 852 mm. The minimum target is 850 mm. The threshold at Door 16 measured 11 mm and requires a follow-up review.
+4. Risk register. Item RISK-0B8 remains OPEN until the alarm panel is retested. Item RISK-088 is a separate closed record and must not be merged.
+5. Finance. The panel noted a provisional spend of £659.16 under invoice INV-27-0086. The credit note is -£12.50.
+6. Decision. The panel agreed to defer final closure of action AAP-27-03 until measured evidence is attached. The decision was carried 4 votes to 1.
+6.1. Dissent. One member asked that the date 04/05/2026 be written in ISO form as 2026-05-04 to avoid day/month ambiguity.
+7. Actions. J. Vale to obtain the second alarm test by 26 November. T. Green to issue corrected minutes by 27 November. M. Reed to confirm the purchase order.
+8. Next meeting. 15 December 2026 at 10:30, Room H-12. A remote joining link will be added to the agenda pack.
+Footnote a: carried refers to the vote outcome. Footnote b: provisional spend excludes any later adjustment.
+Resolution: Action AAP-27-03 remains open. Next review date: 15 December 2026.
+
+==============================================================================
+PAGE 24 - image_only_scan
+==============================================================================
+FAX TRANSMISSION - RECEIVING COPY
+Received 24/11/2026. Machine ID FAX-04.
+FROM: North Annex Dispatch
+TO: Merefield Records
+FAX REF: FAX-27-2411
+PAGES: 3 including this cover
+STATUS: RECEIVED - PAGE 2 OF 3
+Please amend route schedule RS-2704. The service gate opens at 06:55 and closes at 09:25. The previous copy incorrectly showed 06:05.
+The telephone extension is 214, not 241. The stores reference is ST-0B4. Do not substitute ST-084.
+On line 6, the recorded weight is 8.06 kg. The handwritten correction to 8.60 kg was not authorised. Retain 8.06 kg pending a witness check.
+Please confirm receipt using reply code RPL-2711.
+
+==============================================================================
+PAGE 25 - image_only_scan
+==============================================================================
+TECHNICAL APPENDIX - MEASUREMENT CONVENTIONS
+The reference flow Qₙ is expressed in m³/h. The measured value is 1.204 x 10³ L/h. Where the instrument displays delta P, retain the sign and the unit shown on the original panel.
+Formula 1: V2 = V1 + (Q x t) / 60. Formula 2: eta = Pout / Pin x 100 %. Formula 3: pH = -log10[H+]. The minus sign in Formula 3 is mathematical, not a bullet.
+REFERENCE VALUES: Qₙ 0.084 m³/h; ΔP -0.08 kPa; Tₛ 18.6 °C; H₂O 0.750 L; CO₂ 410 ppm; ηmax 92.5 %.
+CONTROL TOKEN SET: AEL-27-0416 / AEL-27-04I6 / B-1O / B-10 / 0.084 / 0.804 / -0.08 / +0.08 / 1,204.50 / 1.204,50.
+Margin notes: the subscript n identifies a nominal value. The superscript 3 in m3 is an exponent. A decimal comma is not a thousands separator in the French section.
+MARGIN CODE M-25-B.
+
+==============================================================================
+PAGE 26 - image_only_scan
+==============================================================================
+ATTACHMENT C - SIDEWAYS REGISTER EXTRACT
+The outer page is portrait; the insert panel is rotated 180 degrees.
+ATTACHMENT C / RETURNED EQUIPMENT
+Item | Serial | Return status | Time
+Filter case | FC-0B8 | SEALED | 11:06
+Meter unit | MT-104 | MISSING TAG | 11:18
+Valve key | VK-1O | RETURNED | 11:25
+Pressure kit | PK-10 | HOLD | 11:42
+VERIFY SERIAL BEFORE INDEXING
+Outer-page note: PK-10 is a digit-zero serial. VK-1O ends in capital letter O. These are not interchangeable.
+
+==============================================================================
+PAGE 27 - image_only_scan
+==============================================================================
+SUPPLEMENTARY CORRECTION SLIP
+CORRECTION REF: COR-27-009
+Replace line 4 of register AEL-REG-27 with: “The EAST-12 crate contains 18 filters.” The previous scan misread 18 as 81.
+AUTHORISED: T.GREEN. DATE: 24/11/2026.
+Vertical stamp: CORRECTION APPLIED - COR-27-009.
+
+==============================================================================
+PAGE 28 - intentional_blank_separator
+==============================================================================
+
+
+==============================================================================
+PAGE 29 - image_only_scan
+==============================================================================
+SERVICE PERFORMANCE - AT A GLANCE
+01 / RESPONSE TIME: Median acknowledgement 14 min. Target 20 min. Ref RESP-014.
+02 / COMPLETION: Completed requests 186. Open requests 24. Ref COMP-186.
+03 / ACCESS AUDIT: Routes checked 32. Actions overdue 4. Ref AUD-032.
+04 / EQUIPMENT: Certificates current 91 %. Expiring in 30 days 7. Ref CERT-091.
+05 / FINANCE: Approved spend £12,480.50. Remaining £2,019.50. Ref FIN-1248.
+06 / FOLLOW-UP: Next review 15 December 2026. Lead J. Vale. Ref REV-1512.
+The median acknowledgement is below the target, but four access actions remain overdue. Certificates current is a percentage. Completed requests and open requests are counts.
+Do not combine values across tiles. The ref code is part of each individual tile and determines its meaning.
+
+==============================================================================
+PAGE 30 - image_only_scan
+==============================================================================
+A3 FOLD-OUT - ESTATE ROOM / ACCESS MATRIX
+A3 landscape. High pixel count. Dense cells.
+Columns: Room | Use | Door width | Turning diameter | Ramp | Loop | Alarm | Route | Review ref | Status.
+Rows R-01 through R-18 contain distinct room values. R-03 has 805 mm and is below the 850 mm minimum. R-14 has ramp ratio 1:4; do not confuse it with 1:14. Each row has a unique review reference.
+Example rows: R-01 Office 852 mm 1520 mm 1:14 NO AL-01 B2 AC-0028 IN PROGRESS. R-03 Hall 805 mm 1600 mm 1:14 TEST AL-03 D4 AC-0030 HOLD. R-14 Library 805 mm 1400 mm 1:4 YES AL-14 E3 AC-0041 CLOSED.
+
+==============================================================================
+PAGE 31 - image_only_scan
+==============================================================================
+APPENDIX F - CROSS-REFERENCES AND EXCEPTIONS
+F.1. Exception register. EX-27-04 applies to Gate 4; EX-27-O4 applies to a legacy code with the letter O. The entries are not aliases.
+F.2. Retention. Routine access records are retained for 18 months. A formal hold extends retention until release plus 12 months.
+F.3. Evidence. Photograph IMG-27-006 supports audit ACC-003. Photograph IMG-27-0O6 is an earlier duplicate and must not be substituted.
+F.4. Page references. AEL-REG-27 begins on page 8 and continues on page 9. The related shift log is on page 7.
+F.5. Units. The French appendix uses 1,25 bar. The English appendix uses 1.25 bar. Both represent the same decimal quantity.
+F.6. Date forms. 04/05/2026 means 4 May 2026 in this file. The ISO value is 2026-05-04.
+F.7. Status. HOLD is an open restriction; HELD is a historical event. The terms are not interchangeable.
+F.8. Owner. Record owner code J-VL is distinct from J-V1. The final character in J-V1 is a numeral one.
+Evidence chain: ACC-003 -> IMG-27-006 -> AEL-REG-27 page 8. If the image identifier changes, the evidence chain is broken.
+
+==============================================================================
+PAGE 32 - image_only_scan
+==============================================================================
+MASTER INDEX - RECORDS AND SUPPORTING EVIDENCE
+Record | Type | Source page | Key value | Related record | State
+AEL-27-0416 | Access notice | 2 | 06:40-08:25 | EX-27 | CURRENT
+AB-27-14 | Community bulletin | 3 | Stop C | MAP-27-03 | CURRENT
+PER-0O4 | Permit | 4 | capital O | IR-27-062 | CHECK
+MB-731 | Service note | 5 | 2.34 mm/s | WO-27-00418 | REVIEW
+IR-27-062 | Incident form | 6 | ISOLATE | CASE-0B8 | OPEN
+M-044 | Shift log | 7 | -0.08 / +0.08 | M-045 | ESCALATE
+AEL-REG-27 | Plant register | 8-9 | A-017 to A-031 | ROT-11B | ACTIVE
+ERP-27-11 | Meeting minutes | 23 | 4 votes to 1 | AAP-27-03 | OPEN
+FAX-27-2411 | Fax | 24 | RPL-2711 | RS-2704 | RECEIVED
+COR-27-009 | Correction slip | 27 | 18 not 81 | AEL-REG-27 | APPLIED
+AAP-27-03 | Action plan | 13 | 31 Jan 2027 | ACC-3.2 | IN PROGRESS
+INV-27-0086 | Invoice | 22 | £659.16 | SUP-0B8 | DUE
+MIDX-27-32 | Master index | 32 | 32 pages | ARC-27-009 | FINAL
+The record AEL-REG-27 spans pages 8 and 9; the master index is on page 32.
+Retain the difference between the letter O and the digit 0 in PER-0O4. PER-004 is a separate calibration reference, not an alias. Also preserve the two signed shift-log values. An answer from the wrong page is not a correct retrieval result.

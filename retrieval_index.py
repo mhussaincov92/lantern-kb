@@ -248,7 +248,7 @@ def _ocr_confusable_identifier_tokens(query: str) -> tuple[str, ...]:
     identifiers = []
     for token in tokens:
         if (
-            len(token) >= 5
+            len(token) >= 4
             and any(char.isalpha() for char in token)
             and any(char.isdigit() for char in token)
             and token.casefold() not in {item.casefold() for item in identifiers}

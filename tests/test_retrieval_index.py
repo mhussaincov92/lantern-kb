@@ -502,6 +502,31 @@ class RetrievalIndexTests(unittest.TestCase):
         self.assertIn("VP-10", stored)
         self.assertNotIn("VP-1O", stored)
 
+    def test_short_ocr_confusable_identifier_fallback_covers_v_codes(self):
+        self.require_fts5()
+        self.add_document(
+            "plant-register.pdf",
+            "The boiler-room register identifies asset V-10.",
+        )
+        self.assertEqual(
+            ri.ensure_index(self.connection, "model-a")["status"],
+            "ready",
+        )
+
+        result = ri.search_lexical_candidates(
+            self.connection,
+            "model-a",
+            "Find the boiler tag V-1O.",
+            limit=5,
+        )
+        self.assertEqual(result["status"], "ready")
+        fallback = next(
+            candidate for candidate in result["candidates"]
+            if candidate["ocr_confusable_match"]
+        )
+        self.assertEqual(fallback["ocr_confusable_query"], "V-1O")
+        self.assertEqual(fallback["ocr_confusable_indexed_variant"], "v-10")
+
     def test_exact_identifier_match_prevents_confusable_fallback(self):
         self.require_fts5()
         self.add_document("exact.pdf", "The scanned record explicitly says VP-1O.")

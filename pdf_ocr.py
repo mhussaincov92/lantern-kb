@@ -282,13 +282,14 @@ def _ordered_ocr_text(texts, scores, boxes):
 
 
 def _recognise_page_image(engine, image):
-    """Recognise a page and selectively recover a compact 90-degree text region.
+    """Recognise a page and selectively recover compact 90-degree text regions.
 
     RapidOCR's line classifier handles 0/180 degrees. For a sideways table,
     detector geometry identifies tall text boxes; only their combined crop is
-    re-run at 90 and 270 degrees. The fallback is retained only if its
-    confidence-weighted character yield is materially better than the original
-    text from that region.
+    re-run at 90 and 270 degrees. If a candidate is reasonably comparable in
+    confidence-weighted character yield, it replaces the baseline vertical
+    lines. This improves both recognition and table reading order without
+    duplicating or reordering the page's upright text.
     """
     base_result = engine(image)
     texts, scores, boxes = _ocr_payload(base_result)
@@ -319,6 +320,12 @@ def _recognise_page_image(engine, image):
         baseline_quality = _ocr_quality(
             baseline_vertical_texts, baseline_vertical_scores
         )
+        baseline_character_count = sum(
+            character.isalnum()
+            for text in baseline_vertical_texts
+            for character in text
+        )
+
         best_candidate = None
         region = image.crop(bounds)
         try:
@@ -333,9 +340,17 @@ def _recognise_page_image(engine, image):
                     candidate_quality = _ocr_quality(
                         candidate_texts, candidate_scores
                     )
-                    if candidate_quality > (best_candidate[0] if best_candidate else 0.0):
+                    candidate_character_count = sum(
+                        character.isalnum()
+                        for text in candidate_texts
+                        for character in text
+                    )
+                    if candidate_quality > (
+                        best_candidate[0] if best_candidate else 0.0
+                    ):
                         best_candidate = (
                             candidate_quality,
+                            candidate_character_count,
                             rotation,
                             candidate_texts,
                             candidate_scores,
@@ -347,26 +362,63 @@ def _recognise_page_image(engine, image):
             region.close()
 
         if best_candidate is not None:
-            candidate_quality, rotation, candidate_texts, candidate_scores = best_candidate
-            candidate_text = "\n".join(candidate_texts).strip()
-            original_text = "\n".join(ordered_texts)
-            new_lines = [
-                line for line in candidate_text.splitlines()
-                if line.strip() and line.strip().casefold() not in {
-                    existing.strip().casefold()
-                    for existing in original_text.splitlines()
-                    if existing.strip()
-                }
-            ]
-            minimum_quality = max(8.0, baseline_quality * 1.15)
+            (
+                candidate_quality,
+                candidate_character_count,
+                rotation,
+                candidate_texts,
+                candidate_scores,
+            ) = best_candidate
+            candidate_lines = [line.strip() for line in candidate_texts if line.strip()]
+
+            # Do not demand a large percentage increase: the baseline may
+            # already have recognised most of a sideways line while losing a
+            # critical final digit or unit. A compact, coherent vertical
+            # cluster plus comparable output is enough to prefer the crop.
+            minimum_quality = max(8.0, baseline_quality * 0.85)
+            minimum_characters = max(
+                8,
+                int(math.ceil(baseline_character_count * 0.80)),
+            )
             if (
                 candidate_quality >= minimum_quality
-                and sum(character.isalnum() for character in candidate_text) >= 8
-                and new_lines
+                and candidate_character_count >= minimum_characters
+                and candidate_lines
             ):
-                ordered_texts.extend(("[Recovered rotated region]", *new_lines))
-                confidence_values.extend(candidate_scores)
-                corrections.append(f"vertical_region_rotation_{rotation}")
+                # Remove precisely the baseline detections whose boxes were
+                # inside the vertical cluster, keeping upright page text.
+                remaining_vertical = list(baseline_vertical_texts)
+                filtered_texts = []
+                for line in ordered_texts:
+                    match_index = next(
+                        (
+                            index for index, vertical_line in enumerate(remaining_vertical)
+                            if line == vertical_line
+                        ),
+                        None,
+                    )
+                    if match_index is None:
+                        filtered_texts.append(line)
+                    else:
+                        remaining_vertical.pop(match_index)
+
+                # A crop can include a few pixels of neighbouring upright
+                # prose. Avoid adding an exact duplicate of a retained line.
+                retained_normalised = {
+                    "".join(character.casefold() for character in line if character.isalnum())
+                    for line in filtered_texts
+                }
+                replacement_lines = [
+                    line for line in candidate_lines
+                    if "".join(
+                        character.casefold() for character in line
+                        if character.isalnum()
+                    ) not in retained_normalised
+                ]
+                if replacement_lines:
+                    ordered_texts = [*filtered_texts, *replacement_lines]
+                    confidence_values.extend(candidate_scores)
+                    corrections.append(f"vertical_region_rotation_{rotation}")
 
     recognised = "\n".join(ordered_texts).strip()
     confidence = (

@@ -4,7 +4,10 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
+from PIL import Image
+
 import pdf_adapters
+import pdf_ocr
 import structured_extraction as extraction
 
 
@@ -50,6 +53,115 @@ class FakeOcrAdapter(pdf_adapters.PdfOcrAdapter):
             "max_page_pixels": max_page_pixels,
         }))
         return self.session
+
+
+class VerticalRegionRecoveryTests(unittest.TestCase):
+    @staticmethod
+    def _vertical_boxes():
+        return [
+            ((40, 90), (52, 90), (52, 160), (40, 160)),
+            ((75, 110), (87, 110), (87, 180), (75, 180)),
+            ((110, 130), (122, 130), (122, 200), (110, 200)),
+        ]
+
+    def test_vertical_region_detector_finds_compact_sideways_text_cluster(self):
+        bounds = pdf_ocr._vertical_text_region(
+            self._vertical_boxes(), (300, 500)
+        )
+        self.assertIsNotNone(bounds)
+        left, top, right, bottom = bounds
+        self.assertLess(left, 40)
+        self.assertLess(top, 90)
+        self.assertGreater(right, 122)
+        self.assertGreater(bottom, 200)
+
+    def test_vertical_region_detector_ignores_horizontal_text(self):
+        horizontal = [
+            ((10, 10), (110, 10), (110, 28), (10, 28)),
+            ((10, 40), (110, 40), (110, 58), (10, 58)),
+            ((10, 70), (110, 70), (110, 88), (10, 88)),
+        ]
+        self.assertIsNone(
+            pdf_ocr._vertical_text_region(horizontal, (300, 500))
+        )
+
+    def test_rotated_crop_replaces_bad_vertical_lines_and_keeps_upright_text(self):
+        class FakeEngine:
+            def __init__(self):
+                self.calls = 0
+                self.rotated_sizes = []
+
+            def __call__(self, image):
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(
+                        txts=("x", "y", "z", "Page heading"),
+                        scores=(0.31, 0.32, 0.30, 0.96),
+                        boxes=(
+                            VerticalRegionRecoveryTests._vertical_boxes()
+                            + [((10, 10), (180, 10), (180, 34), (10, 34))]
+                        ),
+                    )
+                self.rotated_sizes.append(image.size)
+                if self.calls == 2:
+                    return SimpleNamespace(
+                        txts=("ZONE | ASSET | VALUE", "PMP-1O | 0.84 bar | 06:15"),
+                        scores=(0.96, 0.94),
+                        boxes=(),
+                    )
+                return SimpleNamespace(
+                    txts=("no useful text",),
+                    scores=(0.30,),
+                    boxes=(),
+                )
+
+        image = Image.new("RGB", (300, 500), "white")
+        engine = FakeEngine()
+        try:
+            text, confidence, corrections = pdf_ocr._recognise_page_image(
+                engine, image
+            )
+        finally:
+            image.close()
+
+        self.assertEqual(engine.calls, 3)
+        self.assertEqual(engine.rotated_sizes[0], engine.rotated_sizes[1])
+        self.assertIn("Page heading", text)
+        self.assertIn("PMP-1O", text)
+        self.assertNotIn("\nx\n", text)
+        self.assertNotIn("\ny\n", text)
+        self.assertNotIn("\nz\n", text)
+        self.assertEqual(corrections, ("vertical_region_rotation_90",))
+        self.assertIsNotNone(confidence)
+
+    def test_horizontal_page_uses_only_one_ocr_pass(self):
+        class FakeEngine:
+            def __init__(self):
+                self.calls = 0
+
+            def __call__(self, image):
+                self.calls += 1
+                return SimpleNamespace(
+                    txts=("Ordinary horizontal page text.",),
+                    scores=(0.94,),
+                    boxes=(
+                        ((10, 10), (200, 10), (200, 35), (10, 35)),
+                    ),
+                )
+
+        image = Image.new("RGB", (300, 500), "white")
+        engine = FakeEngine()
+        try:
+            text, confidence, corrections = pdf_ocr._recognise_page_image(
+                engine, image
+            )
+        finally:
+            image.close()
+
+        self.assertEqual(engine.calls, 1)
+        self.assertEqual(text, "Ordinary horizontal page text.")
+        self.assertAlmostEqual(confidence, 0.94)
+        self.assertEqual(corrections, ())
 
 
 class PdfOcrFallbackTests(unittest.TestCase):

@@ -1,0 +1,1000 @@
+{
+  "benchmark": "LanternKB OCR Torture Test v2",
+  "version": "2.0",
+  "synthetic": true,
+  "page_count": 32,
+  "pdf_file": "LanternKB_OCR_Torture_Test_v2.pdf",
+  "design_target": {
+    "ocr_default_dpi": 220,
+    "ocr_page_pixel_budget": 12000000,
+    "purpose": "Exercise OCR invocation, page provenance, native/OCR separation, deduplication, orientation, reading order, tables, forms, graphics, indexing and retrieval.",
+    "separation_warning": "Do not put ANSWER_KEY.json, GROUND_TRUTH.txt, README.txt or CORPUS_SOURCES.md in the same LanternKB source folder as the benchmark PDF during a retrieval run.",
+    "page_mode_note": "Image-only pages are intentionally flattened scans. Pages 1, 7, 10 and 22 are native/selectable. Page 5 is hybrid. Page 28 is an intentional blank separator."
+  },
+  "pages": [
+    {
+      "page": 1,
+      "mode": "native_selectable_text_and_vector",
+      "ocr_expected": false,
+      "purpose": "Native cover; OCR should not run.",
+      "must_contain": [
+        "OCR TORTURE TEST",
+        "version 2",
+        "Thirty-two pages"
+      ],
+      "ground_truth_chars": 828,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 2,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Clean image-only letter baseline; single column; near-collision asset IDs and signed values.",
+      "must_contain": [
+        "AEL-27-0416",
+        "06:40",
+        "08:25",
+        "06:55",
+        "Gate 4",
+        "Gate 9",
+        "VP-1O",
+        "VP-10",
+        "0.084 MPa",
+        "1,204.50 litres",
+        "-0.08 kPa",
+        "+0.08 kPa"
+      ],
+      "ground_truth_chars": 1215,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "VP-1O",
+          "VP-10"
+        ],
+        [
+          "-0.08 kPa",
+          "+0.08 kPa"
+        ]
+      ]
+    },
+    {
+      "page": 3,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only two-column circular plus independent shaded sidebar; column order matters.",
+      "must_contain": [
+        "AB-27-14",
+        "Stop C",
+        "Stop G",
+        "MAP-27-03",
+        "06-18",
+        "06-I8",
+        "extension 247"
+      ],
+      "ground_truth_chars": 1564,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "06-18",
+          "06-I8"
+        ]
+      ]
+    },
+    {
+      "page": 4,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only three-column matrix; score each column top-to-bottom before moving to the next.",
+      "must_contain": [
+        "P-04",
+        "P-09",
+        "Assembly Point 3",
+        "FAM-205",
+        "FAM-250",
+        "16:30",
+        "09:15",
+        "09:25",
+        "PER-0O4"
+      ],
+      "ground_truth_chars": 1614,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "P-04",
+          "P-09"
+        ],
+        [
+          "FAM-205",
+          "FAM-250"
+        ],
+        [
+          "PER-0O4",
+          "PER-004"
+        ]
+      ]
+    },
+    {
+      "page": 5,
+      "mode": "mixed_native_and_raster_body",
+      "ocr_expected": true,
+      "purpose": "Hybrid page. Native header and raster body intentionally repeat the same document title; verify OCR trigger, provenance and duplicate suppression.",
+      "must_contain": [
+        "MB-731",
+        "07:12",
+        "07:18",
+        "2.34 mm/s",
+        "VP-1O",
+        "VP-10",
+        "SEAL-8826",
+        "SEAL-882G",
+        "WO-27-00418",
+        "REVIEW"
+      ],
+      "ground_truth_chars": 1001,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "VP-1O",
+          "VP-10"
+        ],
+        [
+          "SEAL-8826",
+          "SEAL-882G"
+        ]
+      ]
+    },
+    {
+      "page": 6,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only scanned form; labels and values, check state, and disposition should remain associated.",
+      "must_contain": [
+        "IR-27-062",
+        "CASE-0B8",
+        "08:06",
+        "VP-1O",
+        "ISOLATE",
+        "MONITOR",
+        "RELEASE",
+        "REVIEW"
+      ],
+      "ground_truth_chars": 592,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 7,
+      "mode": "native_selectable_text_and_vector",
+      "ocr_expected": false,
+      "purpose": "Native selectable table with vector rules. Exercise native text/table adapter; OCR should be skipped.",
+      "must_contain": [
+        "M-041",
+        "M-044",
+        "-0.08 kPa",
+        "+0.08 kPa",
+        "1,204.50 L"
+      ],
+      "ground_truth_chars": 656,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "-0.08 kPa",
+          "+0.08 kPa"
+        ]
+      ]
+    },
+    {
+      "page": 8,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only dense raster table with multiple near-collision row labels and numeric formats.",
+      "must_contain": [
+        "A-017",
+        "V-1O",
+        "V-10",
+        "Bay O5",
+        "Bay 05",
+        "Store 1",
+        "Store I",
+        "0.750 L"
+      ],
+      "ground_truth_chars": 823,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "V-1O",
+          "V-10"
+        ],
+        [
+          "Bay O5",
+          "Bay 05"
+        ],
+        [
+          "Store 1",
+          "Store I"
+        ]
+      ]
+    },
+    {
+      "page": 9,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only continued table with repeated header and long wrapped cells; row identity must survive page boundary.",
+      "must_contain": [
+        "A-025",
+        "A-030",
+        "10:20",
+        "SE-8O6",
+        "1,25 bar",
+        "page 8"
+      ],
+      "ground_truth_chars": 1122,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": []
+    },
+    {
+      "page": 10,
+      "mode": "native_selectable_text_and_vector",
+      "ocr_expected": false,
+      "purpose": "Native landscape programme matrix; wide table and selectable text; OCR should be skipped.",
+      "must_contain": [
+        "LS-0B",
+        "LS-08",
+        "Gate 4",
+        "P-271",
+        "Door D-1O",
+        "D-10"
+      ],
+      "ground_truth_chars": 970,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "LS-0B",
+          "LS-08"
+        ],
+        [
+          "D-1O",
+          "D-10"
+        ]
+      ]
+    },
+    {
+      "page": 11,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only 90-degree rotated central table embedded on an upright portrait page; orientation handling.",
+      "must_contain": [
+        "PMP-1O",
+        "PMP-10",
+        "1,204.50 L",
+        "1,204.05 L",
+        "ROT-11B"
+      ],
+      "ground_truth_chars": 545,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 12,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only policy schedule with nested clause numbering, footnotes and cross-references.",
+      "must_contain": [
+        "HOLD-27A",
+        "18 months",
+        "36 months",
+        "CERT-0B8",
+        "CERT-088"
+      ],
+      "ground_truth_chars": 1440,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "CERT-0B8",
+          "CERT-088"
+        ]
+      ]
+    },
+    {
+      "page": 13,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only two-column action-plan page with a separate sidebar and quotation block.",
+      "must_contain": [
+        "AAP-27-03",
+        "MAP-27-03",
+        "MAP-27-O3",
+        "850 mm",
+        "805 mm",
+        "1:14",
+        "1:4",
+        "ACC-3.2"
+      ],
+      "ground_truth_chars": 1736,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "MAP-27-03",
+          "MAP-27-O3"
+        ],
+        [
+          "1:14",
+          "1:4"
+        ]
+      ]
+    },
+    {
+      "page": 14,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only degraded photocopy: low contrast, downsample/upscale, blur, random speckle and slight skew.",
+      "must_contain": [
+        "EAST-12",
+        "18 filters",
+        "81",
+        "EAST-21",
+        "42 filters",
+        "5O5",
+        "5O5-A",
+        "505",
+        "12.08 kg",
+        "0.075 MPa"
+      ],
+      "ground_truth_chars": 762,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "18",
+          "81"
+        ],
+        [
+          "42",
+          "24"
+        ],
+        [
+          "5O5",
+          "505"
+        ]
+      ]
+    },
+    {
+      "page": 15,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only show-through simulation: reverse-side ghosting and low contrast; front-side text is authoritative.",
+      "must_contain": [
+        "BX-204",
+        "34 folios",
+        "43",
+        "REF-0B8",
+        "REF-088",
+        "VOID",
+        "C-17"
+      ],
+      "ground_truth_chars": 826,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "34",
+          "43"
+        ],
+        [
+          "REF-0B8",
+          "REF-088"
+        ]
+      ]
+    },
+    {
+      "page": 16,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only inspection sheet with diagonal watermark, receipt stamp and simulated handwritten marginal note.",
+      "must_contain": [
+        "PANEL-07",
+        "PANEL-0T",
+        "SE-8806",
+        "SE-88O6",
+        "1,205.06 L",
+        "1,205.60 L",
+        "RECEIVED",
+        "21 NOV 2026",
+        "DRAFT"
+      ],
+      "ground_truth_chars": 491,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "PANEL-07",
+          "PANEL-0T"
+        ],
+        [
+          "SE-8806",
+          "SE-88O6"
+        ],
+        [
+          "1,205.06 L",
+          "1,205.60 L"
+        ]
+      ]
+    },
+    {
+      "page": 17,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Landscape multilingual Latin script page: Welsh, French, German, Polish and Spanish diacritics; exploratory language scoring.",
+      "must_contain": [
+        "EN-271",
+        "CY-271",
+        "FR-271",
+        "DE-271",
+        "PL-271",
+        "ES-271",
+        "1,25 bar",
+        "18,6 °C",
+        "ŁD-271"
+      ],
+      "ground_truth_chars": 949,
+      "experimental_only": true,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": []
+    },
+    {
+      "page": 18,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only paper form with simulated cursive handwriting; handwriting recognition is exploratory, not a hard OCR gate.",
+      "must_contain": [
+        "VIS-27-118",
+        "23/11/2026",
+        "East Wing Library",
+        "S-1O",
+        "S-10",
+        "K.R."
+      ],
+      "ground_truth_chars": 400,
+      "experimental_only": true,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 19,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only chart with axis labels, numeric data labels, month labels and two callout boxes.",
+      "must_contain": [
+        "JAN",
+        "FEB",
+        "MAR",
+        "APR",
+        "MAY",
+        "JUN",
+        "JUL",
+        "31",
+        "12"
+      ],
+      "ground_truth_chars": 476,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 20,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only flowchart with decision boxes, arrow direction, branch labels and a loop-like process path.",
+      "must_contain": [
+        "LOG-27-0612",
+        "YES",
+        "NO",
+        "INDEX",
+        "Hold for manual review",
+        "Close with page provenance"
+      ],
+      "ground_truth_chars": 633,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 21,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only site map with grid labels, legend, map symbols, rotated road label and north arrow.",
+      "must_contain": [
+        "MAP-27-03",
+        "D4",
+        "A2",
+        "E5",
+        "LIBRARY",
+        "PLANT",
+        "SERVICE ROAD"
+      ],
+      "ground_truth_chars": 378,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 22,
+      "mode": "native_selectable_text_and_vector",
+      "ocr_expected": false,
+      "purpose": "Native selectable invoice; numeric alignment, negative credit, currency and totals; OCR should be skipped.",
+      "must_contain": [
+        "INV-27-0086",
+        "SUP-0B8",
+        "£549.30",
+        "£109.86",
+        "£659.16",
+        "-£12.50",
+        "LS-0B"
+      ],
+      "ground_truth_chars": 805,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 23,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only dense two-column meeting minutes with nested numbering, footnotes and close identifiers.",
+      "must_contain": [
+        "ERP-27-11",
+        "CASE-0B8",
+        "CASE-088",
+        "RISK-0B8",
+        "RISK-088",
+        "£659.16",
+        "-£12.50",
+        "4 votes to 1",
+        "2026-05-04"
+      ],
+      "ground_truth_chars": 1515,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "CASE-0B8",
+          "CASE-088"
+        ],
+        [
+          "RISK-0B8",
+          "RISK-088"
+        ]
+      ]
+    },
+    {
+      "page": 24,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only fax-style page with low resolution, ruled metadata and numeric near-collisions.",
+      "must_contain": [
+        "FAX-27-2411",
+        "RS-2704",
+        "06:55",
+        "09:25",
+        "214",
+        "241",
+        "ST-0B4",
+        "ST-084",
+        "8.06 kg",
+        "8.60 kg",
+        "RPL-2711"
+      ],
+      "ground_truth_chars": 628,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "06:55",
+          "06:05"
+        ],
+        [
+          "214",
+          "241"
+        ],
+        [
+          "ST-0B4",
+          "ST-084"
+        ],
+        [
+          "8.06 kg",
+          "8.60 kg"
+        ]
+      ]
+    },
+    {
+      "page": 25,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only technical appendix with superscripts/subscripts, mathematical symbols, microprint and vertical marginal code.",
+      "must_contain": [
+        "Qₙ",
+        "0.084 m³/h",
+        "-0.08 kPa",
+        "18.6 °C",
+        "0.750 L",
+        "410 ppm",
+        "92.5 %",
+        "M-25-B"
+      ],
+      "ground_truth_chars": 781,
+      "experimental_only": true,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "0.084",
+          "0.804"
+        ],
+        [
+          "-0.08",
+          "+0.08"
+        ],
+        [
+          "1,204.50",
+          "1.204,50"
+        ]
+      ]
+    },
+    {
+      "page": 26,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only portrait page containing a 180-degree rotated register insert; upright footer remains distinct.",
+      "must_contain": [
+        "FC-0B8",
+        "MT-104",
+        "VK-1O",
+        "PK-10",
+        "11:06",
+        "11:42",
+        "VERIFY SERIAL"
+      ],
+      "ground_truth_chars": 473,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": [
+        [
+          "VK-1O",
+          "PK-10"
+        ]
+      ]
+    },
+    {
+      "page": 27,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only sparse correction slip with large blank area, a small text island and vertical stamp; OCR trigger threshold.",
+      "must_contain": [
+        "COR-27-009",
+        "EAST-12",
+        "18 filters",
+        "81",
+        "24/11/2026",
+        "CORRECTION APPLIED"
+      ],
+      "ground_truth_chars": 265,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 28,
+      "mode": "intentional_blank_separator",
+      "ocr_expected": false,
+      "purpose": "Intentional blank separator. No OCR output is expected; do not hallucinate text.",
+      "must_contain": [],
+      "ground_truth_chars": 0,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
+    },
+    {
+      "page": 29,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only infographic with six independent tiles, multiple numbers and labels; preserve tile associations.",
+      "must_contain": [
+        "RESP-014",
+        "COMP-186",
+        "AUD-032",
+        "CERT-091",
+        "FIN-1248",
+        "REV-1512",
+        "14 min",
+        "186",
+        "24",
+        "4",
+        "91 %",
+        "£12,480.50"
+      ],
+      "ground_truth_chars": 770,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": []
+    },
+    {
+      "page": 30,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "A3 landscape image-only matrix with 18 rows, 10 columns and near-threshold measurements; test high pixel budget.",
+      "must_contain": [
+        "R-03",
+        "805 mm",
+        "850 mm",
+        "R-14",
+        "1:4",
+        "1:14",
+        "AC-0030"
+      ],
+      "ground_truth_chars": 585,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "850 mm",
+          "805 mm"
+        ],
+        [
+          "1:14",
+          "1:4"
+        ]
+      ]
+    },
+    {
+      "page": 31,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only two-column exception appendix with identifiers, unit styles, dates and evidence-chain relationship.",
+      "must_contain": [
+        "EX-27-04",
+        "EX-27-O4",
+        "HOLD",
+        "HELD",
+        "IMG-27-006",
+        "IMG-27-0O6",
+        "2026-05-04",
+        "J-VL",
+        "J-V1"
+      ],
+      "ground_truth_chars": 1100,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "EX-27-04",
+          "EX-27-O4"
+        ],
+        [
+          "IMG-27-006",
+          "IMG-27-0O6"
+        ],
+        [
+          "J-VL",
+          "J-V1"
+        ]
+      ]
+    },
+    {
+      "page": 32,
+      "mode": "image_only_scan",
+      "ocr_expected": true,
+      "purpose": "Image-only dense master index; check page references, cross-links and exact IDs.",
+      "must_contain": [
+        "AEL-REG-27",
+        "PER-0O4",
+        "PER-004",
+        "COR-27-009",
+        "MIDX-27-32",
+        "32 pages",
+        "INV-27-0086",
+        "£659.16"
+      ],
+      "ground_truth_chars": 1230,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": [
+        [
+          "PER-0O4",
+          "PER-004"
+        ]
+      ]
+    }
+  ],
+  "retrieval_tests": [
+    {
+      "id": "R01",
+      "question": "What is the authorised access window in file AEL-27-0416?",
+      "answer": "06:40 to 08:25",
+      "source_page": 2
+    },
+    {
+      "id": "R02",
+      "question": "Which gate must contractors use for the temporary access visit?",
+      "answer": "Gate 4, not Gate 9",
+      "source_page": 2
+    },
+    {
+      "id": "R03",
+      "question": "Which asset tag ends with a capital O rather than a zero?",
+      "answer": "VP-1O",
+      "source_page": 2
+    },
+    {
+      "id": "R04",
+      "question": "What is the exact reference for the community access bulletin?",
+      "answer": "AB-27-14",
+      "source_page": 3
+    },
+    {
+      "id": "R05",
+      "question": "What is the family code for the alternate collection point?",
+      "answer": "FAM-205",
+      "source_page": 4
+    },
+    {
+      "id": "R06",
+      "question": "What is the asset value recorded in the scanned service note?",
+      "answer": "2.34 mm/s",
+      "source_page": 5
+    },
+    {
+      "id": "R07",
+      "question": "Which disposition is selected on incident form IR-27-062?",
+      "answer": "ISOLATE",
+      "source_page": 6
+    },
+    {
+      "id": "R08",
+      "question": "What is the measured value for shift-log row M-044?",
+      "answer": "+0.08 kPa; the target is -0.08 kPa",
+      "source_page": 7
+    },
+    {
+      "id": "R09",
+      "question": "How many filters are in crate EAST-12?",
+      "answer": "18 filters, not 81",
+      "source_page": 14
+    },
+    {
+      "id": "R10",
+      "question": "Which tag is associated with Boiler room in the raster plant register?",
+      "answer": "V-1O",
+      "source_page": 8
+    },
+    {
+      "id": "R11",
+      "question": "What time is recorded for A-030 on the continuation page?",
+      "answer": "10:20",
+      "source_page": 9
+    },
+    {
+      "id": "R12",
+      "question": "Which lighting catalogue part is correct?",
+      "answer": "LS-0B, not LS-08",
+      "source_page": 10
+    },
+    {
+      "id": "R13",
+      "question": "What is the value for zone B-4 in the rotated maintenance schedule?",
+      "answer": "1,204.50 L",
+      "source_page": 11
+    },
+    {
+      "id": "R14",
+      "question": "How long are routine operational logs retained?",
+      "answer": "18 months after closure",
+      "source_page": 12
+    },
+    {
+      "id": "R15",
+      "question": "What is the minimum clear door width in the accessibility action plan?",
+      "answer": "850 mm",
+      "source_page": 13
+    },
+    {
+      "id": "R16",
+      "question": "What is the received stamp date on inspection sheet INS-16?",
+      "answer": "21 NOV 2026",
+      "source_page": 16
+    },
+    {
+      "id": "R17",
+      "question": "What is the French pressure value on the regional service note?",
+      "answer": "1,25 bar",
+      "source_page": 17
+    },
+    {
+      "id": "R18",
+      "question": "What is the highest monthly completed-request value shown in the chart?",
+      "answer": "31 in June",
+      "source_page": 19
+    },
+    {
+      "id": "R19",
+      "question": "Which process outcome applies when the identifier conflicts?",
+      "answer": "Hold for manual review, then escalate if conflict remains",
+      "source_page": 20
+    },
+    {
+      "id": "R20",
+      "question": "At which grid reference is the main accessible entrance?",
+      "answer": "D4",
+      "source_page": 21
+    },
+    {
+      "id": "R21",
+      "question": "What is the total due on invoice INV-27-0086?",
+      "answer": "£659.16",
+      "source_page": 22
+    },
+    {
+      "id": "R22",
+      "question": "What was the panel vote on action AAP-27-03?",
+      "answer": "4 votes to 1",
+      "source_page": 23
+    },
+    {
+      "id": "R23",
+      "question": "What is the reply code for fax FAX-27-2411?",
+      "answer": "RPL-2711",
+      "source_page": 24
+    },
+    {
+      "id": "R24",
+      "question": "What is the reference flow Q_n?",
+      "answer": "0.084 m³/h",
+      "source_page": 25
+    },
+    {
+      "id": "R25",
+      "question": "Which returned-equipment serial ends with a capital O?",
+      "answer": "VK-1O",
+      "source_page": 26
+    },
+    {
+      "id": "R26",
+      "question": "What does correction slip COR-27-009 say about EAST-12?",
+      "answer": "It contains 18 filters, not 81",
+      "source_page": 27
+    },
+    {
+      "id": "R27",
+      "question": "How many access actions are overdue in the service performance summary?",
+      "answer": "4",
+      "source_page": 29
+    },
+    {
+      "id": "R28",
+      "question": "What is below the 850 mm minimum in the A3 matrix?",
+      "answer": "Room R-03 at 805 mm",
+      "source_page": 30
+    },
+    {
+      "id": "R29",
+      "question": "Which photograph supports audit ACC-003?",
+      "answer": "IMG-27-006",
+      "source_page": 31
+    },
+    {
+      "id": "R30",
+      "question": "Which record spans pages 8 and 9?",
+      "answer": "AEL-REG-27",
+      "source_page": 32
