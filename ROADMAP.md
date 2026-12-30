@@ -2,7 +2,7 @@
 
 > **Status:** Active roadmap. Priorities 1–5 are complete on `feature/native-pipeline-adapters`. Priority 5 includes native ruled-table extraction, wrapped-cell handling, guarded cross-page continuation, a selectable pypdf fallback, and independent OCR plumbing. Priorities 6–7 remain not started as numbered priorities; Priority 8 remains partial.
 >
-> **Status date:** 2026-12-29.
+> **Status date:** 2026-12-30.
 >
 > **Last verified Priority 5 implementation:** `feature/native-pipeline-adapters`, commit `dba49305d5e45b312f9660bf4cc37567e0e14bf5`; Windows run #492 passed the complete unit, provider, packaged-executable and real-PDF gates.
 >
@@ -1482,3 +1482,22 @@ Run [#487](https://github.com/mhussaincov92/lantern-kb/actions/runs/52372907297)
 **Follow-up correction, 28 December 2026:** torture-test inspection exposed that pdfplumber's `extract_text_lines(return_chars=True)` provides spaces in the line string but omits whitespace characters from the character array. The layout adapter now aligns both representations and preserves `space_before` when carrying positioned fragments. An independent prototype reconstructed all 26 outside-table text lines on benchmark pages 1 and 6 without a mismatch. A deterministic 7-row x 5-column fixture mirrors the bundle's native vector table. The public packaged smoke now exercises the PSHE duplicate marker and the Teaching and Learning page-one two-/three-column tables. These are source/fixture probes only; the committed Python integration and Windows package gates remain pending. The only layout evidence before commit was a separate local synthetic-fixture probe using the environment's pdfplumber 0.11.9; it found one six-row, three-column table and recovered the wrapped middle heading. This is not evidence for the pinned 0.11.11 runtime or the committed LanternKB integration. No GitHub Actions run was manually dispatched; the implementation commit carries `[skip ci]`. The prior successful #454 run verifies only the parent commit and Priority 4. Native ARM64 and multi-page table continuation remain unverified. No live Acer database, installation, source documents, merge to `main`, or release were used.
 
 **Next gate:** run the focused PDF adapter and structured-extraction suites, then the full offline Windows suite, all nine provider-pairwise cases, and the packaged Windows ingestion/restart/updater checks. Retain the real Parkgate PDF acceptance as an integration gate. Do not mark Priority 5 complete until these results are recorded.
+
+ 
+### V2 OCR Torture Test readiness — 30 December 2026
+
+The dedicated 32-page V2 challenge PDF has been recovered from the Library and independently checked against the benchmark runner's pinned SHA-256:
+
+- LanternKB_OCR_Torture_Test_v2.pdf — 6,332,102 bytes, 32 pages, SHA-256 9fbe39e3e86a46f4eaf6425f0e7d6ee8664c3981c326eea96bcd1eb36b1f5b83.
+- Expected page routing is 27 OCR pages (26 image-only plus hybrid page 5), four native/selectable pages (1, 7, 10, 22), and intentional blank page 28.
+- The answer key and ground truth remain outside the PDF-only ingestion corpus.
+
+**Evaluator integrity correction:** commit [04d4b39](https://github.com/mhussaincov92/lantern-kb/commit/04d4b39888af11a49b27b64f8a1c11e8a4d74c02) updates the standalone V2 scoring helper to split continued native tables by the extractor's existing per-row source-page provenance. It does not change extraction or SQLite storage. Commit [ade7740](https://github.com/mhussaincov92/lantern-kb/commit/ade7740a7c27c3791c8235fda376ddeead892b49) adds a dedicated two-page continued-table evaluator regression.
+
+**Run [#514](https://github.com/mhussaincov92/lantern-kb/actions/runs/52710119401) — SUCCESS:** 511/511 Windows Python tests; 9/9 provider combinations; native Windows ARM64 one-file build and OCR smoke; Windows x64 one-file build, PDF/DOCX ingestion and SQLite restart/backup recovery, OCR smoke, both Parkgate native-PDF acceptance checks, and updater data-preservation check. The updater replaced only the executable and preserved config, databases, backup, source folders, logs, and user files.
+
+**Full V2 limitation:** the workflow's packaged baseline is already wired to run tests/package_ocr_benchmark.py, including all 32 R01–R32 probes against LanternKB's own disposable SQLite FTS5 BM25 retrieval path. Its condition requires the challenge PDF at tests/fixtures/ocr-v2/LanternKB_OCR_Torture_Test_v2.pdf. The PDF is not currently committed at that path, so the V2 step and evidence upload were skipped in run #514. The local Library copy was not copied to the public repository. Do not report the smoke tests or the external Tesseract reference as a LanternKB V2 result.
+
+**Performance observation:** run #514's four-page packaged OCR smoke showed roughly 1.9 GiB process-tree private usage on both Windows x64 and ARM64, higher than the roughly 1.0 GiB readings from run #504. This is not full-V2 throughput or a memory peak. Investigate the changed smoke path, OCR session/thread settings, and memory sampling before changing runtime defaults.
+
+**Current verification:** run [#515](https://github.com/mhussaincov92/lantern-kb/actions/runs/52710931269) was running after the evaluator regression-test commit. At the time of this entry, all nine provider jobs had passed; the Windows offline regression and native ARM64 packaging job were still in progress. The complete V2 RapidOCR and actual-app R01–R32 benchmark remains the next decisive acceptance gate. Priority 7 (a default-on local OCR product rollout) remains separate and is not marked complete by this benchmark work.
