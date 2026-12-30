@@ -191,7 +191,7 @@ class OcrReadingOrderTests(unittest.TestCase):
         )
         panel_lines = (
             (
-                ("01.", "We would like our pupils to report a"),
+                ("01.", "Pupils report path hazards"),
                 ("", "blocked path to the nearest"),
                 ("", "marshal. Use route code P-04 for"),
                 ("", "the east gate and P-09 for the"),
@@ -211,7 +211,7 @@ class OcrReadingOrderTests(unittest.TestCase):
             (
                 ("01.", "We would like our families to check"),
                 ("", "the weekly notice before travelling"),
-                ("", "The Tuesday collection time is"),
+                ("", "Collection is at 15:05"),
                 ("", "15:05, not 15:50."),
                 ("02.", "Please use family code FAM-205"),
                 ("", "when requesting the alternate"),

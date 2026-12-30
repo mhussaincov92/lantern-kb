@@ -339,14 +339,27 @@ def _ordered_ocr_text(texts, scores, boxes, image_size=None):
 
     ordered = []
     mode = "rows"
+    median_characters = sorted(
+        item["characters"] for item in records
+    )[len(records) // 2]
     column_major = (
         2 <= len(column_groups) <= 3
         and all(len(group) >= 5 for group in column_groups)
         # The real policy matrix contains short numbered/identifier lines. A
         # 24-character median wrongly rejects those genuine columns even when
         # geometry clearly shows three tall, independent panels.
-        and sorted(item["characters"] for item in records)[len(records) // 2] >= 12
+        and median_characters >= 12
     )
+    if len(column_groups) > 1:
+        _LOGGER.info(
+            "OCR reading-order geometry: boxes=%d groups=%d group_sizes=%s "
+            "median_chars=%d column_major=%s",
+            len(records),
+            len(column_groups),
+            tuple(len(group) for group in column_groups),
+            median_characters,
+            column_major,
+        )
     if column_major:
         mode = "columns"
         for group in column_groups:
