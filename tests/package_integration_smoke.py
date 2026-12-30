@@ -468,6 +468,9 @@ def hard_stop_packaged_reindex_smoke(
             process.kill()
         process.wait(timeout=15)
         process = None
+        # The document's extracted text is already committed to SQLite. Remove
+        # the original source before restart so recovery must use stored text.
+        interrupted_path.unlink()
         EmbeddingHandler.release_request.set()
         reindex_thread.join(timeout=10)
         if reindex_thread.is_alive():
@@ -620,7 +623,7 @@ def hard_stop_packaged_reindex_smoke(
         print("PASS: froze Windows EXE was forcibly stopped between committed embedding batches")
         print("PASS: SQLite WAL recovery retained the previous live chunks and FTS index")
         print("PASS: packaged restart removed only abandoned candidate rows")
-        print("PASS: packaged /reindex recovered the interrupted document from stored/source content")
+        print("PASS: packaged /reindex recovered the interrupted document from SQLite after source deletion")
     finally:
         EmbeddingHandler.release_request.set()
         EmbeddingHandler.block_request_number = None
