@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/native-pipeline-adapters
+      - feature/ollama-embedding-batching
     paths-ignore:
       - "*.md"
       - "**/*.md"
@@ -67,12 +68,37 @@ jobs:
           uv run python -m unittest discover -s tests -p "test_pdf_ocr_runtime.py" -v
           uv run python -m unittest discover -s tests -p "test_ocr_model_bundle.py" -v
 
+      - name: Run focused embedding batch regressions
+        run: uv run python -m unittest discover -s tests -p "test_embedding_batching.py" -v
+
       - name: Run offline regression tests
         run: uv run python -m unittest discover -s tests -v
 
 
+  embedding-batch-regressions:
+    name: Embedding batch regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run bounded native embedding batch tests
+        run: uv run python -m unittest discover -s tests -p "test_embedding_batching.py" -v
+
+
   provider-combination-matrix:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.ref == 'refs/heads/feature/ollama-embedding-batching' || github.event_name == 'workflow_dispatch'
     name: Provider pairwise (${{ matrix.case_id }})
     runs-on: ubuntu-latest
     strategy:
@@ -171,9 +197,9 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.ref == 'refs/heads/feature/ollama-embedding-batching' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
-    needs: [windows-tests, provider-combination-matrix]
+    needs: [windows-tests, provider-combination-matrix, embedding-batch-regressions]
     steps:
       - name: Check out repository
         uses: actions/checkout@v7

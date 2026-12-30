@@ -192,6 +192,7 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "retry_backoff_seconds": 1.0,
         "embedding_commit_batch_size": 4,
+        "embedding_request_batch_size": 4,
         "hybrid": {
             "enabled": False,
             "semantic_candidate_k": 30,
@@ -1607,16 +1608,41 @@ def _validated_image_integer(name: str, default: int, minimum: int, maximum: int
     return value
 
 
+MAX_EMBEDDING_REQUEST_BATCH_SIZE = 8
+
 IMAGE_MAX_PER_REQUEST = _validated_image_integer("max_per_request", 3, 1, 8)
 IMAGE_MAX_TOTAL_BYTES = _validated_image_integer(
     "max_total_bytes", 6 * 1024 * 1024, 1024, 16 * 1024 * 1024
 )
+def _validated_embedding_request_batch_size(value: int) -> int:
+    """Bound the number of texts retained in one native embedding request."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= MAX_EMBEDDING_REQUEST_BATCH_SIZE
+    ):
+        raise RuntimeError(
+            "retrieval.embedding_request_batch_size must be an integer "
+            f"between 1 and {MAX_EMBEDDING_REQUEST_BATCH_SIZE}."
+        )
+    return value
+
+
 EMBED_COMMIT_BATCH_SIZE = max(
     1,
     _setting(
         "retrieval", "embedding_commit_batch_size",
         "EMBED_COMMIT_BATCH_SIZE", 4, int
     ),
+)
+EMBEDDING_REQUEST_BATCH_SIZE = _validated_embedding_request_batch_size(
+    _setting(
+        "retrieval",
+        "embedding_request_batch_size",
+        "LANTERN_KB_EMBEDDING_REQUEST_BATCH_SIZE",
+        4,
+        int,
+    )
 )
 OLLAMA_CONNECT_TIMEOUT = max(
     0.1, _setting("timeouts", "connect_seconds", "OLLAMA_CONNECT_TIMEOUT", 10, float)
@@ -4475,12 +4501,21 @@ def build_document_chunk_specs(
 
 MAX_EMBEDDING_DIMENSION = 16_384
 MAX_EMBEDDING_RESPONSE_BYTES = 1 * 1024 * 1024
+MAX_EMBEDDING_BATCH_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_MODEL_LIST_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_NONSTREAM_CHAT_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-def _validate_embedding_response_headers(headers) -> None:
+def _validate_embedding_response_headers(
+    headers, max_response_bytes: int = MAX_EMBEDDING_RESPONSE_BYTES
+) -> None:
     """Reject compressed or oversized embedding responses before reading them."""
+    if (
+        isinstance(max_response_bytes, bool)
+        or not isinstance(max_response_bytes, int)
+        or max_response_bytes < 1
+    ):
+        raise ValueError("Embedding response byte limit must be a positive integer.")
     encoding = str(headers.get("Content-Encoding", "identity")).strip().lower()
     if encoding not in {"", "identity"}:
         raise ValueError(
@@ -4493,28 +4528,20 @@ def _validate_embedding_response_headers(headers) -> None:
             length = int(declared_length)
         except (TypeError, ValueError) as exc:
             raise ValueError("Embedding response has an invalid Content-Length.") from exc
-        if length < 0 or length > MAX_EMBEDDING_RESPONSE_BYTES:
+        if length < 0 or length > max_response_bytes:
             raise ValueError(
-                f"Embedding response exceeds the {MAX_EMBEDDING_RESPONSE_BYTES}-byte limit."
+                f"Embedding response exceeds the {max_response_bytes}-byte limit."
             )
 
 
-def _embedding_vector_from_payload(
-    payload, adapter: embedding_adapters.EmbeddingAdapter | None = None
-) -> np.ndarray:
-    """Extract and validate a vector through the configured pipeline adapter."""
-    payload = adapter_validation.require_json_object(
-        payload, "Embedding provider response"
-    )
-    selected_adapter = adapter or EMBEDDING_ADAPTER
-    vector = selected_adapter.extract_embedding(payload)
+def _validated_embedding_vector(vector) -> np.ndarray:
+    """Validate one provider vector and convert it to finite float32 values."""
     if not isinstance(vector, list) or not vector:
         raise ValueError("Embedding provider returned an empty or invalid vector.")
     if len(vector) > MAX_EMBEDDING_DIMENSION:
         raise ValueError(
             f"Embedding dimension exceeds the {MAX_EMBEDDING_DIMENSION}-value limit."
         )
-
     if any(
         isinstance(value, bool) or not isinstance(value, (int, float))
         for value in vector
@@ -4527,6 +4554,41 @@ def _embedding_vector_from_payload(
     if norm == 0.0 or not np.isfinite(norm):
         raise ValueError("Embedding provider returned a zero or non-finite norm vector.")
     return result
+
+
+def _embedding_vector_from_payload(
+    payload, adapter: embedding_adapters.EmbeddingAdapter | None = None
+) -> np.ndarray:
+    """Extract and validate one vector through the configured pipeline adapter."""
+    payload = adapter_validation.require_json_object(
+        payload, "Embedding provider response"
+    )
+    selected_adapter = adapter or EMBEDDING_ADAPTER
+    return _validated_embedding_vector(selected_adapter.extract_embedding(payload))
+
+
+def _embedding_vectors_from_payload(
+    payload,
+    expected_count: int,
+    adapter: embedding_adapters.EmbeddingAdapter | None = None,
+) -> list[np.ndarray]:
+    """Extract exactly one valid vector for every input, preserving input order."""
+    payload = adapter_validation.require_json_object(
+        payload, "Embedding provider batch response"
+    )
+    if (
+        isinstance(expected_count, bool)
+        or not isinstance(expected_count, int)
+        or expected_count < 1
+    ):
+        raise ValueError("Expected embedding count must be a positive integer.")
+    selected_adapter = adapter or EMBEDDING_ADAPTER
+    vectors = selected_adapter.extract_embeddings(payload, expected_count)
+    if not isinstance(vectors, list) or len(vectors) != expected_count:
+        raise ValueError(
+            f"Embedding provider returned an invalid batch; expected {expected_count} vectors."
+        )
+    return [_validated_embedding_vector(vector) for vector in vectors]
 
 
 def _read_requests_embedding_response(
@@ -4544,6 +4606,31 @@ def _read_requests_embedding_response(
             )
         body.extend(chunk)
     return _embedding_vector_from_payload(json.loads(body), adapter)
+
+
+def _read_requests_embedding_batch_response(
+    response,
+    expected_count: int,
+    adapter: embedding_adapters.EmbeddingAdapter | None = None,
+) -> list[np.ndarray]:
+    """Read a bounded native batch response and validate vector count/order."""
+    _validate_embedding_response_headers(
+        response.headers,
+        max_response_bytes=MAX_EMBEDDING_BATCH_RESPONSE_BYTES,
+    )
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=64 * 1024):
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > MAX_EMBEDDING_BATCH_RESPONSE_BYTES:
+            raise ValueError(
+                "Embedding batch response exceeds the "
+                f"{MAX_EMBEDDING_BATCH_RESPONSE_BYTES}-byte limit."
+            )
+        body.extend(chunk)
+    return _embedding_vectors_from_payload(
+        json.loads(body), expected_count, adapter
+    )
 
 
 async def _read_httpx_embedding_response(
@@ -4602,6 +4689,16 @@ def _embedding_request_payload(text: str) -> dict:
     """Build and validate one adapter-owned embedding request object."""
     payload = EMBEDDING_ADAPTER.build_payload(EMBED_MODEL, text)
     return adapter_validation.require_json_object(payload, "Embedding request")
+
+
+def _embedding_batch_request_payload(texts: list[str]) -> dict:
+    """Build and validate one adapter-owned multi-text embedding request."""
+    if not EMBEDDING_ADAPTER.supports_batch:
+        raise RuntimeError(
+            f"Embedding adapter '{EMBEDDING_ADAPTER.adapter_id}' does not support batch requests."
+        )
+    payload = EMBEDDING_ADAPTER.build_batch_payload(EMBED_MODEL, texts)
+    return adapter_validation.require_json_object(payload, "Embedding batch request")
 
 
 def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
@@ -4687,6 +4784,106 @@ def embed_text(text: str, timeout: float | None = None) -> np.ndarray:
                 session.close()
             except Exception:
                 log.exception("Failed to close an Ollama HTTP session after shutdown")
+
+
+def embed_text_batch(texts: list[str] | tuple[str, ...]) -> list[np.ndarray]:
+    """Embed a bounded group of document chunks, preserving input/result order.
+
+    Adapters without an explicit batch implementation retain the original
+    one-request-per-text behaviour. Query embeddings stay on the single-text path.
+    """
+    if not isinstance(texts, (list, tuple)) or not texts:
+        raise ValueError("Embedding batches must contain at least one text.")
+    batch = list(texts)
+    if len(batch) > EMBEDDING_REQUEST_BATCH_SIZE:
+        raise ValueError(
+            "Embedding batch contains more texts than "
+            f"retrieval.embedding_request_batch_size ({EMBEDDING_REQUEST_BATCH_SIZE})."
+        )
+    if any(not isinstance(text, str) for text in batch):
+        raise ValueError("Every embedding batch input must be a string.")
+
+    if not EMBEDDING_ADAPTER.supports_batch:
+        return [embed_text(text) for text in batch]
+
+    if not EMBEDDINGS_ENABLED:
+        raise RuntimeError("The embedding pipeline is disabled.")
+    if not EMBEDDING_INDEXING_ENABLED:
+        raise RuntimeError("Document embedding/indexing is disabled.")
+    raise_if_shutting_down()
+
+    read_timeout = DOCUMENT_EMBED_READ_TIMEOUT
+    last_exc: Exception | None = None
+    attempts = max(1, EMBED_MAX_RETRIES)
+    session = get_http_session()
+    shutdown_before_activation = False
+    with _http_sessions_lock:
+        if _shutdown_event.is_set():
+            _http_sessions.discard(session)
+            session._lantern_kb_closed = True
+            shutdown_before_activation = True
+        else:
+            _active_http_sessions.add(session)
+    if shutdown_before_activation:
+        session.close()
+        raise ServiceShuttingDown("Lantern KB is shutting down; ingestion stopped.")
+
+    try:
+        for attempt in range(1, attempts + 1):
+            raise_if_shutting_down()
+            response = None
+            try:
+                embedding_headers = {"Accept-Encoding": "identity"}
+                embedding_headers.update(
+                    EMBEDDING_ADAPTER.build_auth_headers(EMBEDDING_API_KEY)
+                )
+                response = session.post(
+                    EMBEDDING_ADAPTER.embedding_url(EMBEDDING_BASE_URL),
+                    json=_embedding_batch_request_payload(batch),
+                    headers=embedding_headers,
+                    stream=True,
+                    timeout=(OLLAMA_CONNECT_TIMEOUT, read_timeout),
+                )
+                raise_if_shutting_down()
+                response.raise_for_status()
+                return _read_requests_embedding_batch_response(
+                    response, len(batch), EMBEDDING_ADAPTER
+                )
+            except requests.RequestException as exc:
+                raise_if_shutting_down()
+                last_exc = exc
+                if attempt < attempts:
+                    sleep_for = EMBED_RETRY_BACKOFF * (2 ** (attempt - 1))
+                    log.warning(
+                        "Embedding batch attempt %d/%d failed (%s); retrying in %.1fs",
+                        attempt,
+                        attempts,
+                        exc,
+                        sleep_for,
+                    )
+                    if _shutdown_event.wait(sleep_for):
+                        raise_if_shutting_down()
+                else:
+                    raise
+            finally:
+                if response is not None:
+                    response.close()
+
+        raise RuntimeError(
+            f"Embedding batch failed after {attempts} attempts: {last_exc}"
+        )
+    finally:
+        with _http_sessions_lock:
+            _active_http_sessions.discard(session)
+            close_after_request = _shutdown_event.is_set()
+            if close_after_request:
+                _http_sessions.discard(session)
+                session._lantern_kb_closed = True
+        if close_after_request:
+            try:
+                session.close()
+            except Exception:
+                log.exception("Failed to close an Ollama HTTP session after batch shutdown")
 
 
 async def embed_text_async(
@@ -5427,54 +5624,80 @@ def _ensure_document_chunks(
         generated_rows.clear()
         reused_numbers.clear()
 
+    # Request batches are independent of SQLite staging commit batches.
+    request_batch_size = (
+        EMBEDDING_REQUEST_BATCH_SIZE if EMBEDDING_ADAPTER.supports_batch else 1
+    )
+    pending_embeddings: list[tuple[int, ChunkSpec, str]] = []
+
+    def flush_embedding_batch() -> None:
+        nonlocal dim_ref, written
+        if not pending_embeddings:
+            return
+        pending = tuple(pending_embeddings)
+        vectors = embed_text_batch([item[2] for item in pending])
+        if not isinstance(vectors, (list, tuple)) or len(vectors) != len(pending):
+            actual_count = len(vectors) if isinstance(vectors, (list, tuple)) else "invalid"
+            raise ValueError(
+                f"Embedding batch returned {actual_count} vectors for {len(pending)} requested chunks."
+            )
+
+        for (number, spec, _passage_text), raw_vector in zip(pending, vectors):
+            vector = np.asarray(raw_vector, dtype="<f4")
+            if vector.ndim != 1 or vector.size <= 0:
+                raise ValueError(
+                    f"Embedding provider returned an invalid vector for doc={document_id}, "
+                    f"chunk={number}."
+                )
+            if dim_ref is None:
+                dim_ref = int(vector.shape[0])
+            elif vector.shape[0] != dim_ref:
+                raise ValueError(
+                    f"Embedding dimension mismatch: expected {dim_ref}, "
+                    f"received {vector.shape[0]} for doc={document_id}, chunk={number}"
+                )
+            if decode_and_normalize_blob(
+                vector.tobytes(), dim_ref, f"candidate-{number}", document_id
+            ) is None:
+                raise ValueError(
+                    f"Embedding provider returned a zero or non-finite vector "
+                    f"for doc={document_id}, chunk={number}."
+                )
+            generated_rows.append(
+                (
+                    build_id,
+                    document_id,
+                    number,
+                    spec.start_offset,
+                    spec.end_offset,
+                    spec.chunk_context,
+                    spec.chunk_layout_version,
+                    vector.tobytes(),
+                    model_name,
+                )
+            )
+            written += 1
+            if len(generated_rows) + len(reused_numbers) >= stage_batch_size:
+                flush_stage_batch()
+
+        pending_embeddings.clear()
+
     try:
         for number, spec in enumerate(specs, start=1):
             raise_if_shutting_down()
             if matches_existing(number, spec):
                 reused_numbers.append(number)
             else:
-                passage_text = spec.materialize(extracted_text)
-                vector = np.asarray(
-                    embed_text(passage_text),
-                    dtype="<f4",
+                pending_embeddings.append(
+                    (number, spec, spec.materialize(extracted_text))
                 )
-                if vector.ndim != 1 or vector.size <= 0:
-                    raise ValueError(
-                        f"Embedding provider returned an invalid vector for doc={document_id}, "
-                        f"chunk={number}."
-                    )
-                if dim_ref is None:
-                    dim_ref = int(vector.shape[0])
-                elif vector.shape[0] != dim_ref:
-                    raise ValueError(
-                        f"Embedding dimension mismatch: expected {dim_ref}, "
-                        f"received {vector.shape[0]} for doc={document_id}, chunk={number}"
-                    )
-                if decode_and_normalize_blob(
-                    vector.tobytes(), dim_ref, f"candidate-{number}", document_id
-                ) is None:
-                    raise ValueError(
-                        f"Embedding provider returned a zero or non-finite vector "
-                        f"for doc={document_id}, chunk={number}."
-                    )
-                generated_rows.append(
-                    (
-                        build_id,
-                        document_id,
-                        number,
-                        spec.start_offset,
-                        spec.end_offset,
-                        spec.chunk_context,
-                        spec.chunk_layout_version,
-                        vector.tobytes(),
-                        model_name,
-                    )
-                )
-                written += 1
+                if len(pending_embeddings) >= request_batch_size:
+                    flush_embedding_batch()
 
             if len(generated_rows) + len(reused_numbers) >= stage_batch_size:
                 flush_stage_batch()
 
+        flush_embedding_batch()
         flush_stage_batch()
 
         staged = db.execute(

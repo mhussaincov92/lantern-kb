@@ -7,11 +7,23 @@ from typing import Any
 
 
 class EmbeddingAdapter:
-    """Translate one text-embedding request and response for a provider."""
+    """Translate single-text and optional batched embedding requests.
+
+    Existing adapters remain single-input by default. A provider opts into
+    batching by implementing both batch methods below.
+    """
 
     adapter_id = "base"
     display_name = "Base embedding adapter"
     embedding_path = ""
+
+    @property
+    def supports_batch(self) -> bool:
+        """Whether this concrete adapter implements the complete batch contract."""
+        return (
+            type(self).build_batch_payload is not EmbeddingAdapter.build_batch_payload
+            and type(self).extract_embeddings is not EmbeddingAdapter.extract_embeddings
+        )
 
     @staticmethod
     def _endpoint_url(base_url: str, path: str) -> str:
@@ -32,6 +44,18 @@ class EmbeddingAdapter:
         raise NotImplementedError
 
     def extract_embedding(self, payload: Mapping[str, Any]) -> list[float]:
+        raise NotImplementedError
+
+    def build_batch_payload(
+        self, model: str, texts: list[str]
+    ) -> dict[str, Any]:
+        """Build one request for multiple inputs when the provider supports it."""
+        raise NotImplementedError
+
+    def extract_embeddings(
+        self, payload: Mapping[str, Any], expected_count: int
+    ) -> list[list[float]]:
+        """Return one vector per input, in the same order as the request."""
         raise NotImplementedError
 
     def build_auth_headers(self, api_key: str) -> dict[str, str]:

@@ -43,7 +43,8 @@
     "top_k": 5,
     "embedding_retries": 3,
     "retry_backoff_seconds": 1,
-    "embedding_commit_batch_size": 4
+    "embedding_commit_batch_size": 4,
+    "embedding_request_batch_size": 4
   },
   "timeouts": {
     "connect_seconds": 10,

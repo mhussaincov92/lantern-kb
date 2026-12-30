@@ -161,6 +161,14 @@ The embedding switches are independent:
 - `embeddings.query_enabled` — when off, semantic query embeddings are not requested. If hybrid lexical retrieval is enabled, it can still supply text-only search results.
 - `retrieval.enabled` — when off, the chat service bypasses knowledge retrieval entirely. Document ingestion and the ordinary chat API remain available.
 
+### Native Ollama embedding batches
+
+The `ollama_native` adapter supports Ollama's `/api/embed` list-input mode. When this adapter is selected, LanternKB can send a small, bounded list of chunk texts in one HTTP request and validates that exactly one vector is returned for each input, in input order.
+
+Set `retrieval.embedding_request_batch_size` to a value from 1 to 8 (default 4). This controls texts per provider request. It is deliberately separate from `retrieval.embedding_commit_batch_size`, which still controls how many candidate chunk rows are written to SQLite staging in one transaction. The database staging and final atomic chunk replacement are unchanged.
+
+Only adapters that explicitly implement the optional batch contract use a multi-input request. The default `ollama_legacy` adapter and other single-input adapters continue making one request per text. To opt in to native Ollama batching, select `embeddings.adapter: "ollama_native"`. Query embeddings continue using the existing single-text path. Batching reuses the configured embedding model and endpoint; it does not create a second copy of the model. Batch responses remain subject to strict size, vector-count, numeric, finite-value, and dimension checks.
+
 Environment overrides are `LANTERN_KB_EMBEDDINGS_ENABLED`, `LANTERN_KB_EMBEDDING_INDEXING_ENABLED`, `LANTERN_KB_EMBEDDING_QUERY_ENABLED`, `LANTERN_KB_EMBEDDING_ADAPTER`, `LANTERN_KB_EMBEDDING_BASE_URL`, `LANTERN_KB_EMBEDDING_MODEL`, and `LANTERN_KB_RETRIEVAL_ENABLED`. The `retrieval.hybrid.enabled` setting continues to control the separate lexical/hybrid index. Changes require a service restart.
 
 New embedding backends can be added independently by implementing `EmbeddingAdapter` in `embedding_adapters/base.py` and registering an instance through `embedding_adapters.register_adapter()`. Chat adapters and embedding adapters have separate registries: adding or disabling one does not force a matching adapter to be installed for the other pipeline. All four pipeline registries use the shared `adapter_contracts.py` lifecycle: built-ins are constructed through the same no-argument initialisation and validation path as extension adapters, and registration applies consistent ID, metadata, duplicate, and explicit-replacement rules. Each pipeline still validates its own required protocol hooks and endpoint paths.
