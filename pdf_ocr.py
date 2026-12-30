@@ -432,7 +432,10 @@ def _ordered_ocr_text(texts, scores, boxes, image_size=None):
     original_indices = list(range(len(records)))
     adjustment = None
     if ordered_indices != original_indices and len(column_groups) > 1:
-        adjustment = f"reading_order_{mode}_{len(column_groups)}"
+        reported_group_count = (
+            len(reading_columns) if mode == "columns" else len(column_groups)
+        )
+        adjustment = f"reading_order_{mode}_{reported_group_count}"
 
     ordered_texts = [item["text"] for item in ordered]
     ordered_scores = [
