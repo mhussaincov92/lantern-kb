@@ -183,6 +183,105 @@ class OcrReadingOrderTests(unittest.TestCase):
         self.assertEqual(ordered, expected)
         self.assertEqual(adjustment, "reading_order_columns_3")
 
+    def test_short_numbered_policy_panels_are_read_one_column_at_a_time(self):
+        columns = (
+            (79, 105),
+            (364, 390),
+            (650, 676),
+        )
+        panel_lines = (
+            (
+                ("01.", "We would like our pupils to report a"),
+                ("", "blocked path to the nearest"),
+                ("", "marshal. Use route code P-04 for"),
+                ("", "the east gate and P-09 for the"),
+                ("", "nursery lane."),
+                ("02.", "Children should wait inside the"),
+                ("", "marked yellow box, not beside the"),
+                ("", "delivery bay. The safe waiting point"),
+                ("", "opens at 08:05 and closes at 08:55."),
+                ("03.", "If an alarm sounds, follow the green"),
+                ("", "arrows to Assembly Point 3. Do not"),
+                ("", "return to the classroom for bags or"),
+                ("", "coats."),
+                ("04.", "A pupil who needs a quiet route"),
+                ("", "may use Corridor Q, provided a"),
+                ("", "member of staff is present."),
+            ),
+            (
+                ("01.", "We would like our families to check"),
+                ("", "the weekly notice before travelling"),
+                ("", "The Tuesday collection time is"),
+                ("", "15:05, not 15:50."),
+                ("02.", "Please use family code FAM-205"),
+                ("", "when requesting the alternate"),
+                ("", "collection point. Code FAM-250"),
+                ("", "belongs to a different household"),
+                ("", "record."),
+                ("03.", "A late collection after 16:30 is"),
+                ("", "logged against record LATE-16-30."),
+                ("", "The office must record who"),
+                ("", "collected the pupil and the time."),
+                ("04.", "Contact the transport desk on"),
+                ("", "extension 214 if the marked bus"),
+                ("", "stop is inaccessible."),
+            ),
+            (
+                ("01.", "We would like our staff to complete"),
+                ("", "the access checklist before the first"),
+                ("", "lesson. Form ACC-07 must be"),
+                ("", "signed by the site lead."),
+                ("02.", "Governors should review the"),
+                ("", "incident trend for October and"),
+                ("", "November; a count of 09 must not"),
+                ("", "be read as 90."),
+                ("03.", "The maintenance contractor arrives."),
+                ("", "at 09:15 and must leave by 09:25."),
+                ("", "Permit code PER-004 uses a capital"),
+                ("", "O in its final position. Permit"),
+                ("", "PER-004 is the separate calibration"),
+                ("", "record."),
+                ("04.", "Keep the upper gate locked when"),
+                ("", "the site is unattended. Record any"),
+                ("", "exception in register R-27-11."),
+            ),
+        )
+
+        expected = []
+        records = []
+        y = 30
+        for panel_index, panel in enumerate(panel_lines):
+            marker_left, body_left = columns[panel_index]
+            expected_column = []
+            for marker, line in panel:
+                if marker:
+                    expected_column.append(marker)
+                    records.append((y, marker_left, marker))
+                expected_column.append(line)
+                records.append((y, body_left, line))
+                y += 18
+            expected.extend(expected_column)
+            y = 30
+
+        # The recogniser returns boxes in visual row order, interleaving all
+        # three panels. The expected result is each complete panel in turn.
+        records.sort(key=lambda item: (item[0], item[1]))
+        texts = [item[2] for item in records]
+        boxes = [self._box(item[1], item[0], width=210, height=15) for item in records]
+        scores = [0.93] * len(texts)
+
+        median_characters = sorted(
+            sum(character.isalnum() for character in value) for value in texts
+        )[len(texts) // 2]
+        self.assertLess(median_characters, 24)
+
+        ordered, _ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (900, 1287)
+        )
+
+        self.assertEqual(ordered, expected)
+        self.assertEqual(adjustment, "reading_order_columns_3")
+
     def test_dense_table_is_grouped_into_rows_before_left_to_right_sort(self):
         columns = (20, 180, 340, 500)
         texts = []
