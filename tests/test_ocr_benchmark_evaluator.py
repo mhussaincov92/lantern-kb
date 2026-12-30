@@ -53,6 +53,35 @@ class OcrBenchmarkEvaluatorTests(unittest.TestCase):
         self.assertIn("A-1", pages[2])
         self.assertIn("06:45", pages[2])
 
+    def test_continued_table_rows_are_attributed_to_their_source_pages(self):
+        result = extraction.ExtractionResult(
+            blocks=(
+                extraction.TableBlock(
+                    rows=(
+                        ("A-1", "Page one value"),
+                        ("B-2", "Page two value"),
+                    ),
+                    headers=("Record", "Value"),
+                    header_source="repeated native table header",
+                    header_rows=(("Record", "Value"),),
+                    page_number=1,
+                    location="PDF pages 1-2, continued table",
+                    source_pages=(1, 2),
+                    row_page_numbers=(1, 2),
+                ),
+            )
+        )
+
+        pages = _page_texts(result, 2)
+        self.assertIn("A-1", pages[1])
+        self.assertIn("Page one value", pages[1])
+        self.assertNotIn("B-2", pages[1])
+        self.assertNotIn("Page two value", pages[1])
+        self.assertIn("B-2", pages[2])
+        self.assertIn("Page two value", pages[2])
+        self.assertNotIn("A-1", pages[2])
+        self.assertNotIn("Page one value", pages[2])
+
     def test_error_rates_ignore_case_and_whitespace_but_keep_token_errors(self):
         cer, wer = _error_rates(
             "PMP-1O   -0.08 kPa",
