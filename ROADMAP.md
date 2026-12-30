@@ -1612,3 +1612,28 @@ Page 4 now reads each of its three audience panels completely before moving to t
 **Overall V2 comparison:** CER improved from 50.22% to **42.47%**; WER from 62.32% to **51.52%**. Required markers remain 225/239, critical pairs 36/41 and routes 32/32. SQLite FTS5 strict answer+page top-five improved from 20/32 to 21/32; expected page top-five remains 32/32. The reported full-corpus reindex time was 40.043 seconds in #527 versus 70.25 seconds in #518; treat this as an observed run-to-run difference, not a claimed concurrency or algorithmic speedup.
 
 **Next OCR work:** preserve this accepted detached-group rule and its geometry diagnostics. Investigate the two remaining confusable identifiers separately, with page-specific deterministic fixtures and no global DPI/model changes or page-number-specific heuristics. No PDF adapter interfaces or native table extraction code were changed; no merge or release has been made.
+
+### 2026-12-30 — hard-stop chunk-rebuild recovery validation
+
+Added \`test_hard_process_exit_during_chunk_rebuild_recovers_previous_generation\`
+on \`reliability/hard-stop-reindex-recovery\`. It terminates a child process with
+\`os._exit\` after a candidate chunk batch has been committed by the real
+chunk-rebuild coordinator. The test verifies SQLite integrity after the
+process dies, preserves the previous live chunk generation, confirms startup
+removes abandoned staging rows without deleting authoritative chunks, and
+successfully rebuilds from canonical text held in SQLite when the source folder
+is unavailable.
+
+Actions run [#530](https://github.com/mhussaincov92/lantern-kb/actions/runs/52858283544)
+passed 521/521 Windows tests, all 9 provider-pairwise cases, x64 packaged
+ingestion/restart/backup/restore/upgrade-preservation checks, native Windows
+ARM64 packaged OCR smoke, and the full 32-page V2 benchmark.
+
+**Scope boundary:** this proves hard-stop recovery between committed candidate
+batches in the source-mode coordinator. It does not claim that a forced kill
+of the frozen executable during the final live-chunk/FTS transaction has
+already been exercised. The existing packaged test continues to validate
+graceful active-reindex shutdown and restore from a verified backup. Keep the
+remaining hard-stop transaction test visible as a separate release-hardening
+item. No live Acer data was accessed; no merge or release was made.
+
