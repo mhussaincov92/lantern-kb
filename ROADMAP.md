@@ -1589,3 +1589,26 @@ No global DPI/model changes, no page-number-specific rules, no adapter-interface
 **Current follow-up under test:** commit [`0e0dd3f`](https://github.com/mhussaincov92/lantern-kb/commit/0e0dd3f4577117af3da27d64e850a8c381ae5fb3) changes the classifier to recognise two or three substantial groups (at least five boxes each) while tolerating at most two detached groups smaller than five boxes. Each detached group is assigned to its nearest substantial column and sorted vertically within that column. Dense layouts with many substantial groups (such as page 30) remain on row-major ordering. The extraction profile is now OCR revision 5 so indexed PDFs are reprocessed.
 
 A deterministic regression, `test_three_columns_tolerate_one_detached_ocr_fragment`, represents three substantial columns plus a detached short marker. Actions run #525/#526 are the validation gates; **do not claim a V2 accuracy improvement until the next packaged 32-page report shows the actual page 3/4 outputs and confirms page 30 stays row-oriented.**
+
+### 2026-12-30 — V2 acceptance of detached-fragment column ordering (run #527)
+
+**Status: packaged V2 accuracy improvement verified.** Actions [#527](https://github.com/mhussaincov92/lantern-kb/actions/runs/52762828688) passed the 520/520 Windows offline suite, 9/9 provider combinations, native Windows ARM64 OCR executable build/smoke, and the x64 packaged PDF/DOCX ingestion/restart, OCR smoke, Parkgate native PDF and updater-preservation gates. The full V2 benchmark and evidence upload also completed successfully.
+
+The count-only geometry diagnostics confirm the intended page classification:
+- Page 3: 43 boxes; raw left-edge groups `17, 13, 12, 1`; three substantial groups and one detached singleton; `column_major=True`; final correction `reading_order_columns_3`.
+- Page 4: 58 boxes; raw groups `22, 17, 18, 1`; three substantial groups and one detached singleton; `column_major=True`; final correction `reading_order_columns_3`.
+- Page 30: 196 boxes; 11 raw groups, ten substantial table-column groups plus one singleton; `column_major=False`. It correctly retains row-major table ordering.
+
+**Per-page accuracy comparison with run #518:**
+
+| Page | #518 CER / WER | #527 CER / WER | #518 markers / critical | #527 markers / critical |
+|---|---:|---:|---:|---:|
+| 3 | 75.45% / 88.76% | **21.93% / 23.60%** | 6/7 · 0/1 | 6/7 · 0/1 |
+| 4 | 81.72% / 100.71% | **17.97% / 19.29%** | 9/9 · 3/3 | 9/9 · 3/3 |
+| 30 | 187.18% / 227.19% | 187.18% / 227.19% | 6/7 · 2/2 | 6/7 · 2/2 |
+
+Page 4 now reads each of its three audience panels completely before moving to the next and retains every required marker and critical pair. Page 3 now reads its substantial text regions in column order and its CER/WER improve sharply, but the required `06-I8` marker is still recognised as `06-18`; its one critical pair therefore remains unresolved. Page 30's row-oriented table remains stable, but `AC-0030` is still recognised as `ADC-030`. Treat the two remaining issues as glyph/identifier recognition work, not reading-order defects.
+
+**Overall V2 comparison:** CER improved from 50.22% to **42.47%**; WER from 62.32% to **51.52%**. Required markers remain 225/239, critical pairs 36/41 and routes 32/32. SQLite FTS5 strict answer+page top-five improved from 20/32 to 21/32; expected page top-five remains 32/32. The reported full-corpus reindex time was 40.043 seconds in #527 versus 70.25 seconds in #518; treat this as an observed run-to-run difference, not a claimed concurrency or algorithmic speedup.
+
+**Next OCR work:** preserve this accepted detached-group rule and its geometry diagnostics. Investigate the two remaining confusable identifiers separately, with page-specific deterministic fixtures and no global DPI/model changes or page-number-specific heuristics. No PDF adapter interfaces or native table extraction code were changed; no merge or release has been made.
