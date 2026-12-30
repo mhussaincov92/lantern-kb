@@ -191,7 +191,7 @@ class OcrReadingOrderTests(unittest.TestCase):
         )
         panel_lines = (
             (
-                ("01.", "Pupils report path hazards"),
+                ("01.", "Report path hazards"),
                 ("", "blocked path to the nearest"),
                 ("", "marshal. Use route code P-04 for"),
                 ("", "the east gate and P-09 for the"),
@@ -209,8 +209,8 @@ class OcrReadingOrderTests(unittest.TestCase):
                 ("", "member of staff is present."),
             ),
             (
-                ("01.", "We would like our families to check"),
-                ("", "the weekly notice before travelling"),
+                ("01.", "Check the family notice"),
+                ("", "Read the weekly notice"),
                 ("", "Collection is at 15:05"),
                 ("", "15:05, not 15:50."),
                 ("02.", "Please use family code FAM-205"),
@@ -231,7 +231,7 @@ class OcrReadingOrderTests(unittest.TestCase):
                 ("", "the access checklist before the first"),
                 ("", "lesson. Form ACC-07 must be"),
                 ("", "signed by the site lead."),
-                ("02.", "Governors should review the"),
+                ("02.", "Review the governor log"),
                 ("", "incident trend for October and"),
                 ("", "November; a count of 09 must not"),
                 ("", "be read as 90."),
@@ -241,7 +241,7 @@ class OcrReadingOrderTests(unittest.TestCase):
                 ("", "O in its final position. Permit"),
                 ("", "PER-004 is the separate calibration"),
                 ("", "record."),
-                ("04.", "Keep the upper gate locked when"),
+                ("04.", "Lock the upper gate"),
                 ("", "the site is unattended. Record any"),
                 ("", "exception in register R-27-11."),
             ),
