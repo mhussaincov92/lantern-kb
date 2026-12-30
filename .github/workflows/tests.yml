@@ -236,3 +236,25 @@ jobs:
             dist/THIRD_PARTY_NOTICES.md
           if-no-files-found: error
           retention-days: 2
+      - name: Run full V2 RapidOCR baseline when fixture is available
+        id: v2_ocr_benchmark
+        if: ${{ hashFiles('tests/fixtures/ocr-v2/LanternKB_OCR_Torture_Test_v2.pdf') != '' }}
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP "lanternkb-ocr-v2-benchmark-report"
+          New-Item -ItemType Directory -Force -Path $report | Out-Null
+          uv run python tests/package_ocr_benchmark.py `
+            --exe dist/LanternKB.exe `
+            --pdf tests/fixtures/ocr-v2/LanternKB_OCR_Torture_Test_v2.pdf `
+            --ground-truth tests/fixtures/ocr-v2/GROUND_TRUTH.txt `
+            --answer-key tests/fixtures/ocr-v2/ANSWER_KEY.json `
+            --output-dir $report
+
+      - name: Upload V2 full-corpus benchmark evidence
+        if: ${{ always() && steps.v2_ocr_benchmark.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: LanternKB-OCR-V2-Benchmark
+          path: ${{ runner.temp }}/lanternkb-ocr-v2-benchmark-report
+          if-no-files-found: error
+          retention-days: 7

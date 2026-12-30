@@ -1,0 +1,63 @@
+import json
+import unittest
+from pathlib import Path
+
+from package_ocr_benchmark import (
+    extract_page_text,
+    levenshtein_distance,
+    normalise_whitespace,
+    parse_ground_truth,
+    parse_ground_truth_text,
+    score_text,
+)
+
+
+class BenchmarkScoringTests(unittest.TestCase):
+    def test_levenshtein_distance(self):
+        self.assertEqual(levenshtein_distance("kitten", "sitting"), 3)
+        self.assertEqual(levenshtein_distance("", "abc"), 3)
+        self.assertEqual(levenshtein_distance("same", "same"), 0)
+
+    def test_normalisation_preserves_identifier_punctuation(self):
+        self.assertEqual(normalise_whitespace(" VP-1O\n  Gate 4 "), "vp-1o gate 4")
+        result = score_text("VP-1O", "VP-10")
+        self.assertEqual(result["char_errors"], 1)
+        self.assertAlmostEqual(result["cer"], 0.2)
+
+    def test_word_error_rate_uses_tokens(self):
+        result = score_text("Gate 4 not Gate 9", "Gate 4 not Gate 8")
+        self.assertEqual(result["word_errors"], 1)
+        self.assertAlmostEqual(result["wer"], 0.2)
+
+    def test_page_spans_slice_canonical_text(self):
+        text = "FIRST PAGESECOND PAGE"
+        pages = extract_page_text(text, [
+            {"page_number": 1, "start_offset": 0, "end_offset": 10},
+            {"page_number": 2, "start_offset": 10, "end_offset": len(text)},
+        ])
+        self.assertEqual(pages, {1: "FIRST PAGE", 2: "SECOND PAGE"})
+
+    def test_ground_truth_page_sections(self):
+        source = (
+            "Preamble\n==========\nPAGE 01 - native\n==========\n"
+            "first page text\n==========\nPAGE 02 - scan\n==========\n"
+            "second page text"
+        )
+        self.assertEqual(parse_ground_truth_text(source), {
+            1: "first page text", 2: "second page text"
+        })
+
+    def test_committed_v2_evaluator_fixtures_are_complete(self):
+        fixture_dir = Path(__file__).parent / "fixtures" / "ocr-v2"
+        ground_truth = parse_ground_truth(fixture_dir / "GROUND_TRUTH.txt")
+        answer_key = json.loads(
+            (fixture_dir / "ANSWER_KEY.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(sorted(ground_truth), list(range(1, 33)))
+        self.assertEqual(answer_key["page_count"], 32)
+        self.assertEqual(len(answer_key["pages"]), 32)
+        self.assertEqual(len(answer_key["retrieval_tests"]), 32)
+
+
+if __name__ == "__main__":
+    unittest.main()
