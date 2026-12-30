@@ -75,3 +75,29 @@ the PyInstaller build is tested independently of the public Parkgate URLs.
 - Keep missing-source and failed-ingestion tests focused on the preservation invariant: already imported knowledge must remain available.
 - Report Python unit tests, provider matrix jobs and packaged-executable gates separately. Do not infer a package pass from green unit tests.
 - Do not rerun or dispatch GitHub Actions merely to gather another result without the repository owner's explicit instruction.
+
+## Hard-stop recovery coverage
+
+The test \`test_hard_process_exit_during_chunk_rebuild_recovers_previous_generation\`
+runs the real chunk-rebuild coordinator in a child process and terminates it
+with \`os._exit\` after a candidate batch has been committed. This bypasses
+Python cleanup handlers and exercises SQLite/WAL recovery after an abrupt
+process death. The parent verifies database integrity, that the previous live
+chunk generation remains intact, that startup removes only abandoned staging
+rows, and that re-indexing can reconstruct chunks from the canonical text in
+SQLite when the original source is unavailable.
+
+The test uses a disposable temporary database. It does not terminate the
+running service or touch a user database. This is source-mode coordinator
+coverage; the packaged-executable integration test separately covers graceful
+active-reindex shutdown, restart, SQLite integrity, and backup/restore. A
+forced termination of the frozen executable during its final live-chunk/FTS
+swap remains a distinct release-hardening test, not a claim made by this test.
+
+**Verified evidence:** Actions run
+[#530](https://github.com/mhussaincov92/lantern-kb/actions/runs/52858283544)
+passed 521/521 Windows Python tests, all 9 provider-pairwise cases, the x64
+one-file package and ingestion/restart/backup/updater checks, native Windows
+ARM64 one-file build and OCR smoke, and the full 32-page packaged OCR V2
+benchmark.
+
