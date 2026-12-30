@@ -156,12 +156,13 @@ def _table_page_segments(
     table,
     block_start: int,
     block_end: int,
+    number: int = 1,
 ) -> list[tuple[int, int, int]]:
     """Map canonical table-prefix/row/suffix ranges back to source pages."""
     import structured_extraction
 
     canonical, prefix, row_spans, suffix = (
-        structured_extraction.serialize_table_for_chunking(table, 1)
+        structured_extraction.serialize_table_for_chunking(table, number)
     )
     first_page = (
         int(table.page_number)
@@ -307,11 +308,23 @@ def _chunk_pages(
 ) -> list[int]:
     rows = db.execute(
         """
-        SELECT block_type, page_number, start_offset, end_offset, block_json
-        FROM source_blocks
-        WHERE source_path = ?
-          AND end_offset > ? AND start_offset < ?
-        ORDER BY block_index
+        SELECT
+            sb.block_type,
+            sb.page_number,
+            sb.start_offset,
+            sb.end_offset,
+            sb.block_json,
+            (
+                SELECT COUNT(*)
+                FROM source_blocks AS prior
+                WHERE prior.source_path = sb.source_path
+                  AND prior.block_index <= sb.block_index
+                  AND prior.block_type = 'table'
+            ) AS table_number
+        FROM source_blocks AS sb
+        WHERE sb.source_path = ?
+          AND sb.end_offset > ? AND sb.start_offset < ?
+        ORDER BY sb.block_index
         """,
         (source_path, start_offset, end_offset),
     ).fetchall()
@@ -322,7 +335,10 @@ def _chunk_pages(
             payload = json.loads(row["block_json"] or "{}")
             table = _table_from_block_payload(payload)
             segments = _table_page_segments(
-                table, int(row["start_offset"]), int(row["end_offset"])
+                table,
+                int(row["start_offset"]),
+                int(row["end_offset"]),
+                int(row["table_number"] or 1),
             )
             for segment_start, segment_end, page in segments:
                 if segment_end > start_offset and segment_start < end_offset:
@@ -437,32 +453,40 @@ def load_database_evidence(database_path: Path, filename: str):
         )
         block_summary: dict[int, dict[str, object]] = {}
         for block_row in blocks:
-            if block_row["page_number"] is None:
-                continue
-            page = int(block_row["page_number"])
-            item = block_summary.setdefault(page, {
-                "block_types": {}, "native_text_chars": 0, "ocr_blocks": 0,
-                "image_blocks": 0, "confidence": [], "corrections": [],
-            })
             block_type = str(block_row["block_type"])
-            counts = item["block_types"]
-            counts[block_type] = int(counts.get(block_type, 0)) + 1
             payload = json.loads(block_row["block_json"] or "{}")
-            kind = str(payload.get("kind", ""))
-            if block_type == "text" and kind != "ocr":
-                item["native_text_chars"] = int(item["native_text_chars"]) + len(
-                    str(payload.get("text", ""))
+            if block_type == "table":
+                table = _table_from_block_payload(payload)
+                summary_pages = list(table.source_pages) or (
+                    [int(table.page_number)] if table.page_number is not None else []
                 )
-            if kind == "ocr" or payload.get("ocr_text"):
-                item["ocr_blocks"] = int(item["ocr_blocks"]) + 1
-            if block_type == "image":
-                item["image_blocks"] = int(item["image_blocks"]) + 1
-            confidence = payload.get("ocr_confidence")
-            if isinstance(confidence, (int, float)):
-                item["confidence"].append(float(confidence))
-            location = str(payload.get("location", block_row["location"] or ""))
-            if "vertical_region_rotation_" in location:
-                item["corrections"].append(location)
+            else:
+                summary_pages = (
+                    [int(block_row["page_number"])]
+                    if block_row["page_number"] is not None else []
+                )
+            kind = str(payload.get("kind", ""))
+            for page in summary_pages:
+                item = block_summary.setdefault(page, {
+                    "block_types": {}, "native_text_chars": 0, "ocr_blocks": 0,
+                    "image_blocks": 0, "confidence": [], "corrections": [],
+                })
+                counts = item["block_types"]
+                counts[block_type] = int(counts.get(block_type, 0)) + 1
+                if block_type == "text" and kind != "ocr":
+                    item["native_text_chars"] = int(item["native_text_chars"]) + len(
+                        str(payload.get("text", ""))
+                    )
+                if kind == "ocr" or payload.get("ocr_text"):
+                    item["ocr_blocks"] = int(item["ocr_blocks"]) + 1
+                if block_type == "image":
+                    item["image_blocks"] = int(item["image_blocks"]) + 1
+                confidence = payload.get("ocr_confidence")
+                if isinstance(confidence, (int, float)):
+                    item["confidence"].append(float(confidence))
+                location = str(payload.get("location", block_row["location"] or ""))
+                if "vertical_region_rotation_" in location:
+                    item["corrections"].append(location)
         return (
             int(row["id"]),
             str(row["source_path"]),

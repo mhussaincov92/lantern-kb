@@ -57,6 +57,7 @@ class BenchmarkScoringTests(unittest.TestCase):
             header_rows=(("ASSET", "COUNT"),),
             header_source="PDF detected header",
             caption="Equipment register",
+            location="PDF pages 2–3, continued table",
             page_number=2,
             source_pages=(2, 3),
             row_page_numbers=(2, 3),
@@ -92,10 +93,23 @@ class BenchmarkScoringTests(unittest.TestCase):
         self.assertIn("A-01 17", pages[2])
         self.assertIn("B-02 22", pages[3])
         self.assertNotIn("Row 1", pages[2])
+        segments = _table_page_segments(
+            table, 100, 100 + len(canonical), number=1
+        )
         self.assertEqual(
-            [segment[2] for segment in _table_page_segments(table, 100, 100 + len(canonical))
-             if segment[2] in (2, 3)],
+            [segment[2] for segment in segments],
             [2, 2, 3, 3],
+        )
+
+        canonical_twelve, _prefix, row_spans_twelve, _suffix = (
+            serialize_table_for_chunking(table, 12)
+        )
+        segments_twelve = _table_page_segments(
+            table, 100, 100 + len(canonical_twelve), number=12
+        )
+        self.assertEqual(
+            segments_twelve[1][:2],
+            (100 + row_spans_twelve[0][0], 100 + row_spans_twelve[0][1]),
         )
 
     def test_page_span_text_is_supplemented_with_page_numbered_ocr_blocks(self):
