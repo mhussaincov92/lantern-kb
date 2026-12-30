@@ -1550,6 +1550,175 @@ os._exit(80)
         self.assertIsNotNone(final_generation)
         self.assertEqual(final_generation.row_count, expected_chunk_count)
 
+    def test_hard_process_exit_inside_atomic_chunk_and_fts_swap_rolls_back(self):
+        text = (
+            "The previous searchable generation must survive a forced process exit "
+            "during atomic replacement. SQLite must restore the original live chunks "
+            "and matching full text search rows after restart. "
+        ) * 3
+        document_id = self.add_document(text, [1.0, 0.0, 0.0])
+        original_generation = kb.rebuild_and_publish_cache("test-embed")
+
+        indexed = kb.retrieval_index.ensure_index(kb.database, "test-embed")
+        self.assertEqual(indexed["status"], "ready")
+        self.assertTrue(indexed["indexed_rows"] > 0)
+
+        def read_live_state(connection):
+            chunks = [
+                tuple(row)
+                for row in connection.execute(
+                    """
+                    SELECT id, chunk_number, start_offset, end_offset,
+                           chunk_context, chunk_layout_version, embedding,
+                           embedding_model
+                    FROM chunks
+                    WHERE document_id = ? AND embedding_model = ?
+                    ORDER BY chunk_number
+                    """,
+                    (document_id, "test-embed"),
+                )
+            ]
+            fts = [
+                tuple(row)
+                for row in connection.execute(
+                    f"""
+                    SELECT rowid, chunk_text, document_id, chunk_number,
+                           start_offset, end_offset
+                    FROM {kb.retrieval_index.FTS_TABLE}
+                    ORDER BY rowid
+                    """
+                )
+            ]
+            state = tuple(
+                connection.execute(
+                    f"""
+                    SELECT status, embedding_model, indexed_rows, expected_rows,
+                           last_chunk_id
+                    FROM {kb.retrieval_index.STATE_TABLE}
+                    WHERE singleton_id = 1
+                    """
+                ).fetchone()
+            )
+            return chunks, fts, state
+
+        with kb.database() as db:
+            original_chunks, original_fts, original_index_state = read_live_state(db)
+        self.assertEqual(len(original_chunks), 1)
+        self.assertEqual(len(original_fts), 1)
+        self.assertEqual(original_index_state[0], "ready")
+        self.assertEqual(original_index_state[2], 1)
+        self.assertEqual(original_index_state[3], 1)
+
+        # This child enters the real final replacement transaction. The wrapper
+        # allows the production FTS updater to delete old entries, insert the
+        # candidate passages and validate the index, then kills the process
+        # before _ensure_document_chunks can commit the transaction.
+        child_script = """
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import lantern_kb as kb
+
+kb.DATABASE_FILE = Path(sys.argv[1])
+kb._cache_state = kb.CacheRuntimeState()
+kb.initialise_database()
+kb._shutdown_event.clear()
+kb.CHUNK_SIZE = 96
+kb.CHUNK_STEP = 96
+kb.EMBED_COMMIT_BATCH_SIZE = 1
+kb.EMBED_MODEL = "test-embed"
+
+kb.embed_text = lambda *_args, **_kwargs: np.asarray(
+    [0.0, 1.0, 0.0], dtype=np.float32
+)
+
+original_index_update = kb.retrieval_index.index_document_chunks_in_transaction
+def kill_after_uncommitted_fts_update(db, document_id, model_name):
+    original_index_update(db, document_id, model_name)
+    chunk_count = db.execute(
+        "SELECT COUNT(*) FROM chunks WHERE document_id = ? AND embedding_model = ?",
+        (document_id, model_name),
+    ).fetchone()[0]
+    fts_count = db.execute(
+        f"SELECT COUNT(*) FROM {kb.retrieval_index.FTS_TABLE}"
+    ).fetchone()[0]
+    if chunk_count <= 1 or fts_count != chunk_count:
+        os._exit(87)
+    os._exit(88)
+
+kb.retrieval_index.index_document_chunks_in_transaction = kill_after_uncommitted_fts_update
+with kb.database() as db:
+    row = db.execute(
+        "SELECT id, filename, extracted_text FROM documents WHERE id = ?",
+        (int(sys.argv[2]),),
+    ).fetchone()
+    if row is None:
+        os._exit(86)
+    kb._ensure_document_chunks(
+        db=db,
+        document_id=int(row["id"]),
+        filename=str(row["filename"]),
+        extracted_text=str(row["extracted_text"]),
+        model_name="test-embed",
+    )
+os._exit(89)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", child_script, str(kb.DATABASE_FILE), str(document_id)],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(
+            completed.returncode,
+            88,
+            "Child did not terminate inside the uncommitted live-chunk/FTS "
+            f"replacement transaction: {completed.stderr}",
+        )
+
+        # A hard stop in the middle of the atomic transaction must leave the
+        # previous chunks, FTS rows, and ready-index state exactly as before.
+        with closing(sqlite3.connect(kb.DATABASE_FILE, timeout=10)) as crashed_db:
+            crashed_db.row_factory = sqlite3.Row
+            integrity = crashed_db.execute("PRAGMA integrity_check").fetchone()[0]
+            staged_count = crashed_db.execute(
+                "SELECT COUNT(*) FROM chunk_rebuild_staging"
+            ).fetchone()[0]
+            crashed_chunks, crashed_fts, crashed_state = read_live_state(crashed_db)
+
+        self.assertEqual(integrity, "ok")
+        self.assertGreater(staged_count, 1)
+        self.assertEqual(crashed_chunks, original_chunks)
+        self.assertEqual(crashed_fts, original_fts)
+        self.assertEqual(crashed_state, original_index_state)
+
+        # Reinitialisation performs only the documented staging cleanup. The
+        # old cache can be rebuilt from the recovered authoritative database.
+        kb._cache_state = kb.CacheRuntimeState()
+        kb.initialise_database()
+        with kb.database() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM chunk_rebuild_staging"
+                ).fetchone()[0],
+                0,
+            )
+            recovered_chunks, recovered_fts, recovered_state = read_live_state(db)
+        self.assertEqual(recovered_chunks, original_chunks)
+        self.assertEqual(recovered_fts, original_fts)
+        self.assertEqual(recovered_state, original_index_state)
+
+        recovered_cache = kb.rebuild_and_publish_cache("test-embed")
+        self.assertEqual(recovered_cache.row_count, 1)
+        self.assertIsNot(recovered_cache, original_generation)
+        recovered_index = kb.retrieval_index.ensure_index(kb.database, "test-embed")
+        self.assertEqual(recovered_index["status"], "ready")
+        self.assertTrue(recovered_index.get("already_ready"))
+
     def test_online_backup_includes_committed_wal_data_without_copying_sidecars(self):
         source_path = kb.DATABASE_FILE
         backup_path = Path(self.temp_dir.name) / "online-backup.sqlite3"
