@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/native-pipeline-adapters
+      - reliability/hard-stop-reindex-recovery
     paths-ignore:
       - "*.md"
       - "**/*.md"
@@ -16,9 +17,9 @@ on:
       - "**/*.md"
   workflow_dispatch:
 
-# Native pipeline changes run the complete Windows, provider-matrix and
-# packaged-document gates on push so extraction work is verified in the
-# required one-file executable. Newer runs cancel superseded work.
+# Native pipeline and reliability work run the complete Windows, provider-
+# matrix and packaged-document gates on push. The release-hardening branch
+# must prove crash recovery in the one-file executable test suite. Newer runs cancel superseded work.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
