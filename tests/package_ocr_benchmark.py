@@ -721,6 +721,7 @@ def run_benchmark(args) -> dict:
             "embedding_retries": 1,
             "retry_backoff_seconds": 0,
             "embedding_commit_batch_size": 1,
+            "hybrid": {"enabled": True},
         },
         "timeouts": {
             "connect_seconds": 2,
