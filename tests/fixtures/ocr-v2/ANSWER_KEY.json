@@ -3,35 +3,23 @@
   "version": "2.0",
   "synthetic": true,
   "page_count": 32,
-  "pdf_file": "LanternKB_OCR_Torture_Test_v2.pdf",
-  "design_target": {
-    "ocr_default_dpi": 220,
-    "ocr_page_pixel_budget": 12000000,
-    "purpose": "Exercise OCR invocation, page provenance, native/OCR separation, deduplication, orientation, reading order, tables, forms, graphics, indexing and retrieval.",
-    "separation_warning": "Do not put ANSWER_KEY.json, GROUND_TRUTH.txt, README.txt or CORPUS_SOURCES.md in the same LanternKB source folder as the benchmark PDF during a retrieval run.",
-    "page_mode_note": "Image-only pages are intentionally flattened scans. Pages 1, 7, 10 and 22 are native/selectable. Page 5 is hybrid. Page 28 is an intentional blank separator."
-  },
   "pages": [
     {
       "page": 1,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
-      "purpose": "Native cover; OCR should not run.",
       "must_contain": [
         "OCR TORTURE TEST",
         "version 2",
         "Thirty-two pages"
       ],
-      "ground_truth_chars": 828,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 2,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Clean image-only letter baseline; single column; near-collision asset IDs and signed values.",
       "must_contain": [
         "AEL-27-0416",
         "06:40",
@@ -46,9 +34,6 @@
         "-0.08 kPa",
         "+0.08 kPa"
       ],
-      "ground_truth_chars": 1215,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "VP-1O",
@@ -58,13 +43,13 @@
           "-0.08 kPa",
           "+0.08 kPa"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 3,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only two-column circular plus independent shaded sidebar; column order matters.",
       "must_contain": [
         "AB-27-14",
         "Stop C",
@@ -74,21 +59,18 @@
         "06-I8",
         "extension 247"
       ],
-      "ground_truth_chars": 1564,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "06-18",
           "06-I8"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 4,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only three-column matrix; score each column top-to-bottom before moving to the next.",
       "must_contain": [
         "P-04",
         "P-09",
@@ -100,9 +82,6 @@
         "09:25",
         "PER-0O4"
       ],
-      "ground_truth_chars": 1614,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "P-04",
@@ -116,13 +95,13 @@
           "PER-0O4",
           "PER-004"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 5,
       "mode": "mixed_native_and_raster_body",
       "ocr_expected": true,
-      "purpose": "Hybrid page. Native header and raster body intentionally repeat the same document title; verify OCR trigger, provenance and duplicate suppression.",
       "must_contain": [
         "MB-731",
         "07:12",
@@ -135,9 +114,6 @@
         "WO-27-00418",
         "REVIEW"
       ],
-      "ground_truth_chars": 1001,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "VP-1O",
@@ -147,13 +123,13 @@
           "SEAL-8826",
           "SEAL-882G"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 6,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only scanned form; labels and values, check state, and disposition should remain associated.",
       "must_contain": [
         "IR-27-062",
         "CASE-0B8",
@@ -164,16 +140,13 @@
         "RELEASE",
         "REVIEW"
       ],
-      "ground_truth_chars": 592,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 7,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
-      "purpose": "Native selectable table with vector rules. Exercise native text/table adapter; OCR should be skipped.",
       "must_contain": [
         "M-041",
         "M-044",
@@ -181,21 +154,18 @@
         "+0.08 kPa",
         "1,204.50 L"
       ],
-      "ground_truth_chars": 656,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "-0.08 kPa",
           "+0.08 kPa"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 8,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only dense raster table with multiple near-collision row labels and numeric formats.",
       "must_contain": [
         "A-017",
         "V-1O",
@@ -206,9 +176,6 @@
         "Store I",
         "0.750 L"
       ],
-      "ground_truth_chars": 823,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "V-1O",
@@ -222,13 +189,13 @@
           "Store 1",
           "Store I"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 9,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only continued table with repeated header and long wrapped cells; row identity must survive page boundary.",
       "must_contain": [
         "A-025",
         "A-030",
@@ -237,16 +204,13 @@
         "1,25 bar",
         "page 8"
       ],
-      "ground_truth_chars": 1122,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 10,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
-      "purpose": "Native landscape programme matrix; wide table and selectable text; OCR should be skipped.",
       "must_contain": [
         "LS-0B",
         "LS-08",
@@ -255,9 +219,6 @@
         "Door D-1O",
         "D-10"
       ],
-      "ground_truth_chars": 970,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "LS-0B",
@@ -267,13 +228,13 @@
           "D-1O",
           "D-10"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 11,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only 90-degree rotated central table embedded on an upright portrait page; orientation handling.",
       "must_contain": [
         "PMP-1O",
         "PMP-10",
@@ -281,16 +242,13 @@
         "1,204.05 L",
         "ROT-11B"
       ],
-      "ground_truth_chars": 545,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 12,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only policy schedule with nested clause numbering, footnotes and cross-references.",
       "must_contain": [
         "HOLD-27A",
         "18 months",
@@ -298,21 +256,18 @@
         "CERT-0B8",
         "CERT-088"
       ],
-      "ground_truth_chars": 1440,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "CERT-0B8",
           "CERT-088"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 13,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only two-column action-plan page with a separate sidebar and quotation block.",
       "must_contain": [
         "AAP-27-03",
         "MAP-27-03",
@@ -323,9 +278,6 @@
         "1:4",
         "ACC-3.2"
       ],
-      "ground_truth_chars": 1736,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "MAP-27-03",
@@ -335,13 +287,13 @@
           "1:14",
           "1:4"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 14,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only degraded photocopy: low contrast, downsample/upscale, blur, random speckle and slight skew.",
       "must_contain": [
         "EAST-12",
         "18 filters",
@@ -354,9 +306,6 @@
         "12.08 kg",
         "0.075 MPa"
       ],
-      "ground_truth_chars": 762,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "18",
@@ -370,13 +319,13 @@
           "5O5",
           "505"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 15,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only show-through simulation: reverse-side ghosting and low contrast; front-side text is authoritative.",
       "must_contain": [
         "BX-204",
         "34 folios",
@@ -386,9 +335,6 @@
         "VOID",
         "C-17"
       ],
-      "ground_truth_chars": 826,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "34",
@@ -398,13 +344,13 @@
           "REF-0B8",
           "REF-088"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 16,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only inspection sheet with diagonal watermark, receipt stamp and simulated handwritten marginal note.",
       "must_contain": [
         "PANEL-07",
         "PANEL-0T",
@@ -416,9 +362,6 @@
         "21 NOV 2026",
         "DRAFT"
       ],
-      "ground_truth_chars": 491,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "PANEL-07",
@@ -432,13 +375,13 @@
           "1,205.06 L",
           "1,205.60 L"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 17,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Landscape multilingual Latin script page: Welsh, French, German, Polish and Spanish diacritics; exploratory language scoring.",
       "must_contain": [
         "EN-271",
         "CY-271",
@@ -450,16 +393,13 @@
         "18,6 °C",
         "ŁD-271"
       ],
-      "ground_truth_chars": 949,
-      "experimental_only": true,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": true
     },
     {
       "page": 18,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only paper form with simulated cursive handwriting; handwriting recognition is exploratory, not a hard OCR gate.",
       "must_contain": [
         "VIS-27-118",
         "23/11/2026",
@@ -468,16 +408,13 @@
         "S-10",
         "K.R."
       ],
-      "ground_truth_chars": 400,
-      "experimental_only": true,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": true
     },
     {
       "page": 19,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only chart with axis labels, numeric data labels, month labels and two callout boxes.",
       "must_contain": [
         "JAN",
         "FEB",
@@ -489,16 +426,13 @@
         "31",
         "12"
       ],
-      "ground_truth_chars": 476,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 20,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only flowchart with decision boxes, arrow direction, branch labels and a loop-like process path.",
       "must_contain": [
         "LOG-27-0612",
         "YES",
@@ -507,16 +441,13 @@
         "Hold for manual review",
         "Close with page provenance"
       ],
-      "ground_truth_chars": 633,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 21,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only site map with grid labels, legend, map symbols, rotated road label and north arrow.",
       "must_contain": [
         "MAP-27-03",
         "D4",
@@ -526,16 +457,13 @@
         "PLANT",
         "SERVICE ROAD"
       ],
-      "ground_truth_chars": 378,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 22,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
-      "purpose": "Native selectable invoice; numeric alignment, negative credit, currency and totals; OCR should be skipped.",
       "must_contain": [
         "INV-27-0086",
         "SUP-0B8",
@@ -545,16 +473,13 @@
         "-£12.50",
         "LS-0B"
       ],
-      "ground_truth_chars": 805,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 23,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only dense two-column meeting minutes with nested numbering, footnotes and close identifiers.",
       "must_contain": [
         "ERP-27-11",
         "CASE-0B8",
@@ -566,9 +491,6 @@
         "4 votes to 1",
         "2026-05-04"
       ],
-      "ground_truth_chars": 1515,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "CASE-0B8",
@@ -578,13 +500,13 @@
           "RISK-0B8",
           "RISK-088"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 24,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only fax-style page with low resolution, ruled metadata and numeric near-collisions.",
       "must_contain": [
         "FAX-27-2411",
         "RS-2704",
@@ -598,9 +520,6 @@
         "8.60 kg",
         "RPL-2711"
       ],
-      "ground_truth_chars": 628,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "06:55",
@@ -618,13 +537,13 @@
           "8.06 kg",
           "8.60 kg"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 25,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only technical appendix with superscripts/subscripts, mathematical symbols, microprint and vertical marginal code.",
       "must_contain": [
         "Qₙ",
         "0.084 m³/h",
@@ -635,9 +554,6 @@
         "92.5 %",
         "M-25-B"
       ],
-      "ground_truth_chars": 781,
-      "experimental_only": true,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "0.084",
@@ -651,13 +567,13 @@
           "1,204.50",
           "1.204,50"
         ]
-      ]
+      ],
+      "experimental_only": true
     },
     {
       "page": 26,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only portrait page containing a 180-degree rotated register insert; upright footer remains distinct.",
       "must_contain": [
         "FC-0B8",
         "MT-104",
@@ -667,21 +583,18 @@
         "11:42",
         "VERIFY SERIAL"
       ],
-      "ground_truth_chars": 473,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "VK-1O",
           "PK-10"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 27,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only sparse correction slip with large blank area, a small text island and vertical stamp; OCR trigger threshold.",
       "must_contain": [
         "COR-27-009",
         "EAST-12",
@@ -690,27 +603,21 @@
         "24/11/2026",
         "CORRECTION APPLIED"
       ],
-      "ground_truth_chars": 265,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 28,
       "mode": "intentional_blank_separator",
       "ocr_expected": false,
-      "purpose": "Intentional blank separator. No OCR output is expected; do not hallucinate text.",
       "must_contain": [],
-      "ground_truth_chars": 0,
-      "experimental_only": false,
-      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 29,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only infographic with six independent tiles, multiple numbers and labels; preserve tile associations.",
       "must_contain": [
         "RESP-014",
         "COMP-186",
@@ -725,16 +632,13 @@
         "91 %",
         "£12,480.50"
       ],
-      "ground_truth_chars": 770,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
-      "critical_pairs": []
+      "critical_pairs": [],
+      "experimental_only": false
     },
     {
       "page": 30,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "A3 landscape image-only matrix with 18 rows, 10 columns and near-threshold measurements; test high pixel budget.",
       "must_contain": [
         "R-03",
         "805 mm",
@@ -744,9 +648,6 @@
         "1:14",
         "AC-0030"
       ],
-      "ground_truth_chars": 585,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "850 mm",
@@ -756,13 +657,13 @@
           "1:14",
           "1:4"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 31,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only two-column exception appendix with identifiers, unit styles, dates and evidence-chain relationship.",
       "must_contain": [
         "EX-27-04",
         "EX-27-O4",
@@ -774,9 +675,6 @@
         "J-VL",
         "J-V1"
       ],
-      "ground_truth_chars": 1100,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "EX-27-04",
@@ -790,13 +688,13 @@
           "J-VL",
           "J-V1"
         ]
-      ]
+      ],
+      "experimental_only": false
     },
     {
       "page": 32,
       "mode": "image_only_scan",
       "ocr_expected": true,
-      "purpose": "Image-only dense master index; check page references, cross-links and exact IDs.",
       "must_contain": [
         "AEL-REG-27",
         "PER-0O4",
@@ -807,15 +705,13 @@
         "INV-27-0086",
         "£659.16"
       ],
-      "ground_truth_chars": 1230,
-      "experimental_only": false,
-      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "PER-0O4",
           "PER-004"
         ]
-      ]
+      ],
+      "experimental_only": false
     }
   ],
   "retrieval_tests": [
@@ -998,3 +894,18 @@
       "question": "Which record spans pages 8 and 9?",
       "answer": "AEL-REG-27",
       "source_page": 32
+    },
+    {
+      "id": "R31",
+      "question": "Which two references must not be merged in the minutes?",
+      "answer": "RISK-0B8 and RISK-088",
+      "source_page": 23
+    },
+    {
+      "id": "R32",
+      "question": "What is the invoice credit line?",
+      "answer": "-£12.50",
+      "source_page": 22
+    }
+  ]
+}
