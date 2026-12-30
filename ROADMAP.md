@@ -1562,3 +1562,17 @@ Page 4 headings are in the expected left-to-right order in #518, but the body pa
 **Page 30 has a meaningful structural improvement.** Run #517 emitted much of the dense A3 register in column-oriented order; #518 emits the rows in the expected sequence, keeping each room record together. CER improved from 190.43% to 187.18% and WER from 228.95% to 227.19%, but the marker `AC-0030` is still recognised as `ADC-030`. The two critical pairs pass (2/2). Keep the row-order correction; investigate the remaining identifier recognition separately rather than changing global DPI/model defaults.
 
 **Decision:** keep the PDF adapter interfaces and native extraction regressions unchanged while the remaining OCR geometry issue is isolated. Preserve run #517 as the comparison baseline and run #518 as the current baseline. Do not claim full multi-column OCR acceptance until pages 3 and 4 meet their logical reading-order requirements and page 30's remaining identifier issue has been assessed.
+
+### 2026-12-30 — OCR column grouping follow-up to V2 pages 3 and 4
+
+**Baseline reviewed:** packaged V2 run [#518](https://github.com/mhussaincov92/lantern-kb/actions/runs/52743130989). The per-page evidence shows page 3 text still interleaved across the article column and sidebar, while page 4 headings are ordered but body paragraphs remain interleaved across three panels. Page 30 is now row-oriented; its remaining `AC-0030` versus `ADC-030` recognition error is separate from ordering.
+
+**Focused hypothesis:** OCR sometimes emits a numbered/bullet marker at a slightly different left coordinate from the indented paragraph belonging to it. The previous column grouping tolerance could split these into separate left-edge groups, preventing a complete column-major order.
+
+**Change under test:** commit [`9c80f81`](https://github.com/mhussaincov92/lantern-kb/commit/9c80f814c5e10dfd0dda1e2099ea9cefcdbc4a61) widens the within-column left-edge tolerance from 1.5 to 2.5 median text-line heights, still bounded well below the expected gap between separate columns. Two new deterministic tests cover three panels with indented bullet markers and two article columns plus a separate sidebar. Existing multi-column, dense-table row-order, short-tile, and malformed-box regressions remain in place.
+
+Commit [`026cb26`](https://github.com/mhussaincov92/lantern-kb/commit/026cb26602ba28f768a05b7628c582d991e8df3d) increments `PDF_OCR_PROFILE_REVISION` from 2 to 3 so previously indexed PDFs are reprocessed under the revised OCR ordering logic. The native PDF layout revision remains 3; no PDF adapter interface or native table extraction code changed.
+
+**Automated evidence so far:** Actions run [#521](https://github.com/mhussaincov92/lantern-kb/actions/runs/52758299090) has passed all 518 Windows offline tests, all 9 provider-pairwise cases, both focused OCR tests and regressions, the packaged OCR smoke, Parkgate native PDF checks, and updater-preservation checks. Native Windows ARM64 build and OCR package smoke passed. The x64 executable build and packaged PDF/DOCX/restart/OCR checks passed. The full 32-page V2 benchmark is the final active step; do not mark this follow-up as successful until its uploaded per-page report confirms whether pages 3 and 4 now meet the reading-order requirement. Page 30 must remain row-oriented and its identifier error must be checked independently.
+
+No global DPI/model changes, no page-number-specific rules, no adapter-interface changes, no merge and no release.
