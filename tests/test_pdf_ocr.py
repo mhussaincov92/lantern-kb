@@ -102,6 +102,87 @@ class OcrReadingOrderTests(unittest.TestCase):
         self.assertEqual(ordered_scores, [0.9] * 6 + [0.8] * 6)
         self.assertEqual(adjustment, "reading_order_columns_2")
 
+    def test_three_panel_columns_merge_indented_bullet_markers(self):
+        columns = (70, 370, 670)
+        texts = []
+        boxes = []
+        scores = []
+        expected = []
+
+        # Each visual panel has a narrow bullet-number gutter followed by
+        # paragraph text. The OCR engine emits all three panels row by row.
+        for column, left in enumerate(columns, start=1):
+            expected_column = []
+            for row in range(5):
+                marker = f"{row + 1:02d}."
+                paragraph = (
+                    f"Panel {column} paragraph {row + 1} contains enough descriptive "
+                    "text to be treated as a full reading-order line."
+                )
+                expected_column.extend((marker, paragraph))
+
+        for row in range(5):
+            for column, left in enumerate(columns, start=1):
+                marker = f"{row + 1:02d}."
+                paragraph = (
+                    f"Panel {column} paragraph {row + 1} contains enough descriptive "
+                    "text to be treated as a full reading-order line."
+                )
+                texts.extend((marker, paragraph))
+                boxes.extend((
+                    self._box(left, 30 + row * 48, 18, 16),
+                    self._box(left + 28, 30 + row * 48, 220, 16),
+                ))
+                scores.extend((0.91, 0.96))
+
+        expected = []
+        for column in range(1, 4):
+            for row in range(5):
+                expected.extend((
+                    f"{row + 1:02d}.",
+                    f"Panel {column} paragraph {row + 1} contains enough descriptive "
+                    "text to be treated as a full reading-order line.",
+                ))
+
+        ordered, ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (900, 1200)
+        )
+
+        self.assertEqual(ordered, expected)
+        self.assertEqual(len(ordered_scores), len(expected))
+        self.assertEqual(adjustment, "reading_order_columns_3")
+
+    def test_two_columns_and_a_sidebar_are_separate_reading_regions(self):
+        region_lefts = (40, 420, 680)
+        region_texts = [
+            [f"Left article paragraph {row} continues with its complete sentence." for row in range(1, 7)],
+            [f"Right article paragraph {row} continues with its complete sentence." for row in range(1, 7)],
+            [
+                "TODAY ONLY: use the temporary minibus stop.",
+                "The ramp remains closed until inspection.",
+                "CHECK THE BADGE: 06-18 and 06-I8 are distinct.",
+                "Do not merge the separate badge records.",
+                "CONTACT: duty office extension 247.",
+                "Quote bulletin AB-27-14 when calling.",
+            ],
+        ]
+        texts = []
+        boxes = []
+        scores = []
+        for row in range(6):
+            for region, left in enumerate(region_lefts):
+                texts.append(region_texts[region][row])
+                boxes.append(self._box(left, 40 + row * 38, 220, 16))
+                scores.append(0.9)
+
+        expected = [item for region in region_texts for item in region]
+        ordered, _ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (1000, 1400)
+        )
+
+        self.assertEqual(ordered, expected)
+        self.assertEqual(adjustment, "reading_order_columns_3")
+
     def test_dense_table_is_grouped_into_rows_before_left_to_right_sort(self):
         columns = (20, 180, 340, 500)
         texts = []

@@ -314,7 +314,10 @@ def _ordered_ocr_text(texts, scores, boxes, image_size=None):
         if image_size is not None and len(image_size) >= 1
         else 0.0
     )
-    column_gap = max(18.0, median_height * 1.5, page_width * 0.012)
+    # OCR engines often split a list marker/bullet from its indented paragraph.
+    # Allow a few text-line heights of horizontal variation inside one panel,
+    # while keeping the gap far smaller than the space between real columns.
+    column_gap = max(18.0, median_height * 2.5, page_width * 0.012)
 
     # Group line boxes by their left edge. Real prose columns tend to share a
     # stable left margin even when the line lengths (and box centres) vary.
