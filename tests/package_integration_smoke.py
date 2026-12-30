@@ -134,6 +134,7 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
     requests_seen = 0
     block_next_request = threading.Event()
     request_started = threading.Event()
+    block_request_number: int | None = None
     release_request = threading.Event()
     chat_stream_started = threading.Event()
     chat_stream_closed = threading.Event()
@@ -188,10 +189,13 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
             return
 
         type(self).requests_seen += 1
-        if type(self).block_next_request.is_set():
+        if (
+            type(self).block_request_number is not None
+            and type(self).requests_seen == type(self).block_request_number
+        ) or type(self).block_next_request.is_set():
             type(self).block_next_request.clear()
             type(self).request_started.set()
-            if not type(self).release_request.wait(timeout=10):
+            if not type(self).release_request.wait(timeout=30):
                 self.send_error(504, "test did not release the controlled embedding request")
                 return
         body = json.dumps({"embedding": EMBEDDING}).encode("utf-8")
@@ -199,7 +203,11 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+            self.wfile.flush()
+        except OSError:
+            pass
 
     def log_message(self, _format: str, *_args) -> None:
         pass
@@ -254,6 +262,370 @@ def stop_process(process: subprocess.Popen) -> None:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=10)
+
+
+def hard_stop_packaged_reindex_smoke(
+    executable: Path,
+    work_dir: Path,
+    embedding_port: int,
+) -> None:
+    """Hard-kill the frozen EXE between committed candidate-embedding batches."""
+    root = work_dir / "packaged hard-stop recovery Ω"
+    app_dir = root / "application data"
+    docs_dir = root / "source documents"
+    data_dir = root / "database data"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    docs_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    seed_text = "Previously committed packaged knowledge must remain searchable after a hard stop."
+    interrupted_text = (
+        "An interrupted packaged indexing operation must discard only its "
+        "unfinished candidate rows and recover from the canonical text stored "
+        "in SQLite. The previous searchable generation must remain intact. "
+    ) * 12
+    seed_path = docs_dir / "seed-reference.txt"
+    interrupted_path = docs_dir / "interrupted-reference.txt"
+    seed_path.write_text(seed_text, encoding="utf-8")
+
+    database_path = data_dir / "hard-stop-knowledge.sqlite3"
+    config_path = root / "lantern_kb.json"
+    port = free_port()
+    config = {
+        "paths": {
+            "document_directories": [str(docs_dir)],
+            "database_file": str(database_path),
+        },
+        "server": {"host": "127.0.0.1", "port": port},
+        "ingestion": {
+            "auto_scan": {
+                "enabled": False,
+                "interval_seconds": 300,
+                "scan_on_startup": False,
+            }
+        },
+        "upstream": {
+            "ollama_url": f"http://127.0.0.1:{embedding_port}",
+            "embedding_model": "lanternkb-hard-stop-smoke",
+            "default_model": "hard-stop-smoke-model",
+            "fallback_models": ["hard-stop-smoke-model"],
+        },
+        "retrieval": {
+            "chunk_size": 128,
+            "chunk_step": 128,
+            "embedding_retries": 1,
+            "retry_backoff_seconds": 0,
+            "embedding_commit_batch_size": 1,
+            "hybrid": {"enabled": True},
+        },
+        "timeouts": {
+            "connect_seconds": 3,
+            "chat_read_seconds": 10,
+            "document_embedding_read_seconds": 30,
+        },
+    }
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+    process: subprocess.Popen | None = None
+    log_handle = None
+    reindex_thread: threading.Thread | None = None
+    reindex_errors: list[BaseException] = []
+    reindex_result: dict | None = None
+
+    def database_snapshot(connection: sqlite3.Connection, document_id: int):
+        chunks = [
+            tuple(row)
+            for row in connection.execute(
+                """
+                SELECT id, chunk_number, start_offset, end_offset, chunk_context,
+                       chunk_layout_version, embedding, embedding_model
+                FROM chunks
+                WHERE document_id = ? AND embedding_model = ?
+                ORDER BY chunk_number
+                """,
+                (document_id, "lanternkb-hard-stop-smoke"),
+            )
+        ]
+        fts = [
+            tuple(row)
+            for row in connection.execute(
+                """
+                SELECT rowid, chunk_text, document_id, chunk_number,
+                       start_offset, end_offset
+                FROM chunks_fts
+                WHERE document_id = ?
+                ORDER BY rowid
+                """,
+                (document_id,),
+            )
+        ]
+        state = tuple(
+            connection.execute(
+                """
+                SELECT status, embedding_model, indexed_rows, expected_rows,
+                       last_chunk_id
+                FROM retrieval_index_state
+                WHERE singleton_id = 1
+                """
+            ).fetchone()
+        )
+        return chunks, fts, state
+
+    try:
+        log_path = root / "packaged-hard-stop-server.log"
+        log_handle = log_path.open("w", encoding="utf-8")
+        process = subprocess.Popen(
+            [str(executable)],
+            cwd=str(app_dir),
+            env=packaged_process_environment(port, config_path=config_path),
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+        initial_health = wait_for_health(port, process, log_path)
+        if initial_health.get("documents") != 0:
+            raise AssertionError(f"Hard-stop database was not empty at startup: {initial_health}")
+
+        seeded = request_json(f"http://127.0.0.1:{port}/reindex", method="POST")
+        seed_health = request_json(f"http://127.0.0.1:{port}/health")
+        if (
+            seed_health.get("documents") != 1
+            or seed_health.get("chunks") != 1
+            or not seed_health.get("cache_ready")
+            or seed_health.get("hybrid_retrieval_index_status") != "ready"
+        ):
+            raise AssertionError(
+                f"Packaged hard-stop seed did not become searchable: "
+                f"result={seeded}, health={seed_health}"
+            )
+
+        with closing(sqlite3.connect(database_path, timeout=10)) as db:
+            seed_document_id = db.execute(
+                "SELECT id FROM documents WHERE filename = ?",
+                (seed_path.name,),
+            ).fetchone()[0]
+            original_chunks, original_fts, original_index_state = database_snapshot(
+                db, int(seed_document_id)
+            )
+        if (
+            len(original_chunks) != 1
+            or len(original_fts) != 1
+            or original_index_state[0] != "ready"
+        ):
+            raise AssertionError(
+                "The packaged hard-stop fixture did not establish one ready "
+                "committed chunk and one matching FTS row."
+            )
+
+        interrupted_path.write_text(interrupted_text, encoding="utf-8")
+        EmbeddingHandler.requests_seen = 0
+        EmbeddingHandler.block_request_number = 2
+        EmbeddingHandler.request_started.clear()
+        EmbeddingHandler.release_request.clear()
+
+        def run_interrupted_reindex() -> None:
+            nonlocal reindex_result
+            try:
+                reindex_result = request_json(
+                    f"http://127.0.0.1:{port}/reindex", method="POST"
+                )
+            except BaseException as exc:
+                reindex_errors.append(exc)
+
+        reindex_thread = threading.Thread(target=run_interrupted_reindex, daemon=True)
+        reindex_thread.start()
+        if not EmbeddingHandler.request_started.wait(timeout=15):
+            raise AssertionError(
+                "The second packaged embedding request did not block after "
+                "the first candidate batch."
+            )
+
+        with closing(sqlite3.connect(database_path, timeout=10)) as db:
+            pending_candidates = int(
+                db.execute("SELECT COUNT(*) FROM chunk_rebuild_staging").fetchone()[0]
+            )
+        if pending_candidates < 1:
+            raise AssertionError(
+                "The frozen executable reached its second embedding request "
+                "without committing the first candidate batch."
+            )
+
+        # Kill the complete PyInstaller process tree, not just the launcher.
+        # This bypasses Uvicorn lifespan handlers and Python finally blocks.
+        if os.name == "nt":
+            killed = subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if killed.returncode != 0 and process.poll() is None:
+                raise RuntimeError(
+                    f"Could not forcibly terminate the packaged process tree: {killed.stderr}"
+                )
+        else:
+            process.kill()
+        process.wait(timeout=15)
+        process = None
+        EmbeddingHandler.release_request.set()
+        reindex_thread.join(timeout=10)
+        if reindex_thread.is_alive():
+            raise AssertionError("The blocked client request did not exit after the EXE was killed.")
+        if not reindex_errors:
+            raise AssertionError("The blocked /reindex request unexpectedly completed after process death.")
+
+        EmbeddingHandler.block_request_number = None
+        log_handle.flush()
+        log_handle.close()
+        log_handle = None
+
+        # Verify the WAL recovered without losing old chunks or ready FTS rows.
+        with closing(sqlite3.connect(database_path, timeout=10)) as crashed_db:
+            integrity = crashed_db.execute("PRAGMA integrity_check").fetchone()[0]
+            staged_rows = int(
+                crashed_db.execute("SELECT COUNT(*) FROM chunk_rebuild_staging").fetchone()[0]
+            )
+            crashed_chunks, crashed_fts, crashed_index_state = database_snapshot(
+                crashed_db, int(seed_document_id)
+            )
+        if integrity != "ok":
+            raise AssertionError(f"SQLite integrity failed after hard EXE stop: {integrity}")
+        if staged_rows < 1:
+            raise AssertionError("Hard stop left no committed candidate staging rows to recover.")
+        if (
+            crashed_chunks != original_chunks
+            or crashed_fts != original_fts
+            or crashed_index_state != original_index_state
+        ):
+            raise AssertionError(
+                "Hard stop changed the previously committed chunks, FTS rows, or ready-index state."
+            )
+
+        # The fresh process must remove only incomplete candidates, publish
+        # the previous knowledge again, and allow /reindex to finish the new file.
+        restarted_port = free_port()
+        config["server"]["port"] = restarted_port
+        config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        restarted_log = root / "packaged-hard-stop-restarted.log"
+        with restarted_log.open("w", encoding="utf-8") as restarted_handle:
+            process = subprocess.Popen(
+                [str(executable)],
+                cwd=str(app_dir),
+                env=packaged_process_environment(
+                    restarted_port, config_path=config_path
+                ),
+                stdout=restarted_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+            restarted_health = wait_for_health(
+                restarted_port, process, restarted_log
+            )
+
+        if (
+            restarted_health.get("documents") != 2
+            or restarted_health.get("chunks") != 1
+            or not restarted_health.get("cache_ready")
+            or restarted_health.get("cached_rows") != 1
+            or restarted_health.get("hybrid_retrieval_index_status") != "ready"
+        ):
+            raise AssertionError(
+                f"Restart did not retain the previous searchable generation: {restarted_health}"
+            )
+
+        with closing(sqlite3.connect(database_path, timeout=10)) as db:
+            remaining_staging = int(
+                db.execute("SELECT COUNT(*) FROM chunk_rebuild_staging").fetchone()[0]
+            )
+            recovered_chunks, recovered_fts, recovered_index_state = database_snapshot(
+                db, int(seed_document_id)
+            )
+        if remaining_staging != 0:
+            raise AssertionError("Restart did not clear abandoned packaged candidate rows.")
+        if (
+            recovered_chunks != original_chunks
+            or recovered_fts != original_fts
+            or recovered_index_state != original_index_state
+        ):
+            raise AssertionError("Restart changed the previous committed chunk/FTS generation.")
+
+        repaired = request_json(
+            f"http://127.0.0.1:{restarted_port}/reindex", method="POST"
+        )
+        repaired_health = request_json(
+            f"http://127.0.0.1:{restarted_port}/health"
+        )
+        if (
+            repaired_health.get("documents") != 2
+            or repaired_health.get("chunks", 0) <= 1
+            or not repaired_health.get("cache_ready")
+            or not repaired_health.get("hybrid_retrieval_index_status") == "ready"
+            or repaired_health.get("hybrid_retrieval_indexed_rows")
+            != repaired_health.get("hybrid_retrieval_expected_rows")
+        ):
+            raise AssertionError(
+                f"Packaged /reindex did not recover the interrupted document: "
+                f"result={repaired}, health={repaired_health}"
+            )
+
+        with closing(sqlite3.connect(database_path, timeout=10)) as final_db:
+            final_integrity = final_db.execute("PRAGMA integrity_check").fetchone()[0]
+            final_staging = int(
+                final_db.execute("SELECT COUNT(*) FROM chunk_rebuild_staging").fetchone()[0]
+            )
+            crash_document_id = final_db.execute(
+                "SELECT id FROM documents WHERE filename = ?",
+                (interrupted_path.name,),
+            ).fetchone()[0]
+            crash_chunks = int(
+                final_db.execute(
+                    """
+                    SELECT COUNT(*) FROM chunks
+                    WHERE document_id = ? AND embedding_model = ?
+                    """,
+                    (crash_document_id, "lanternkb-hard-stop-smoke"),
+                ).fetchone()[0]
+            )
+            matching_fts = int(
+                final_db.execute(
+                    "SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH ?",
+                    ("interrupted",),
+                ).fetchone()[0]
+            )
+        if (
+            final_integrity != "ok"
+            or final_staging != 0
+            or crash_chunks <= 1
+            or matching_fts <= 0
+        ):
+            raise AssertionError(
+                "Packaged recovery did not finish cleanly: "
+                f"integrity={final_integrity}, staging={final_staging}, "
+                f"crash_chunks={crash_chunks}, matching_fts={matching_fts}"
+            )
+
+        stop_process(process)
+        process.wait(timeout=15)
+        process = None
+        restart_log_text = restarted_log.read_text(encoding="utf-8", errors="replace")
+        if "Application shutdown complete." not in restart_log_text:
+            raise AssertionError(
+                "Packaged recovery service did not shut down gracefully after repair."
+            )
+        print("PASS: froze Windows EXE was forcibly stopped between committed embedding batches")
+        print("PASS: SQLite WAL recovery retained the previous live chunks and FTS index")
+        print("PASS: packaged restart removed only abandoned candidate rows")
+        print("PASS: packaged /reindex recovered the interrupted document from stored/source content")
+    finally:
+        EmbeddingHandler.release_request.set()
+        EmbeddingHandler.block_request_number = None
+        if reindex_thread is not None:
+            reindex_thread.join(timeout=2)
+        if process is not None:
+            stop_process(process)
+        if log_handle is not None:
+            log_handle.close()
 
 
 def main() -> int:
@@ -395,6 +767,7 @@ def main() -> int:
     log_handle = log_path.open("w", encoding="utf-8")
     process = None
     try:
+        hard_stop_packaged_reindex_smoke(staged_exe, work_dir, mock_port)
         runtime_env = packaged_process_environment(app_port, config_path=config_path)
         process = subprocess.Popen(
             [str(staged_exe)],
