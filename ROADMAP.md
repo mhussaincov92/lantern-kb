@@ -1562,3 +1562,23 @@ Page 4 headings are in the expected left-to-right order in #518, but the body pa
 **Page 30 has a meaningful structural improvement.** Run #517 emitted much of the dense A3 register in column-oriented order; #518 emits the rows in the expected sequence, keeping each room record together. CER improved from 190.43% to 187.18% and WER from 228.95% to 227.19%, but the marker `AC-0030` is still recognised as `ADC-030`. The two critical pairs pass (2/2). Keep the row-order correction; investigate the remaining identifier recognition separately rather than changing global DPI/model defaults.
 
 **Decision:** keep the PDF adapter interfaces and native extraction regressions unchanged while the remaining OCR geometry issue is isolated. Preserve run #517 as the comparison baseline and run #518 as the current baseline. Do not claim full multi-column OCR acceptance until pages 3 and 4 meet their logical reading-order requirements and page 30's remaining identifier issue has been assessed.
+
+### 2026-12-30 — Native Ollama document embedding batches
+
+**Implementation branch:** `feature/ollama-embedding-batching`. The implementation is isolated from the native PDF/OCR branch and starts from its reviewed parent state. Code commit [`f0de017`](https://github.com/mhussaincov92/lantern-kb/commit/f0de017be7fbaffc8ff753a0662f7685d4dad212).
+
+The optional embedding-adapter contract now supports batched requests without changing the required single-text methods. `ollama_native` implements Ollama `/api/embed` list-input mode; its response must contain exactly one vector per input, in the same order. Existing `ollama_legacy`, OpenAI-compatible and custom single-input adapters remain on their original per-text path. The configured/default adapter was not changed: opting into batches requires selecting `embeddings.adapter: "ollama_native"`.
+
+The new `retrieval.embedding_request_batch_size` is separately configurable (default 4, bounded 1–8). The existing `retrieval.embedding_commit_batch_size` remains solely the SQLite staging transaction size. Query embeddings remain single-text requests. The indexing coordinator sends one batch request at a time; it does not introduce parallel embedding requests, extraction workers or a second model instance.
+
+The existing candidate-staging and atomic live-chunk replacement path is preserved. Results are paired to the exact pending chunk numbers in input order. Batch responses are bounded to 4 MiB and undergo vector-count, numeric-value, finite-value, non-zero, dimension and existing staged-metadata checks. Failure in a later batch discards the disposable candidate and preserves the previous live vectors.
+
+**Automated evidence:** Actions [#519](https://github.com/mhussaincov92/lantern-kb/actions/runs/52757419497) passed:
+- 527/527 Windows offline tests.
+- 11/11 dedicated embedding batch tests, including transport request-count, legacy fallback, vector-count/order, and staged-failure rollback.
+- 9/9 provider pairwise cases.
+- Native Windows ARM64 OCR package build/smoke.
+- Windows x64 packaged PDF/DOCX ingestion, SQLite restart, OCR smoke, Parkgate PDF and updater-preservation gates.
+- Full V2 OCR benchmark: CER 50.22%, WER 62.32%, markers 225/239, critical pairs 36/41, routes 32/32; retrieval 20/32 strict answer+page top-five, 32/32 expected page top-five, 22/32 answer text top-five, 30/32 expected page top-one. These exactly match run #518, confirming this feature did not change the PDF/OCR pipeline.
+
+**Not yet performance-certified:** the CI benchmark uses controlled embedding behaviour and does not measure actual Ollama throughput or Acer resource contention. Run real Acer comparisons with `ollama_native` at request sizes 1, 2, 4 and 8, with the existing chat model active. Measure indexing time, peak/available memory, and normal chat latency. Do not raise `OLLAMA_NUM_PARALLEL` as part of this feature. The default embedding adapter remains legacy until the Acer results justify a separate configuration decision. No merge or release has been made.
