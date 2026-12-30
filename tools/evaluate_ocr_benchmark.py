@@ -7,6 +7,7 @@ ingestion folder or database.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -76,6 +77,44 @@ def _block_text(block) -> str:
     )
 
 
+def _page_numbered_table_blocks(block) -> tuple[tuple[int, object], ...]:
+    """Split a continued table into page-scoped blocks using row provenance."""
+    rows = tuple(getattr(block, "rows", ()))
+    row_pages = tuple(getattr(block, "row_page_numbers", ()))
+    first_page = getattr(block, "page_number", None)
+
+    if (
+        first_page is None
+        or not row_pages
+        or len(row_pages) != len(rows)
+        or len(set(row_pages)) <= 1
+    ):
+        return ((first_page, block),) if first_page is not None else ()
+
+    rows_by_page: dict[int, list[tuple[str, ...]]] = {}
+    for page_number, row in zip(row_pages, rows):
+        rows_by_page.setdefault(page_number, []).append(row)
+
+    page_blocks = []
+    for page_number, page_rows in rows_by_page.items():
+        # The extractor only merges tables when adjacent-page headers and
+        # column grids match. Keep that page's repeated header, but scope its
+        # data rows and provenance to the page where those rows were read.
+        page_block = replace(
+            block,
+            rows=tuple(page_rows),
+            page_number=page_number,
+            source_pages=(page_number,),
+            row_page_numbers=tuple(page_number for _ in page_rows),
+            location=f"PDF page {page_number}, continued table",
+            merged_cells=(),
+            layout_bbox=None,
+            layout_page_size=None,
+        )
+        page_blocks.append((page_number, page_block))
+    return tuple(page_blocks)
+
+
 def _page_texts(result, page_count: int) -> dict[int, str]:
     """Reconstruct per-page text from native blocks, page spans and OCR blocks."""
     pages: dict[int, list[str]] = {page: [] for page in range(1, page_count + 1)}
@@ -86,6 +125,13 @@ def _page_texts(result, page_count: int) -> dict[int, str]:
         # prose. Including their hashes and [IMAGE] labels would inflate CER.
         if isinstance(block, structured_extraction.ImageBlock):
             continue
+        if isinstance(block, structured_extraction.TableBlock):
+            page_blocks = _page_numbered_table_blocks(block)
+            if len(page_blocks) > 1:
+                for page_number, page_block in page_blocks:
+                    if page_number in pages:
+                        pages[page_number].append(_block_text(page_block))
+                continue
         if isinstance(block, structured_extraction.TextBlock) and block.page_number is None:
             if block.kind != "ocr":
                 unnumbered_native.append(block)
