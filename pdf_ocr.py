@@ -262,23 +262,130 @@ def _ocr_quality(texts: tuple[str, ...], scores: tuple[float, ...]) -> float:
     return quality
 
 
-def _ordered_ocr_text(texts, scores, boxes):
-    if boxes is not None and len(boxes) == len(texts):
-        paired_scores = scores if len(scores) == len(texts) else (None,) * len(texts)
-        ordered = sorted(
-            zip(texts, paired_scores, boxes),
-            key=lambda item: (
-                float(min(point[1] for point in item[2])),
-                float(min(point[0] for point in item[2])),
-            ),
+def _ordered_ocr_text(texts, scores, boxes, image_size=None):
+    """Rebuild reading order from text-box geometry, not tiny top-edge offsets.
+
+    Two/three dense prose columns are read top-to-bottom within each column.
+    Pages with more columns (tables/forms) are read row-by-row, grouping boxes
+    whose vertical positions overlap within a small tolerance. Short dashboard
+    tiles stay row-oriented rather than being mistaken for prose columns.
+    """
+    if boxes is None or len(boxes) != len(texts) or not texts:
+        return list(texts), list(scores), None
+
+    paired_scores = scores if len(scores) == len(texts) else (None,) * len(texts)
+    records = []
+    for index, (text, score, box) in enumerate(zip(texts, paired_scores, boxes)):
+        try:
+            points = tuple((float(point[0]), float(point[1])) for point in box)
+            if len(points) < 4 or not all(
+                math.isfinite(value) for point in points for value in point
+            ):
+                return list(texts), list(scores), None
+            left = min(point[0] for point in points)
+            top = min(point[1] for point in points)
+            right = max(point[0] for point in points)
+            bottom = max(point[1] for point in points)
+            height = bottom - top
+            if height <= 0 or right <= left:
+                return list(texts), list(scores), None
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return list(texts), list(scores), None
+
+        records.append({
+            "index": index,
+            "text": str(text),
+            "score": score,
+            "left": left,
+            "top": top,
+            "center_y": (top + bottom) / 2.0,
+            "height": height,
+            "characters": sum(character.isalnum() for character in str(text)),
+        })
+
+    heights = sorted(item["height"] for item in records)
+    middle = len(heights) // 2
+    median_height = (
+        heights[middle] if len(heights) % 2
+        else (heights[middle - 1] + heights[middle]) / 2.0
+    )
+    page_width = (
+        float(image_size[0])
+        if image_size is not None and len(image_size) >= 1
+        else 0.0
+    )
+    column_gap = max(18.0, median_height * 1.5, page_width * 0.012)
+
+    # Group line boxes by their left edge. Real prose columns tend to share a
+    # stable left margin even when the line lengths (and box centres) vary.
+    column_groups = []
+    for item in sorted(records, key=lambda value: (value["left"], value["center_y"])):
+        if not column_groups:
+            column_groups.append([item])
+            continue
+        previous_lefts = sorted(value["left"] for value in column_groups[-1])
+        group_middle = len(previous_lefts) // 2
+        median_left = (
+            previous_lefts[group_middle] if len(previous_lefts) % 2
+            else (previous_lefts[group_middle - 1] + previous_lefts[group_middle]) / 2.0
         )
-        ordered_texts = [item[0] for item in ordered]
-        ordered_scores = [
-            float(item[1]) for item in ordered
-            if item[1] is not None and math.isfinite(float(item[1]))
-        ]
-        return ordered_texts, ordered_scores
-    return list(texts), list(scores)
+        if item["left"] - median_left > column_gap:
+            column_groups.append([item])
+        else:
+            column_groups[-1].append(item)
+
+    ordered = []
+    mode = "rows"
+    column_major = (
+        2 <= len(column_groups) <= 3
+        and all(len(group) >= 5 for group in column_groups)
+        and sorted(item["characters"] for item in records)[len(records) // 2] >= 24
+    )
+    if column_major:
+        mode = "columns"
+        for group in column_groups:
+            ordered.extend(sorted(
+                group,
+                key=lambda item: (item["center_y"], item["left"]),
+            ))
+    else:
+        # Cluster nearly level text boxes into the same visual row before
+        # sorting left-to-right. This is important for wide tables: their
+        # cells rarely share an identical top coordinate.
+        row_tolerance = max(3.0, median_height * 0.65)
+        rows = []
+        for item in sorted(records, key=lambda value: value["center_y"]):
+            matching_row = None
+            matching_distance = None
+            for row in rows:
+                distance = abs(item["center_y"] - row["center_y"])
+                if distance <= row_tolerance and (
+                    matching_distance is None or distance < matching_distance
+                ):
+                    matching_row = row
+                    matching_distance = distance
+            if matching_row is None:
+                rows.append({"center_y": item["center_y"], "items": [item]})
+            else:
+                matching_row["items"].append(item)
+                matching_row["center_y"] = sum(
+                    value["center_y"] for value in matching_row["items"]
+                ) / len(matching_row["items"])
+        for row in sorted(rows, key=lambda value: value["center_y"]):
+            ordered.extend(sorted(row["items"], key=lambda item: item["left"]))
+
+    ordered_indices = [item["index"] for item in ordered]
+    original_indices = list(range(len(records)))
+    adjustment = None
+    if ordered_indices != original_indices and len(column_groups) > 1:
+        adjustment = f"reading_order_{mode}_{len(column_groups)}"
+
+    ordered_texts = [item["text"] for item in ordered]
+    ordered_scores = [
+        float(item["score"]) for item in ordered
+        if item["score"] is not None and math.isfinite(float(item["score"]))
+    ]
+    return ordered_texts, ordered_scores, adjustment
 
 
 def _recognise_page_image(engine, image):
@@ -293,8 +400,12 @@ def _recognise_page_image(engine, image):
     """
     base_result = engine(image)
     texts, scores, boxes = _ocr_payload(base_result)
-    ordered_texts, ordered_scores = _ordered_ocr_text(texts, scores, boxes)
+    ordered_texts, ordered_scores, order_correction = _ordered_ocr_text(
+        texts, scores, boxes, image.size
+    )
     corrections: list[str] = []
+    if order_correction is not None:
+        corrections.append(order_correction)
     confidence_values = list(ordered_scores)
 
     bounds = _vertical_text_region(boxes, image.size) if boxes is not None else None

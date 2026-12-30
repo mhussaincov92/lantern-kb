@@ -55,6 +55,113 @@ class FakeOcrAdapter(pdf_adapters.PdfOcrAdapter):
         return self.session
 
 
+class OcrReadingOrderTests(unittest.TestCase):
+    @staticmethod
+    def _box(left, top, width=120, height=16):
+        return (
+            (left, top),
+            (left + width, top),
+            (left + width, top + height),
+            (left, top + height),
+        )
+
+    def test_multi_column_prose_is_read_down_each_column(self):
+        left = [
+            "Left column paragraph line number one.",
+            "Left column paragraph line number two.",
+            "Left column paragraph line number three.",
+            "Left column paragraph line number four.",
+            "Left column paragraph line number five.",
+            "Left column paragraph line number six.",
+        ]
+        right = [
+            "Right column paragraph line number one.",
+            "Right column paragraph line number two.",
+            "Right column paragraph line number three.",
+            "Right column paragraph line number four.",
+            "Right column paragraph line number five.",
+            "Right column paragraph line number six.",
+        ]
+        texts = []
+        boxes = []
+        scores = []
+        # Input is visually row-interleaved, with small baseline differences.
+        for row in range(6):
+            texts.extend((left[row], right[row]))
+            boxes.extend((
+                self._box(20, 20 + row * 28),
+                self._box(520, 23 + row * 28),
+            ))
+            scores.extend((0.9, 0.8))
+
+        ordered, ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (1000, 1400)
+        )
+
+        self.assertEqual(ordered, left + right)
+        self.assertEqual(ordered_scores, [0.9] * 6 + [0.8] * 6)
+        self.assertEqual(adjustment, "reading_order_columns_2")
+
+    def test_dense_table_is_grouped_into_rows_before_left_to_right_sort(self):
+        columns = (20, 180, 340, 500)
+        texts = []
+        boxes = []
+        scores = []
+        # Simulate a recogniser that emits each table column from top to bottom.
+        for column, left in enumerate(columns):
+            for row in range(4):
+                texts.append(f"R{row + 1}C{column + 1}")
+                boxes.append(self._box(left, 30 + row * 32 + (column % 2) * 2, 55, 14))
+                scores.append(round(0.8 + column * 0.01, 2))
+
+        ordered, ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (900, 1200)
+        )
+
+        expected = [
+            f"R{row + 1}C{column + 1}"
+            for row in range(4)
+            for column in range(4)
+        ]
+        self.assertEqual(ordered, expected)
+        self.assertEqual(
+            ordered_scores,
+            [round(0.8 + column * 0.01, 2) for _row in range(4) for column in range(4)],
+        )
+        self.assertEqual(adjustment, "reading_order_rows_4")
+
+    def test_short_three_column_tiles_remain_row_oriented(self):
+        columns = (20, 320, 620)
+        texts = []
+        boxes = []
+        scores = []
+        for column, left in enumerate(columns):
+            for row in range(2):
+                texts.append(f"Tile {row + 1}-{column + 1}")
+                boxes.append(self._box(left, 40 + row * 100, 90, 16))
+                scores.append(0.9)
+
+        ordered, _scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (900, 1200)
+        )
+
+        self.assertEqual(
+            ordered,
+            ["Tile 1-1", "Tile 1-2", "Tile 1-3", "Tile 2-1", "Tile 2-2", "Tile 2-3"],
+        )
+        self.assertEqual(adjustment, "reading_order_rows_3")
+
+    def test_missing_or_mismatched_boxes_preserve_engine_order(self):
+        texts = ["second", "first"]
+        scores = [0.8, 0.9]
+        ordered, ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, [self._box(20, 40)], (900, 1200)
+        )
+        self.assertEqual(ordered, texts)
+        self.assertEqual(ordered_scores, scores)
+        self.assertIsNone(adjustment)
+
+
 class VerticalRegionRecoveryTests(unittest.TestCase):
     @staticmethod
     def _vertical_boxes():
