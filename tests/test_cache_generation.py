@@ -1374,6 +1374,182 @@ os._exit(0)
         self.assertEqual(integrity, "ok")
         self.assertEqual(values, ["committed-before-exit"])
 
+    def test_hard_process_exit_during_chunk_rebuild_recovers_previous_generation(self):
+        text = (
+            "The existing knowledge must remain searchable while a replacement "
+            "chunk generation is being prepared. Recovery must use the canonical "
+            "text retained in SQLite even when the original source is missing."
+        )
+        document_id = self.add_document(text, [1.0, 0.0, 0.0])
+        original_generation = kb.rebuild_and_publish_cache("test-embed")
+
+        with kb.database() as db:
+            original_chunks = [
+                tuple(row)
+                for row in db.execute(
+                    """
+                    SELECT chunk_number, start_offset, end_offset, embedding,
+                           embedding_model
+                    FROM chunks
+                    WHERE document_id = ? AND embedding_model = ?
+                    ORDER BY chunk_number
+                    """,
+                    (document_id, "test-embed"),
+                )
+            ]
+        self.assertEqual(len(original_chunks), 1)
+
+        # The child runs the real chunk-rebuild coordinator in a separate
+        # process. Its first embedding is committed to candidate staging; the
+        # second call terminates the process without Python cleanup handlers.
+        child_script = """
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import lantern_kb as kb
+
+kb.DATABASE_FILE = Path(sys.argv[1])
+kb._cache_state = kb.CacheRuntimeState()
+kb.initialise_database()
+kb._shutdown_event.clear()
+kb.CHUNK_SIZE = 96
+kb.CHUNK_STEP = 96
+kb.EMBED_COMMIT_BATCH_SIZE = 1
+kb.EMBED_MODEL = "test-embed"
+
+calls = {"count": 0}
+def terminate_after_one_committed_candidate(*_args, **_kwargs):
+    calls["count"] += 1
+    if calls["count"] == 2:
+        with kb.database() as check:
+            staged = check.execute(
+                "SELECT COUNT(*) FROM chunk_rebuild_staging"
+            ).fetchone()[0]
+        if staged < 1:
+            os._exit(78)
+        os._exit(77)
+    return np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+
+kb.embed_text = terminate_after_one_committed_candidate
+with kb.database() as db:
+    row = db.execute(
+        "SELECT id, filename, extracted_text FROM documents WHERE id = ?",
+        (int(sys.argv[2]),),
+    ).fetchone()
+    if row is None:
+        os._exit(79)
+    kb._ensure_document_chunks(
+        db, int(row["id"]), str(row["filename"]),
+        str(row["extracted_text"]), "test-embed"
+    )
+os._exit(80)
+"""
+        completed = subprocess.run(
+            [sys.executable, "-c", child_script, str(kb.DATABASE_FILE), str(document_id)],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(
+            completed.returncode,
+            77,
+            f"Child did not stop after its first committed candidate row: {completed.stderr}",
+        )
+
+        # A hard exit must leave SQLite recoverable. Before restart, the
+        # committed old chunk remains authoritative and the incomplete
+        # candidate is visible only in the disposable staging table.
+        with closing(sqlite3.connect(kb.DATABASE_FILE, timeout=10)) as crashed_db:
+            integrity = crashed_db.execute("PRAGMA integrity_check").fetchone()[0]
+            staged_count = crashed_db.execute(
+                "SELECT COUNT(*) FROM chunk_rebuild_staging"
+            ).fetchone()[0]
+            live_chunks = [
+                tuple(row)
+                for row in crashed_db.execute(
+                    """
+                    SELECT chunk_number, start_offset, end_offset, embedding,
+                           embedding_model
+                    FROM chunks
+                    WHERE document_id = ? AND embedding_model = ?
+                    ORDER BY chunk_number
+                    """,
+                    (document_id, "test-embed"),
+                )
+            ]
+        self.assertEqual(integrity, "ok")
+        self.assertGreaterEqual(staged_count, 1)
+        self.assertEqual(live_chunks, original_chunks)
+
+        # Recreate application startup. Its migration/recovery pass must
+        # discard only abandoned staging rows, not the last committed chunks.
+        kb._cache_state = kb.CacheRuntimeState()
+        kb.initialise_database()
+        with kb.database() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM chunk_rebuild_staging"
+                ).fetchone()[0],
+                0,
+            )
+            recovered_chunks = [
+                tuple(row)
+                for row in db.execute(
+                    """
+                    SELECT chunk_number, start_offset, end_offset, embedding,
+                           embedding_model
+                    FROM chunks
+                    WHERE document_id = ? AND embedding_model = ?
+                    ORDER BY chunk_number
+                    """,
+                    (document_id, "test-embed"),
+                )
+            ]
+        self.assertEqual(recovered_chunks, original_chunks)
+
+        recovered_generation = kb.rebuild_and_publish_cache("test-embed")
+        self.assertEqual(recovered_generation.row_count, 1)
+        self.assertIsNot(recovered_generation, original_generation)
+
+        # The source file is deliberately absent during repair: the canonical
+        # extracted text in SQLite must be enough to rebuild all chunks.
+        with patch.object(kb, "DOCS_DIR", Path(self.temp_dir.name) / "missing-source-folder"), patch.object(
+            kb, "EMBED_MODEL", "test-embed"
+        ), patch.object(kb, "CHUNK_SIZE", 96), patch.object(
+            kb, "CHUNK_STEP", 96
+        ), patch.object(kb, "EMBED_COMMIT_BATCH_SIZE", 1), patch.object(
+            kb, "embed_text", return_value=np.asarray([0.0, 1.0, 0.0], dtype=np.float32)
+        ):
+            repaired = kb.reindex()
+            repaired_payload = json.loads(repaired.body)
+            expected_chunk_count = len(kb.split_into_chunks(text))
+
+        self.assertEqual(repaired_payload["indexing_failures"], 0)
+        self.assertTrue(repaired_payload["cache_published"])
+        self.assertTrue(repaired_payload["cache_ready"])
+        self.assertFalse(repaired_payload["cache_dirty"])
+        with kb.database() as db:
+            final_chunks = db.execute(
+                """
+                SELECT COUNT(*) FROM chunks
+                WHERE document_id = ? AND embedding_model = ?
+                """,
+                (document_id, "test-embed"),
+            ).fetchone()[0]
+            remaining_staging = db.execute(
+                "SELECT COUNT(*) FROM chunk_rebuild_staging"
+            ).fetchone()[0]
+        self.assertEqual(final_chunks, expected_chunk_count)
+        self.assertGreater(final_chunks, len(original_chunks))
+        self.assertEqual(remaining_staging, 0)
+        final_generation = kb.get_active_cache()[0]
+        self.assertIsNotNone(final_generation)
+        self.assertEqual(final_generation.row_count, expected_chunk_count)
+
     def test_online_backup_includes_committed_wal_data_without_copying_sidecars(self):
         source_path = kb.DATABASE_FILE
         backup_path = Path(self.temp_dir.name) / "online-backup.sqlite3"
