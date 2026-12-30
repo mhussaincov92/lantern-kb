@@ -502,8 +502,18 @@ def _recognise_page_image(engine, image):
                 try:
                     rotated = region.rotate(rotation, expand=True)
                     candidate_result = engine(rotated)
-                    candidate_texts, candidate_scores, _candidate_boxes = _ocr_payload(
+                    candidate_texts, candidate_scores, candidate_boxes = _ocr_payload(
                         candidate_result
+                    )
+                    (
+                        candidate_texts,
+                        candidate_scores,
+                        candidate_order_correction,
+                    ) = _ordered_ocr_text(
+                        candidate_texts,
+                        candidate_scores,
+                        candidate_boxes,
+                        rotated.size,
                     )
                     candidate_quality = _ocr_quality(
                         candidate_texts, candidate_scores
@@ -522,6 +532,7 @@ def _recognise_page_image(engine, image):
                             rotation,
                             candidate_texts,
                             candidate_scores,
+                            candidate_order_correction,
                         )
                 finally:
                     if rotated is not None:
@@ -536,6 +547,7 @@ def _recognise_page_image(engine, image):
                 rotation,
                 candidate_texts,
                 candidate_scores,
+                candidate_order_correction,
             ) = best_candidate
             candidate_lines = [line.strip() for line in candidate_texts if line.strip()]
 
@@ -587,6 +599,10 @@ def _recognise_page_image(engine, image):
                     ordered_texts = [*filtered_texts, *replacement_lines]
                     confidence_values.extend(candidate_scores)
                     corrections.append(f"vertical_region_rotation_{rotation}")
+                    if candidate_order_correction is not None:
+                        corrections.append(
+                            f"vertical_region_{candidate_order_correction}"
+                        )
 
     recognised = "\n".join(ordered_texts).strip()
     confidence = (
