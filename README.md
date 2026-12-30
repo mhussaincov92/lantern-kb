@@ -1,4 +1,6 @@
-# Lantern Knowledge Base — SQLite refactor
+# Lantern Knowledge Base — local SQLite document knowledge proxy
+
+**First public Windows preview:** portable x64 and native ARM64 builds are being prepared. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for scope and known limitations, and [WINDOWS_PORTABLE_QUICK_START.md](WINDOWS_PORTABLE_QUICK_START.md) for first-run instructions. Published binaries will appear on the [GitHub Releases page](https://github.com/mhussaincov92/lantern-kb/releases).
 
 **License:** MIT. See [LICENSE](LICENSE). LanternKB is intended to be usable, modifiable, redistributable, and extensible, subject to the MIT copyright and permission notice.
 
