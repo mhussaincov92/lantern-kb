@@ -1,8 +1,10 @@
 import json
+import sqlite3
 import unittest
 from pathlib import Path
 
 from package_ocr_benchmark import (
+    _chunk_pages,
     _table_page_segments,
     extract_page_text,
     levenshtein_distance,
@@ -111,6 +113,43 @@ class BenchmarkScoringTests(unittest.TestCase):
             segments_twelve[1][:2],
             (100 + row_spans_twelve[0][0], 100 + row_spans_twelve[0][1]),
         )
+
+    def test_chunk_page_attribution_unions_page_spans_and_ocr_blocks(self):
+        with sqlite3.connect(":memory:") as db:
+            db.row_factory = sqlite3.Row
+            db.execute(
+                """
+                CREATE TABLE source_blocks (
+                    source_path TEXT NOT NULL,
+                    block_index INTEGER NOT NULL,
+                    block_type TEXT NOT NULL,
+                    page_number INTEGER,
+                    start_offset INTEGER NOT NULL,
+                    end_offset INTEGER NOT NULL,
+                    block_json TEXT NOT NULL
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT INTO source_blocks (
+                    source_path, block_index, block_type, page_number,
+                    start_offset, end_offset, block_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "source.pdf", 0, "text", 2, 10, 20,
+                    json.dumps({"kind": "ocr", "text": "Scanned text"}),
+                ),
+            )
+            pages = _chunk_pages(
+                db,
+                "source.pdf",
+                0,
+                20,
+                [{"page_number": 1, "start_offset": 0, "end_offset": 12}],
+            )
+        self.assertEqual(pages, [1, 2])
 
     def test_page_span_text_is_supplemented_with_page_numbered_ocr_blocks(self):
         full_text = "Native page one"

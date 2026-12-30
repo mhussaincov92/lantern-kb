@@ -346,14 +346,15 @@ def _chunk_pages(
         elif row["page_number"] is not None:
             pages.add(int(row["page_number"]))
 
-    if pages:
-        return sorted(pages)
-    return sorted(
-        int(span["page_number"])
-        for span in page_spans
-        if int(span["end_offset"]) > start_offset
-        and int(span["start_offset"]) < end_offset
-    )
+    # A hybrid document can contain page-numbered OCR/table blocks as well
+    # as legacy page spans. Both sources contribute to the same chunk.
+    for span in page_spans:
+        if (
+            int(span["end_offset"]) > start_offset
+            and int(span["start_offset"]) < end_offset
+        ):
+            pages.add(int(span["page_number"]))
+    return sorted(pages)
 
 
 def evaluate_retrieval(

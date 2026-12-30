@@ -3,23 +3,35 @@
   "version": "2.0",
   "synthetic": true,
   "page_count": 32,
+  "pdf_file": "LanternKB_OCR_Torture_Test_v2.pdf",
+  "design_target": {
+    "ocr_default_dpi": 220,
+    "ocr_page_pixel_budget": 12000000,
+    "purpose": "Exercise OCR invocation, page provenance, native/OCR separation, deduplication, orientation, reading order, tables, forms, graphics, indexing and retrieval.",
+    "separation_warning": "Do not put ANSWER_KEY.json, GROUND_TRUTH.txt, README.txt or CORPUS_SOURCES.md in the same LanternKB source folder as the benchmark PDF during a retrieval run.",
+    "page_mode_note": "Image-only pages are intentionally flattened scans. Pages 1, 7, 10 and 22 are native/selectable. Page 5 is hybrid. Page 28 is an intentional blank separator."
+  },
   "pages": [
     {
       "page": 1,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
+      "purpose": "Native cover; OCR should not run.",
       "must_contain": [
         "OCR TORTURE TEST",
         "version 2",
         "Thirty-two pages"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 828,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 2,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Clean image-only letter baseline; single column; near-collision asset IDs and signed values.",
       "must_contain": [
         "AEL-27-0416",
         "06:40",
@@ -34,6 +46,9 @@
         "-0.08 kPa",
         "+0.08 kPa"
       ],
+      "ground_truth_chars": 1215,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "VP-1O",
@@ -43,13 +58,13 @@
           "-0.08 kPa",
           "+0.08 kPa"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 3,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only two-column circular plus independent shaded sidebar; column order matters.",
       "must_contain": [
         "AB-27-14",
         "Stop C",
@@ -59,18 +74,21 @@
         "06-I8",
         "extension 247"
       ],
+      "ground_truth_chars": 1564,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "06-18",
           "06-I8"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 4,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only three-column matrix; score each column top-to-bottom before moving to the next.",
       "must_contain": [
         "P-04",
         "P-09",
@@ -82,6 +100,9 @@
         "09:25",
         "PER-0O4"
       ],
+      "ground_truth_chars": 1614,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "P-04",
@@ -95,13 +116,13 @@
           "PER-0O4",
           "PER-004"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 5,
       "mode": "mixed_native_and_raster_body",
       "ocr_expected": true,
+      "purpose": "Hybrid page. Native header and raster body intentionally repeat the same document title; verify OCR trigger, provenance and duplicate suppression.",
       "must_contain": [
         "MB-731",
         "07:12",
@@ -114,6 +135,9 @@
         "WO-27-00418",
         "REVIEW"
       ],
+      "ground_truth_chars": 1001,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "VP-1O",
@@ -123,13 +147,13 @@
           "SEAL-8826",
           "SEAL-882G"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 6,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only scanned form; labels and values, check state, and disposition should remain associated.",
       "must_contain": [
         "IR-27-062",
         "CASE-0B8",
@@ -140,13 +164,16 @@
         "RELEASE",
         "REVIEW"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 592,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 7,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
+      "purpose": "Native selectable table with vector rules. Exercise native text/table adapter; OCR should be skipped.",
       "must_contain": [
         "M-041",
         "M-044",
@@ -154,18 +181,21 @@
         "+0.08 kPa",
         "1,204.50 L"
       ],
+      "ground_truth_chars": 656,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "-0.08 kPa",
           "+0.08 kPa"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 8,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only dense raster table with multiple near-collision row labels and numeric formats.",
       "must_contain": [
         "A-017",
         "V-1O",
@@ -176,6 +206,9 @@
         "Store I",
         "0.750 L"
       ],
+      "ground_truth_chars": 823,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "V-1O",
@@ -189,13 +222,13 @@
           "Store 1",
           "Store I"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 9,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only continued table with repeated header and long wrapped cells; row identity must survive page boundary.",
       "must_contain": [
         "A-025",
         "A-030",
@@ -204,13 +237,16 @@
         "1,25 bar",
         "page 8"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 1122,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": []
     },
     {
       "page": 10,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
+      "purpose": "Native landscape programme matrix; wide table and selectable text; OCR should be skipped.",
       "must_contain": [
         "LS-0B",
         "LS-08",
@@ -219,6 +255,9 @@
         "Door D-1O",
         "D-10"
       ],
+      "ground_truth_chars": 970,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "LS-0B",
@@ -228,13 +267,13 @@
           "D-1O",
           "D-10"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 11,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only 90-degree rotated central table embedded on an upright portrait page; orientation handling.",
       "must_contain": [
         "PMP-1O",
         "PMP-10",
@@ -242,13 +281,16 @@
         "1,204.05 L",
         "ROT-11B"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 545,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 12,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only policy schedule with nested clause numbering, footnotes and cross-references.",
       "must_contain": [
         "HOLD-27A",
         "18 months",
@@ -256,18 +298,21 @@
         "CERT-0B8",
         "CERT-088"
       ],
+      "ground_truth_chars": 1440,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "CERT-0B8",
           "CERT-088"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 13,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only two-column action-plan page with a separate sidebar and quotation block.",
       "must_contain": [
         "AAP-27-03",
         "MAP-27-03",
@@ -278,6 +323,9 @@
         "1:4",
         "ACC-3.2"
       ],
+      "ground_truth_chars": 1736,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "MAP-27-03",
@@ -287,13 +335,13 @@
           "1:14",
           "1:4"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 14,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only degraded photocopy: low contrast, downsample/upscale, blur, random speckle and slight skew.",
       "must_contain": [
         "EAST-12",
         "18 filters",
@@ -306,6 +354,9 @@
         "12.08 kg",
         "0.075 MPa"
       ],
+      "ground_truth_chars": 762,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "18",
@@ -319,13 +370,13 @@
           "5O5",
           "505"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 15,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only show-through simulation: reverse-side ghosting and low contrast; front-side text is authoritative.",
       "must_contain": [
         "BX-204",
         "34 folios",
@@ -335,6 +386,9 @@
         "VOID",
         "C-17"
       ],
+      "ground_truth_chars": 826,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "34",
@@ -344,13 +398,13 @@
           "REF-0B8",
           "REF-088"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 16,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only inspection sheet with diagonal watermark, receipt stamp and simulated handwritten marginal note.",
       "must_contain": [
         "PANEL-07",
         "PANEL-0T",
@@ -362,6 +416,9 @@
         "21 NOV 2026",
         "DRAFT"
       ],
+      "ground_truth_chars": 491,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "PANEL-07",
@@ -375,13 +432,13 @@
           "1,205.06 L",
           "1,205.60 L"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 17,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Landscape multilingual Latin script page: Welsh, French, German, Polish and Spanish diacritics; exploratory language scoring.",
       "must_contain": [
         "EN-271",
         "CY-271",
@@ -393,13 +450,16 @@
         "18,6 °C",
         "ŁD-271"
       ],
-      "critical_pairs": [],
-      "experimental_only": true
+      "ground_truth_chars": 949,
+      "experimental_only": true,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": []
     },
     {
       "page": 18,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only paper form with simulated cursive handwriting; handwriting recognition is exploratory, not a hard OCR gate.",
       "must_contain": [
         "VIS-27-118",
         "23/11/2026",
@@ -408,13 +468,16 @@
         "S-10",
         "K.R."
       ],
-      "critical_pairs": [],
-      "experimental_only": true
+      "ground_truth_chars": 400,
+      "experimental_only": true,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 19,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only chart with axis labels, numeric data labels, month labels and two callout boxes.",
       "must_contain": [
         "JAN",
         "FEB",
@@ -426,13 +489,16 @@
         "31",
         "12"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 476,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 20,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only flowchart with decision boxes, arrow direction, branch labels and a loop-like process path.",
       "must_contain": [
         "LOG-27-0612",
         "YES",
@@ -441,13 +507,16 @@
         "Hold for manual review",
         "Close with page provenance"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 633,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 21,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only site map with grid labels, legend, map symbols, rotated road label and north arrow.",
       "must_contain": [
         "MAP-27-03",
         "D4",
@@ -457,13 +526,16 @@
         "PLANT",
         "SERVICE ROAD"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 378,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 22,
       "mode": "native_selectable_text_and_vector",
       "ocr_expected": false,
+      "purpose": "Native selectable invoice; numeric alignment, negative credit, currency and totals; OCR should be skipped.",
       "must_contain": [
         "INV-27-0086",
         "SUP-0B8",
@@ -473,13 +545,16 @@
         "-£12.50",
         "LS-0B"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 805,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 23,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only dense two-column meeting minutes with nested numbering, footnotes and close identifiers.",
       "must_contain": [
         "ERP-27-11",
         "CASE-0B8",
@@ -491,6 +566,9 @@
         "4 votes to 1",
         "2026-05-04"
       ],
+      "ground_truth_chars": 1515,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "CASE-0B8",
@@ -500,13 +578,13 @@
           "RISK-0B8",
           "RISK-088"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 24,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only fax-style page with low resolution, ruled metadata and numeric near-collisions.",
       "must_contain": [
         "FAX-27-2411",
         "RS-2704",
@@ -520,6 +598,9 @@
         "8.60 kg",
         "RPL-2711"
       ],
+      "ground_truth_chars": 628,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "06:55",
@@ -537,13 +618,13 @@
           "8.06 kg",
           "8.60 kg"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 25,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only technical appendix with superscripts/subscripts, mathematical symbols, microprint and vertical marginal code.",
       "must_contain": [
         "Qₙ",
         "0.084 m³/h",
@@ -554,6 +635,9 @@
         "92.5 %",
         "M-25-B"
       ],
+      "ground_truth_chars": 781,
+      "experimental_only": true,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "0.084",
@@ -567,13 +651,13 @@
           "1,204.50",
           "1.204,50"
         ]
-      ],
-      "experimental_only": true
+      ]
     },
     {
       "page": 26,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only portrait page containing a 180-degree rotated register insert; upright footer remains distinct.",
       "must_contain": [
         "FC-0B8",
         "MT-104",
@@ -583,18 +667,21 @@
         "11:42",
         "VERIFY SERIAL"
       ],
+      "ground_truth_chars": 473,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
       "critical_pairs": [
         [
           "VK-1O",
           "PK-10"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 27,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only sparse correction slip with large blank area, a small text island and vertical stamp; OCR trigger threshold.",
       "must_contain": [
         "COR-27-009",
         "EAST-12",
@@ -603,21 +690,27 @@
         "24/11/2026",
         "CORRECTION APPLIED"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 265,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 28,
       "mode": "intentional_blank_separator",
       "ocr_expected": false,
+      "purpose": "Intentional blank separator. No OCR output is expected; do not hallucinate text.",
       "must_contain": [],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 0,
+      "experimental_only": false,
+      "reading_order": "top-to-bottom within each logical region; preserve labels with their values.",
+      "critical_pairs": []
     },
     {
       "page": 29,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only infographic with six independent tiles, multiple numbers and labels; preserve tile associations.",
       "must_contain": [
         "RESP-014",
         "COMP-186",
@@ -632,13 +725,16 @@
         "91 %",
         "£12,480.50"
       ],
-      "critical_pairs": [],
-      "experimental_only": false
+      "ground_truth_chars": 770,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
+      "critical_pairs": []
     },
     {
       "page": 30,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "A3 landscape image-only matrix with 18 rows, 10 columns and near-threshold measurements; test high pixel budget.",
       "must_contain": [
         "R-03",
         "805 mm",
@@ -648,6 +744,9 @@
         "1:14",
         "AC-0030"
       ],
+      "ground_truth_chars": 585,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "850 mm",
@@ -657,13 +756,13 @@
           "1:14",
           "1:4"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 31,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only two-column exception appendix with identifiers, unit styles, dates and evidence-chain relationship.",
       "must_contain": [
         "EX-27-04",
         "EX-27-O4",
@@ -675,6 +774,9 @@
         "J-VL",
         "J-V1"
       ],
+      "ground_truth_chars": 1100,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "EX-27-04",
@@ -688,13 +790,13 @@
           "J-VL",
           "J-V1"
         ]
-      ],
-      "experimental_only": false
+      ]
     },
     {
       "page": 32,
       "mode": "image_only_scan",
       "ocr_expected": true,
+      "purpose": "Image-only dense master index; check page references, cross-links and exact IDs.",
       "must_contain": [
         "AEL-REG-27",
         "PER-0O4",
@@ -705,13 +807,15 @@
         "INV-27-0086",
         "£659.16"
       ],
+      "ground_truth_chars": 1230,
+      "experimental_only": false,
+      "reading_order": "column-major where columns are explicitly labelled; row-wise for tables; preserve figure/label adjacency.",
       "critical_pairs": [
         [
           "PER-0O4",
           "PER-004"
         ]
-      ],
-      "experimental_only": false
+      ]
     }
   ],
   "retrieval_tests": [
@@ -893,8 +997,7 @@
       "id": "R30",
       "question": "Which record spans pages 8 and 9?",
       "answer": "AEL-REG-27",
-      "source_page": 32
-    },
+      "source_page": 32    },
     {
       "id": "R31",
       "question": "Which two references must not be merged in the minutes?",
@@ -907,5 +1010,54 @@
       "answer": "-£12.50",
       "source_page": 22
     }
-  ]
+  ],
+  "scoring": {
+    "recognition": "Compare OCR text to GROUND_TRUTH.txt. Report character error rate and word error rate separately; whitespace-only normalisation must not hide punctuation, minus signs or identifier errors.",
+    "critical_tokens": "Every must_contain token is required unless explicitly experimental_only. Critical pairs must remain distinct.",
+    "reading_order": "Score logical column order and region adjacency separately from character recognition. A correct word stream in the wrong column sequence is a layout failure.",
+    "tables": "Score row association, column association, repeated headers, continuation rows and merged-header interpretation separately. Pages 7 and 10 are native table/vector tests, not OCR tests.",
+    "forms": "Check field-label/value association and selected checkbox state. A printed option list without state is incomplete.",
+    "orientation": "Pages 11 and 26 challenge local orientation handling; page 17 is multilingual Latin-script; page 18 contains simulated handwriting and is exploratory.",
+    "image_quality": "Pages 14, 15 and 24 are degraded stress cases. Grade confidence/calibration and recovery, not just top-1 text.",
+    "sparse_and_blank": "Page 27 tests sparse OCR trigger thresholds. Page 28 must not produce invented text.",
+    "provenance": "Require one-based source page numbers and distinguish native text from OCR-added text where available. Page 5 should not duplicate its repeated title in canonical output.",
+    "retrieval": "Run R01-R32 only against a test-only database containing the PDF. Each answer must resolve to its expected source page; a plausible answer from another page is a fail."
+  },
+  "transcription_file": "LanternKB_OCR_Torture_Test_v2_GROUND_TRUTH.txt",
+  "ground_truth_note": "Transcription is authoring ground truth. For table pages, rows are listed in intended reading order. Pages 3, 4, 13, 17, 23 and 31 are column/region ordered. Comic Neue italic handwritten-style text on page 18 is simulated and experimental.",
+  "ground_truth_transcription": {
+    "1": "MEREFIELD CIVIC ARCHIVE / SYNTHETIC TRAINING SERIES\nOCR TORTURE TEST\nLanternKB benchmark - version 2\nThirty-two pages. Mixed native text, image-only scans, a hybrid page, tables, forms, diagrams, maps, unusual orientation, difficult print and multi-format-inspired public-sector layouts.\nCHALLENGE MAP\n02-05 clean scan, two/three columns, hybrid native and scanned body.\n06-11 forms, native/raster tables, repeated headers, rotation and landscape.\n12-18 policy schedules, sidebars, degraded scans, bleed-through, marks and handwriting.\n19-22 chart, flowchart, site map and dense financial record.\n23-32 footnotes, fax, tiny print, rotated inserts, sparse pages, infographic and A3 register.\nSYNTHETIC DATA ONLY - DO NOT USE OPERATIONALLY.\nThe answer key and ground truth are separate. Never import them beside the challenge PDF.",
+    "2": "NORTHBRIDGE CIVIC LEARNING TRUST\nTEMPORARY ACCESS AND EQUIPMENT RETURN\nFile AEL-27-0416 | Issue 06 | 18 November 2026\nTO: Site coordinators and records staff\nFROM: North Annex Duty Office\nDATE: Wednesday 25 November 2026\nSUBJECT: Temporary access window and instrument return\nThe authorised access window begins at 06:40 and ends at 08:25. No contractor may enter before 06:55 unless Duty Control records an exception under code EX-27.\nUse Gate 4, not Gate 9. The key is held at the East Wing Dispatch desk. Call 01632 960 781 and quote reference AEL-27-0416. The visitor register must show the actual arrival time, not the scheduled time.\nDo not confuse asset tag VP-1O with VP-10. The final character in VP-1O is a capital letter O; the final character in VP-10 is the numeral zero. The return count is 19 items, including three sealed sample jars.\nRecord the closing pressure as 0.084 MPa and the meter reading as 1,204.50 litres. A negative change of -0.08 kPa requires a review; +0.08 kPa is a different measurement.\nFile the signed paper copy under North Annex / Plant / November / 2026. The digital archive key is NAC-7F2-16. The retention schedule is eighteen months, unless a later hold notice is recorded.",
+    "3": "COMMUNITY ACCESS BULLETIN - Issue 14\nLEFT COLUMN\nWe would like families to use the temporary entrance on Vale Street while the west footpath is repaired. The usual route remains closed between 08:15 and 15:40.\nPupils arriving by minibus should wait at Stop C, not Stop G. The new marshal point is marked with a blue triangle on plan MAP-27-03.\nIf a child requires step-free access, telephone the office before 08:00. The temporary ramp is rated to 280 kg and must remain clear of storage boxes.\nThe breakfast club opens at 07:35. Late arrivals must use the intercom marked B-12. Do not press B-21; this rings the caretaker in the detached hall.\nRIGHT COLUMN\nParents and carers should keep the vehicle loop clear from 08:20 to 08:50. A delivery booked for 09:10 must use Bay 2 and quote delivery code DEL-0B7.\nGovernors will review the arrangement on 2 December 2026. The meeting paper includes the traffic count, access audit and a risk matrix on page 6.\nVisitors must wear a temporary badge. Badge 06-18 is not the same as badge 06-I8. The second badge contains a capital I.\nPlease report a damaged barrier using reference BARR-2711. If the barrier is already open, do not attempt to close it manually; contact the duty team on extension 247.\nSIDEBAR TODAY ONLY: Use Stop C for minibuses. Stop G remains out of service until the inspection certificate is signed.\nSIDEBAR CHECK THE BADGE: Badge 06-18 and badge 06-I8 are separate records. Do not merge them during data entry.\nCONTACT: Duty office extension 247. Records desk extension 219. Quote bulletin AB-27-14.",
+    "4": "THREE-PART COMMUNITY RESPONSE MATRIX - Revision D\nCOLUMN 1 - CHILDREN AND YOUNG PEOPLE\nWe would like our pupils to report a blocked path to the nearest marshal. Use route code P-04 for the east gate and P-09 for the nursery lane.\nChildren should wait inside the marked yellow box, not beside the delivery bay. The safe waiting point opens at 08:05 and closes at 08:55.\nIf an alarm sounds, follow the green arrows to Assembly Point 3. Do not return to the classroom for bags or coats.\nA pupil who needs a quiet route may use Corridor Q, provided a member of staff is present.\nCOLUMN 2 - PARENTS AND CARERS\nWe would like our families to check the weekly notice before travelling. The Tuesday collection time is 15:05, not 15:50.\nPlease use family code FAM-205 when requesting the alternate collection point. Code FAM-250 belongs to a different household record.\nA late collection after 16:30 is logged against record LATE-16-30. The office must record who collected the pupil and the time.\nContact the transport desk on extension 214 if the marked bus stop is inaccessible.\nCOLUMN 3 - GOVERNORS AND STAFF\nWe would like our staff to complete the access checklist before the first lesson. Form ACC-07 must be signed by the site lead.\nGovernors should review the incident trend for October and November; a count of 09 must not be read as 90.\nThe maintenance contractor arrives at 09:15 and must leave by 09:25. Permit code PER-0O4 uses a capital O in its final position. Permit PER-004 is the separate calibration record.\nKeep the upper gate locked when the site is unattended. Record any exception in register R-27-11.",
+    "5": "NATIVE HEADER: MEREFIELD SERVICE NOTE - MB-731. Issued 19 November 2026.\nSCANNED BODY: MEREFIELD SERVICE NOTE - MB-731. CONTROLLED COPY / BODY IMAGE / DUPLICATED HEADING.\nThe west circulation pump was inspected after the reported vibration. Two readings were captured at 07:12 and 07:18; the difference was 0.06 mm/s. The service limit is 2.40 mm/s. The recorded value was 2.34 mm/s.\nDo not confuse asset code VP-1O with VP-10. The first code ends in capital O. The replacement seal is batch SEAL-8826, not SEAL-882G.\nRoom B-14 remains closed until a second check is signed by the duty engineer. The inspection record is linked to work order WO-27-00418 and plan sheet P-06.\nA follow-up visit is booked for Thursday 26 November 2026 at 09:35. The responsible desk is North Annex Records, extension 247.\nThe closing temperature was 18.6 C; the preceding value was 18.9 C. A fall of -0.3 C is not the same as a rise of +0.3 C.\nRecord the final disposition as REVIEW, not RELEASE, until the second check.",
+    "6": "INCIDENT AND ACCESS REVIEW FORM IR-27-062\nRECORD ID: IR-27-062\nCASE REFERENCE: CASE-0B8\nLOCATION: North Annex / Zone C\nREPORTED TIME: 08:06\nINCIDENT DATE: 2026-11-20\nASSET TAG: VP-1O\nRELATED RECORD: WO-27-00418\nCONTACT POINT: North Records / extension 247\nDISPOSITION - SELECT ONE ONLY\n[ X ] ISOLATE\n[   ] MONITOR\n[   ] RELEASE\n[   ] REVIEW\nREASON: repeat alarm after two stable readings; do not close the record.\nReviewer initials: M. Vale. Date: 20/11/2026. Page code: IR-27-062-A.\nSTATUS KEY: ISOLATE = keep access closed. MONITOR = record further readings. RELEASE = authorised close-out.",
+    "7": "SHIFT LOG - NATIVE PDF TABLE\nRef | Area | Target | Window | Measured value / note | Required action\nM-041 | Pump 2 | 18.6 C | 06:15-06:35 | 18.4 C | Manual verify\nM-042 | Pump 3 | 0.084 MPa | 06:35-06:55 | 0.082 MPa | Auto hold\nM-043 | Valve 11 | 1,204.50 L | 06:55-07:15 | 1,204.05 L | Witness\nM-044 | Bay 05 | -0.08 kPa | 07:15-07:35 | +0.08 kPa | Escalate\nM-045 | Store 1 | 0.750 L | 07:35-07:55 | 0.705 L | Record only\nM-046 | Roof 2 | 2.40 mm/s | 07:55-08:15 | 2.34 mm/s | Review\nM-047 | East riser | 4.8 bar | 08:15-08:35 | 4.6 bar | Second check\nThe log contains M-044 and the measured values -0.08 kPa and +0.08 kPa. Do not normalise away the sign.",
+    "8": "NORTH ANNEX PLANT REGISTER\nGrouped header: Asset identification / Service window / Reading and condition\nAsset | Location | Tag | Start | Finish | Measured value | Condition / seal\nA-017 | Boiler room | V-1O | 06:15 | 06:40 | 0.084 MPa | seal 8826\nA-018 | Roof plant | V-10 | 06:40 | 07:05 | 0.082 MPa | seal 882G\nA-019 | East riser | V-11 | 07:05 | 07:25 | 0.075 m3 | witness 04\nA-020 | Pump hall | V-12 | 07:25 | 07:55 | 1,204.50 L | check 2\nA-021 | Bay O5 | V-13 | 07:55 | 08:10 | not available | manual read\nA-022 | Bay 05 | V-14 | 08:10 | 08:25 | 0.750 L | seal 8831\nA-023 | Store 1 | V-15 | 08:25 | 08:50 | -0.08 kPa | HOLD\nA-024 | Store I | V-16 | 08:50 | 09:05 | +0.08 kPa | REVIEW\nBay O5 and Bay 05 are different locations. Store 1 and Store I are separate. The tag V-1O ends with a capital O; V-10 ends with zero.",
+    "9": "NORTH ANNEX PLANT REGISTER - CONTINUED\nTable key AEL-REG-27. Repeated header: Asset | Location / note | Tag | Time | Value | Action / owner\nA-025 | West pump chamber - second access required | VP-21 | 09:05 | 2.34 mm/s | M. Vale / review\nA-026 | Upper roof plant - access by ladder only | VP-22 | 09:20 | 2.40 mm/s | R. Stone / witness\nA-027 | Subfloor meter - reading taken from remote display | MT-0B | 09:35 | 1,205.06 L | N. Hall / confirm\nA-028 | East duct - cover left in place pending permit | DT-12 | 09:50 | 0.084 MPa | Permit P-271 / hold\nA-029 | West store - seal code written across fold | SE-8O6 | 10:05 | seal 8806 | A. Reed / inspect\nA-030 | North corridor - row continues from previous page | CN-30 | 10:20 | not recorded | Carry forward note\nA-031 | Roof drain - decimal comma used on source sheet | RD-31 | 10:35 | 1,25 bar | Recheck units\nA-030 continues a note from page 1 of the register. Do not attach its location text to A-029. The table header is repeated and should not be indexed as a new asset.\nPreceding rows A-017 through A-024 appear on page 8. This page does not restart the asset sequence.",
+    "10": "ESTATE WORKS PROGRAMME - QUARTER 4\nWorkstream | Site | Owner | Wk 44 | Wk 45 | Wk 46 | Wk 47 | Wk 48 | Dependency / note\nAccess audit | North Annex | J. Vale | PLAN | VISIT | REVIEW | SIGN | CLOSE | Gate 4 must stay open\nRoof survey | East Wing | R. Stone | VISIT | VISIT | REPORT | HOLD | HOLD | Permit P-271 required\nLighting | Vale Street | N. Hall | ORDER | DELIVER | FIT | TEST | CLOSE | Part LS-0B, not LS-08\nLift service | South Hall | A. Reed | HOLD | CHECK | CHECK | RELEASE | CLOSE | Load limit 280 kg\nMeter review | Plant Block | M. Vale | READ | COMPARE | RECHECK | REPORT | CLOSE | 1,205.06 L is reference\nFire doors | Library | T. Green | SAMPLE | SAMPLE | REPAIR | TEST | SIGN | Door D-1O is capital O\nWeek labels refer to the Monday start date. The line for lighting identifies part LS-0B; LS-08 is a different catalogue code. Door D-1O ends in capital O; Door D-10 is the adjacent bay. The access audit is not complete until the SIGN column is recorded.",
+    "11": "ROTATED ATTACHMENT - SCAN ORIENTATION TEST\nAttachment 11B. The central table is deliberately rotated 90 degrees within a portrait page.\nRotated maintenance schedule - read after orientation\nZone | Asset | Value | Inspection | Next action\nA-1 | PMP-1O | 0.84 bar | 06:15 | RECHECK\nA-2 | PMP-10 | 0.48 bar | 06:45 | RELEASE\nB-4 | VAL-08 | 1,204.50 L | 07:10 | HOLD\nC-2 | VAL-0B | 1,204.05 L | 07:25 | REVIEW\nD-7 | SEN-17 | 18.6 C | 08:00 | SIGN OFF\nAttachment reference ROT-11B. The value for zone B-4 is 1,204.50 L. Zone C-2 has value 1,204.05 L.",
+    "12": "SCHEDULE 4 - RECORD RETENTION AND REVIEW\n4.1 Routine operational logs: Retain for 18 months after closure. If a review or claim is opened, suspend disposal and attach hold code HOLD-27A.\n4.1.1 Exception records: A temporary exception is retained for 36 months if it changes a safety decision. Record both the effective date and the date the exception was entered.\n4.2 Equipment test certificates: Retain for 6 years from the date the equipment is removed from service. A replacement certificate does not erase the previous certificate.\n4.2.1 Superseded certificates: Keep the previous certificate as a linked version. Do not replace certificate CERT-0B8 with CERT-088; these are distinct records.\n4.3 Visitor and contractor records: Retain for 12 months from the visit date unless a specific incident reference extends the retention period.\n4.4 Inspection photographs: Retain for 24 months. If an image contains a serial label, store the label transcription and the original image reference together.\n4.5 Appeal or dispute file: Retain until the final decision plus 12 months. Do not calculate the period from the first correspondence date.\nFOOTNOTE 1: Closure date means the date the authorised owner marks the record complete. FOOTNOTE 2: Hold prevents routine deletion. FOOTNOTE 3: The retention clock is paused while a hold remains active.\nCross-reference: clause 2.7.3; appendix R; table 4A. Footnote 2 applies to all rows marked HOLD.",
+    "13": "ACCESSIBILITY ACTION PLAN - IMPLEMENTATION NOTES\nPlan AAP-27-03. Review cycle: termly.\n1. Scope and governance. The plan covers the main building, nursery wing, sports hall, library and external routes. Each action has an owner, completion date and evidence reference.\n1.1. The premises lead maintains the master register. The inclusion governor reviews overdue actions at the first meeting in each term.\n1.2. Where a building project changes a route, the access audit must be updated before the route is reopened. Use plan code MAP-27-03, not MAP-27-O3.\n2. Communication. Families may request the plan in large print, audio or an editable document. Record the format requested and the date supplied.\n2.1. Do not use colour alone to show status. Add a word label such as OPEN, IN PROGRESS or COMPLETE.\n3. Physical environment. Door clear width must be at least 850 mm. A measurement of 805 mm is below target even where the door appears wide.\n3.1. The ramp gradient is recorded as 1:14. The alternative ratio 1:4 is not equivalent. Record the landing dimensions separately.\n3.2. Provide a hearing loop in Room H-12. Test reference HL-012 must be stored with the service certificate.\n4. Monitoring. A completed action is not closed until the evidence reference is attached. If evidence is missing, retain the status as IN PROGRESS.\n4.1. The next review is 15 January 2027. The prior review took place on 18 September 2026.\nTarget 3.2: All public routes must have a signed access check by 31 January 2027. Evidence ref ACC-3.2.\nA route is not accessible merely because the door can be opened. Its clear width, turning space and approach must all be checked.\nEvery closed action needs a date, owner, measured result and evidence reference.",
+    "14": "DUPLICATE - LOW CONTRAST PHOTOCOPY\nThe ledger batch is 007. Courier reference CD-0B8. Dispatch lane EAST-12.\nThe crate labelled EAST-12 contains 18 filters, not 81. The spare crate EAST-21 contains 42 filters, not 24.\nSeal 5O5 was broken at 07:05 and replaced by seal 5O5-A. The printed serial ends with capital O, not zero. Do not transcribe 5O5 as 505.\nFinal scale value: 12.08 kg. The acceptable range is 11.80 kg to 12.20 kg inclusive. Record the measured value before rounding.\nDo not round the pressure reading to 0.075 MPa. The values differ by a factor of ten.\nThe release desk is A. North, desk id N-07. North, desk id N-07, are two references in the original paper log.\nUpper margin note: CHECK SECOND COPY - NOT FOR DISPOSAL.\nStamp: COPY 3 - RECEIVED.",
+    "15": "ARCHIVE COPY - VERSO SHOW-THROUGH\nFront-side record: archive box BX-204, folder 17, item 06. The item was received on 4 May 2026.\nThe original count is 34 folios. A later pencil note says 43, but the signed inventory confirms 34.\nFolder label REF-0B8 is distinct from REF-088. The third character is a capital B in the first code and the digit 8 in the second.\nThe annex seal is green. The copy stamp is pale blue. The word VOID appears on the reverse only and is not the status of the front-side record.\nPage 2 contains the transfer signature. Page 3 contains the authorised date. Do not swap the two references.\nBox BX-204 remains in shelf position C-17. A shelf move requires a new custody entry.\nFRONT-SIDE STATUS: RETAIN - reviewed and confirmed. The faded reverse impression is not an instruction to destroy this record.",
+    "16": "INSPECTION SHEET WITH OVERPRINTS\nCheck | Expected | Observed | Result\nDoor clearance | 850 mm | 852 mm | PASS\nRamp gradient | 1:14 | 1:14 | PASS\nAlarm panel | PANEL-07 | PANEL-0T | RECHECK\nSeal number | SE-8806 | SE-88O6 | VERIFY\nMeter reading | 1,205.06 L | 1,205.60 L | HOLD\nOverprint watermark: DRAFT - NOT VERIFIED.\nStamp: RECEIVED / 21 NOV 2026 / 14:06.\nHandwritten-style marginal note: check panel 07 again - J.V.\nAuthorised initials J.V. Review date 22/11/2026. Record code INS-16-27.",
+    "17": "REGIONAL SERVICE NOTE / NOTA DE SERVICIO\nENGLISH - REF EN-271: The north entrance remains closed until 14:30. Use the accessible route beside the library. The meter reads 1,204.50 litres.\nCYMRAEG - CY-271: Mae mynedfa’r gogledd ar gau tan 14:30. Defnyddiwch y llwybr hygyrch wrth ymyl y llyfrgell. Cyfeirnod: CY-271.\nFRANÇAIS - FR-271: L’entrée nord reste fermée jusqu’à 14 h 30. Utilisez le parcours accessible près de la bibliothèque. Pression: 1,25 bar.\nDEUTSCH - DE-271: Der Nordeingang bleibt bis 14:30 Uhr geschlossen. Bitte den barrierefreien Weg an der Bibliothek benutzen. Maß: 18,6 °C.\nPOLSKI - PL-271: Wejście północne pozostaje zamknięte do 14:30. Proszę użyć dostępnej trasy obok biblioteki. Numer sprawy: ŁD-271.\nESPAÑOL - ES-271: La entrada norte permanece cerrada hasta las 14:30. Utilice la ruta accesible junto a la biblioteca. Presión: 1,25 bar.\nScore each language separately. Do not silently transliterate or discard diacritics.",
+    "18": "VISITOR FEEDBACK / MANUAL COMPLETION\nVISIT REFERENCE: VIS-27-118\nDATE: 23/11/2026\nAREA VISITED: East Wing Library\nACCESS ROUTE USED: Route B / ramp 2\nCOMMENTS - SIMULATED HANDWRITING: ramp was clear at 09:20; sign was hard to read. please replace sign S-1O with S-10. call me after 15:30 - initials K.R.\nRequired action: follow up by 26/11/2026. The handwriting sample is for exploratory review only.",
+    "19": "MONTHLY ACCESS REQUESTS - DATA SUMMARY\nReporting period April to October 2026. Chart title: Number of completed requests.\nJAN 12; FEB 18; MAR 16; APR 25; MAY 22; JUN 31; JUL 28.\nHighest month: June recorded 31 completed requests. October is not included in this chart.\nLowest month: January recorded 12 completed requests. The chart begins in January.\nThe vertical axis is a count of completed requests, not a percentage. Do not infer a value for August, September or October.",
+    "20": "RECORD TRIAGE - DECISION FLOW\nProcess map PR-27-04.\nReport received: LOG-27-0612.\nDecision: Is the source record complete? NO -> Return to author for missing fields. YES -> Check location and date fields.\nPotential duplicate found? CHECK -> Compare exact identifier.\nIf identifier does not match: Hold for manual review. If evidence matches: INDEX.\nIf conflict remains: Escalate to records lead. If no conflict remains: Close with page provenance.\nFlowchart key: YES and NO labels belong to their own arrows. A record with a conflicting identifier must be held for manual review; a matched record may be indexed with page provenance.",
+    "21": "NORTH ANNEX SITE PLAN - GRID REFERENCE\nPlan MAP-27-03. Not to scale.\nGrid labels: A1 through F5.\nHALL 1 = public hall; STORE = equipment store; NURSERY = early years wing; LIBRARY = east library; PLANT = plant room; SPORTS = sports hall.\nSERVICE ROAD - KEEP CLEAR is marked in red. Main accessible entrance is at grid D4.\nMAIN ENTRANCE: D4. SERVICE GATE: A2. ASSEMBLY POINT: E5.",
+    "22": "INVOICE - FACILITIES RESPONSE\nInvoice INV-27-0086. Supplier account SUP-0B8. Issue date 24/11/2026.\nSupplier: North Annex Repair Desk, Unit 4, Vale Yard, account SUP-0B8.\nBill to: Merefield Civic Archive, Accounts Section, reference AEL-27-0416.\nCode | Description | Qty | Unit price | Line total\nLS-0B | Low-energy lamp module | 12 | £18.40 | £220.80\nSR-14 | Safety rail kit | 2 | £84.50 | £169.00\nLAB-06 | Installation labour | 3.5 h | £42.00 | £147.00\nCHK-02 | Post-installation check | 1 | £25.00 | £25.00\nCR-01 | Credit for returned part | 1 | -£12.50 | -£12.50\nSubtotal £549.30. VAT rate 20%. VAT amount £109.86. Total due £659.16.\nPayment terms: 30 days from issue date. Quote invoice INV-27-0086 and supplier account SUP-0B8. The credit line is negative £12.50; do not add it as a positive charge.",
+    "23": "MINUTES OF THE ESTATES REVIEW PANEL\nMeeting ref ERP-27-11. Held 23 November 2026.\n1. Attendance. Present: chair A. North; J. Vale; M. Reed; secretary T. Green. Apologies: R. Stone. The quorum was confirmed at 09:05.\n2. Previous minutes. The panel approved minute 27/08 subject to correction of reference CASE-0B8. The previous draft incorrectly showed CASE-088.\n3. Access audit. The clear width at Door 14 measured 852 mm. The minimum target is 850 mm. The threshold at Door 16 measured 11 mm and requires a follow-up review.\n4. Risk register. Item RISK-0B8 remains OPEN until the alarm panel is retested. Item RISK-088 is a separate closed record and must not be merged.\n5. Finance. The panel noted a provisional spend of £659.16 under invoice INV-27-0086. The credit note is -£12.50.\n6. Decision. The panel agreed to defer final closure of action AAP-27-03 until measured evidence is attached. The decision was carried 4 votes to 1.\n6.1. Dissent. One member asked that the date 04/05/2026 be written in ISO form as 2026-05-04 to avoid day/month ambiguity.\n7. Actions. J. Vale to obtain the second alarm test by 26 November. T. Green to issue corrected minutes by 27 November. M. Reed to confirm the purchase order.\n8. Next meeting. 15 December 2026 at 10:30, Room H-12. A remote joining link will be added to the agenda pack.\nFootnote a: carried refers to the vote outcome. Footnote b: provisional spend excludes any later adjustment.\nResolution: Action AAP-27-03 remains open. Next review date: 15 December 2026.",
+    "24": "FAX TRANSMISSION - RECEIVING COPY\nReceived 24/11/2026. Machine ID FAX-04.\nFROM: North Annex Dispatch\nTO: Merefield Records\nFAX REF: FAX-27-2411\nPAGES: 3 including this cover\nSTATUS: RECEIVED - PAGE 2 OF 3\nPlease amend route schedule RS-2704. The service gate opens at 06:55 and closes at 09:25. The previous copy incorrectly showed 06:05.\nThe telephone extension is 214, not 241. The stores reference is ST-0B4. Do not substitute ST-084.\nOn line 6, the recorded weight is 8.06 kg. The handwritten correction to 8.60 kg was not authorised. Retain 8.06 kg pending a witness check.\nPlease confirm receipt using reply code RPL-2711.",
+    "25": "TECHNICAL APPENDIX - MEASUREMENT CONVENTIONS\nThe reference flow Qₙ is expressed in m³/h. The measured value is 1.204 x 10³ L/h. Where the instrument displays delta P, retain the sign and the unit shown on the original panel.\nFormula 1: V2 = V1 + (Q x t) / 60. Formula 2: eta = Pout / Pin x 100 %. Formula 3: pH = -log10[H+]. The minus sign in Formula 3 is mathematical, not a bullet.\nREFERENCE VALUES: Qₙ 0.084 m³/h; ΔP -0.08 kPa; Tₛ 18.6 °C; H₂O 0.750 L; CO₂ 410 ppm; ηmax 92.5 %.\nCONTROL TOKEN SET: AEL-27-0416 / AEL-27-04I6 / B-1O / B-10 / 0.084 / 0.804 / -0.08 / +0.08 / 1,204.50 / 1.204,50.\nMargin notes: the subscript n identifies a nominal value. The superscript 3 in m3 is an exponent. A decimal comma is not a thousands separator in the French section.\nMARGIN CODE M-25-B.",
+    "26": "ATTACHMENT C - SIDEWAYS REGISTER EXTRACT\nThe outer page is portrait; the insert panel is rotated 180 degrees.\nATTACHMENT C / RETURNED EQUIPMENT\nItem | Serial | Return status | Time\nFilter case | FC-0B8 | SEALED | 11:06\nMeter unit | MT-104 | MISSING TAG | 11:18\nValve key | VK-1O | RETURNED | 11:25\nPressure kit | PK-10 | HOLD | 11:42\nVERIFY SERIAL BEFORE INDEXING\nOuter-page note: PK-10 is a digit-zero serial. VK-1O ends in capital letter O. These are not interchangeable.",
+    "27": "SUPPLEMENTARY CORRECTION SLIP\nCORRECTION REF: COR-27-009\nReplace line 4 of register AEL-REG-27 with: “The EAST-12 crate contains 18 filters.” The previous scan misread 18 as 81.\nAUTHORISED: T.GREEN. DATE: 24/11/2026.\nVertical stamp: CORRECTION APPLIED - COR-27-009.",
+    "28": "",
+    "29": "SERVICE PERFORMANCE - AT A GLANCE\n01 / RESPONSE TIME: Median acknowledgement 14 min. Target 20 min. Ref RESP-014.\n02 / COMPLETION: Completed requests 186. Open requests 24. Ref COMP-186.\n03 / ACCESS AUDIT: Routes checked 32. Actions overdue 4. Ref AUD-032.\n04 / EQUIPMENT: Certificates current 91 %. Expiring in 30 days 7. Ref CERT-091.\n05 / FINANCE: Approved spend £12,480.50. Remaining £2,019.50. Ref FIN-1248.\n06 / FOLLOW-UP: Next review 15 December 2026. Lead J. Vale. Ref REV-1512.\nThe median acknowledgement is below the target, but four access actions remain overdue. Certificates current is a percentage. Completed requests and open requests are counts.\nDo not combine values across tiles. The ref code is part of each individual tile and determines its meaning.",
+    "30": "A3 FOLD-OUT - ESTATE ROOM / ACCESS MATRIX\nA3 landscape. High pixel count. Dense cells.\nColumns: Room | Use | Door width | Turning diameter | Ramp | Loop | Alarm | Route | Review ref | Status.\nRows R-01 through R-18 contain distinct room values. R-03 has 805 mm and is below the 850 mm minimum. R-14 has ramp ratio 1:4; do not confuse it with 1:14. Each row has a unique review reference.\nExample rows: R-01 Office 852 mm 1520 mm 1:14 NO AL-01 B2 AC-0028 IN PROGRESS. R-03 Hall 805 mm 1600 mm 1:14 TEST AL-03 D4 AC-0030 HOLD. R-14 Library 805 mm 1400 mm 1:4 YES AL-14 E3 AC-0041 CLOSED.",
+    "31": "APPENDIX F - CROSS-REFERENCES AND EXCEPTIONS\nF.1. Exception register. EX-27-04 applies to Gate 4; EX-27-O4 applies to a legacy code with the letter O. The entries are not aliases.\nF.2. Retention. Routine access records are retained for 18 months. A formal hold extends retention until release plus 12 months.\nF.3. Evidence. Photograph IMG-27-006 supports audit ACC-003. Photograph IMG-27-0O6 is an earlier duplicate and must not be substituted.\nF.4. Page references. AEL-REG-27 begins on page 8 and continues on page 9. The related shift log is on page 7.\nF.5. Units. The French appendix uses 1,25 bar. The English appendix uses 1.25 bar. Both represent the same decimal quantity.\nF.6. Date forms. 04/05/2026 means 4 May 2026 in this file. The ISO value is 2026-05-04.\nF.7. Status. HOLD is an open restriction; HELD is a historical event. The terms are not interchangeable.\nF.8. Owner. Record owner code J-VL is distinct from J-V1. The final character in J-V1 is a numeral one.\nEvidence chain: ACC-003 -> IMG-27-006 -> AEL-REG-27 page 8. If the image identifier changes, the evidence chain is broken.",
+    "32": "MASTER INDEX - RECORDS AND SUPPORTING EVIDENCE\nRecord | Type | Source page | Key value | Related record | State\nAEL-27-0416 | Access notice | 2 | 06:40-08:25 | EX-27 | CURRENT\nAB-27-14 | Community bulletin | 3 | Stop C | MAP-27-03 | CURRENT\nPER-0O4 | Permit | 4 | capital O | IR-27-062 | CHECK\nMB-731 | Service note | 5 | 2.34 mm/s | WO-27-00418 | REVIEW\nIR-27-062 | Incident form | 6 | ISOLATE | CASE-0B8 | OPEN\nM-044 | Shift log | 7 | -0.08 / +0.08 | M-045 | ESCALATE\nAEL-REG-27 | Plant register | 8-9 | A-017 to A-031 | ROT-11B | ACTIVE\nERP-27-11 | Meeting minutes | 23 | 4 votes to 1 | AAP-27-03 | OPEN\nFAX-27-2411 | Fax | 24 | RPL-2711 | RS-2704 | RECEIVED\nCOR-27-009 | Correction slip | 27 | 18 not 81 | AEL-REG-27 | APPLIED\nAAP-27-03 | Action plan | 13 | 31 Jan 2027 | ACC-3.2 | IN PROGRESS\nINV-27-0086 | Invoice | 22 | £659.16 | SUP-0B8 | DUE\nMIDX-27-32 | Master index | 32 | 32 pages | ARC-27-009 | FINAL\nThe record AEL-REG-27 spans pages 8 and 9; the master index is on page 32.\nRetain the difference between the letter O and the digit 0 in PER-0O4. PER-004 is a separate calibration reference, not an alias. Also preserve the two signed shift-log values. An answer from the wrong page is not a correct retrieval result."
+  },
+  "source_provenance": "The synthetic layouts were informed by public document-design guidance, public-school policy/report formats, and open document-layout/form datasets. No school pupil, staff, parent or contact record has been copied into this benchmark."
 }
