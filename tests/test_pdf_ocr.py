@@ -302,7 +302,7 @@ class OcrReadingOrderTests(unittest.TestCase):
                 scores.append(0.94)
         detached_text = "P-04"
         texts.append(detached_text)
-        boxes.append(self._box(855, 90, 32, 16))
+        boxes.append(self._box(855, 75, 32, 16))
         scores.append(0.99)
 
         expected = (
