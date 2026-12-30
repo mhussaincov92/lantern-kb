@@ -3186,7 +3186,7 @@ PDF_MAX_PAGES = 10_000
 # Bump these when the corresponding PDF pipeline logic changes independently
 # of the installed adapter package version. These revisions are PDF-only.
 PDF_LAYOUT_PROFILE_REVISION = 3
-PDF_OCR_PROFILE_REVISION = 4
+PDF_OCR_PROFILE_REVISION = 5
 IMAGE_OCR_PROFILE_REVISION = 1
 
 

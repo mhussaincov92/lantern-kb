@@ -282,6 +282,46 @@ class OcrReadingOrderTests(unittest.TestCase):
         self.assertEqual(ordered, expected)
         self.assertEqual(adjustment, "reading_order_columns_3")
 
+    def test_three_columns_tolerate_one_detached_ocr_fragment(self):
+        columns = (20, 300, 580)
+        texts = []
+        boxes = []
+        scores = []
+        panel_lines = {
+            1: [f"Left article paragraph number {i} has enough words to represent a complete line." for i in range(1, 6)],
+            2: [f"Middle article paragraph number {i} has enough words to represent a complete line." for i in range(1, 6)],
+            3: [f"Right panel paragraph number {i} has enough words to represent a complete line." for i in range(1, 6)],
+        }
+
+        # Simulate the OCR engine returning ordinary rows across all three
+        # panels, followed by one short sidebar marker at a detached x edge.
+        for row in range(5):
+            for panel, left in enumerate(columns, start=1):
+                texts.append(panel_lines[panel][row])
+                boxes.append(self._box(left, 30 + row * 30, 230, 16))
+                scores.append(0.94)
+        detached_text = "P-04"
+        texts.append(detached_text)
+        boxes.append(self._box(855, 90, 32, 16))
+        scores.append(0.99)
+
+        expected = (
+            panel_lines[1]
+            + panel_lines[2]
+            + [
+                panel_lines[3][0],
+                panel_lines[3][1],
+                detached_text,
+                *panel_lines[3][2:],
+            ]
+        )
+        ordered, _ordered_scores, adjustment = pdf_ocr._ordered_ocr_text(
+            texts, scores, boxes, (900, 1200)
+        )
+
+        self.assertEqual(ordered, expected)
+        self.assertEqual(adjustment, "reading_order_columns_3")
+
     def test_dense_table_is_grouped_into_rows_before_left_to_right_sort(self):
         columns = (20, 180, 340, 500)
         texts = []

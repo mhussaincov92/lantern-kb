@@ -342,27 +342,62 @@ def _ordered_ocr_text(texts, scores, boxes, image_size=None):
     median_characters = sorted(
         item["characters"] for item in records
     )[len(records) // 2]
+
+    # A genuine prose column usually contains several text lines. OCR can
+    # detach one short bullet/number/side-label at a different left edge,
+    # creating an extra singleton group. Do not let one or two such fragments
+    # veto an otherwise clear two/three-column layout. Attach each small group
+    # to its nearest substantial column, then sort that column by vertical
+    # position. Dense tables still have many substantial groups and remain
+    # on the row-major path.
+    substantial_groups = [
+        group for group in column_groups if len(group) >= 5
+    ]
+    detached_groups = [
+        group for group in column_groups if len(group) < 5
+    ]
+
+    def median_group_left(group):
+        lefts = sorted(item["left"] for item in group)
+        middle = len(lefts) // 2
+        if len(lefts) % 2:
+            return lefts[middle]
+        return (lefts[middle - 1] + lefts[middle]) / 2.0
+
     column_major = (
-        2 <= len(column_groups) <= 3
-        and all(len(group) >= 5 for group in column_groups)
-        # The real policy matrix contains short numbered/identifier lines. A
-        # 24-character median wrongly rejects those genuine columns even when
-        # geometry clearly shows three tall, independent panels.
+        2 <= len(substantial_groups) <= 3
+        and len(detached_groups) <= 2
         and median_characters >= 12
     )
+    reading_columns = [list(group) for group in substantial_groups]
+    if column_major:
+        for detached in detached_groups:
+            detached_left = median_group_left(detached)
+            nearest_column = min(
+                range(len(reading_columns)),
+                key=lambda index: abs(
+                    median_group_left(reading_columns[index]) - detached_left
+                ),
+            )
+            reading_columns[nearest_column].extend(detached)
+
     if len(column_groups) > 1:
         _LOGGER.info(
             "OCR reading-order geometry: boxes=%d groups=%d group_sizes=%s "
+            "column_groups=%d detached_groups=%s column_lefts=%s "
             "median_chars=%d column_major=%s",
             len(records),
             len(column_groups),
             tuple(len(group) for group in column_groups),
+            len(substantial_groups),
+            tuple(len(group) for group in detached_groups),
+            tuple(round(median_group_left(group), 1) for group in column_groups),
             median_characters,
             column_major,
         )
     if column_major:
         mode = "columns"
-        for group in column_groups:
+        for group in reading_columns:
             ordered.extend(sorted(
                 group,
                 key=lambda item: (item["center_y"], item["left"]),
