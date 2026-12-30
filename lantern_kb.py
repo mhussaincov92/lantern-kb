@@ -4817,10 +4817,12 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
     Construct a validated, immutable CacheGeneration from one consistent SQLite
     read transaction and atomically publish it.
 
-    Every non-empty document must have exactly the expected number of
-    chunks for the configured chunking settings. Every stored vector must be
-    valid and dimension-consistent; incomplete or corrupt data fails the
-    generation rather than silently publishing a reduced search index.
+    Documents with committed chunks must have a complete, valid chunk set.
+    A newly imported non-empty document with no committed chunks may be deferred
+    when other committed chunks exist: its incomplete candidate is not searchable,
+    but it must not hide previously committed knowledge after a process crash.
+    Partial chunk sets, stale metadata, orphan rows, and corrupt vectors still
+    fail the generation rather than publishing an unsafe index.
     """
     if model_name is None:
         model_name = _current_embedding_identity()
@@ -4872,14 +4874,28 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                 """,
                 (model_name,),
             )
+            unindexed_document_count = 0
             for document_row in coverage_cursor:
                 raise_if_shutting_down()
                 document_id = int(document_row["id"])
                 stored_chunks = int(document_row["stored_chunks"])
+                expected_specs = build_document_chunk_specs(
+                    db, document_id, document_row["extracted_text"]
+                )
 
-                # Compare the expected character spans directly against a
-                # streaming SQLite cursor. Do not build a list containing every
-                # repeated chunk string just to validate offsets on startup.
+                # A process may stop after the canonical document text is
+                # committed but before its first complete chunk generation is
+                # published. If other documents already have committed chunks,
+                # keep those searchable and report this document as pending.
+                # If the whole database has no chunks, retain the existing
+                # degraded-startup behaviour instead of publishing an empty cache.
+                if expected_specs and stored_chunks == 0 and total_rows > 0:
+                    unindexed_document_count += 1
+                    continue
+
+                # Compare expected character spans directly against a streaming
+                # cursor. A document with any live rows must be fully consistent;
+                # partial/stale sets cannot safely be mixed into the cache.
                 metadata_cursor = db.execute(
                     """
                     SELECT chunk_number, start_offset, end_offset,
@@ -4892,9 +4908,6 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                 )
                 expected_count = 0
                 try:
-                    expected_specs = build_document_chunk_specs(
-                        db, document_id, document_row["extracted_text"]
-                    )
                     for expected_number, spec in enumerate(expected_specs, start=1):
                         raise_if_shutting_down()
                         expected_count = expected_number
@@ -4932,6 +4945,14 @@ def rebuild_and_publish_cache(model_name: str | None = None) -> CacheGeneration:
                         f"stored chunk(s), expected {expected_count} for model="
                         f"{model_name}; run POST /reindex"
                     )
+
+            if unindexed_document_count:
+                log.warning(
+                    "Cache rebuild retained %d committed vector(s) while deferring "
+                    "%d non-empty document(s) with no committed chunks; run POST /reindex.",
+                    total_rows,
+                    unindexed_document_count,
+                )
 
             if total_rows == 0:
                 # An empty chunks table is only a valid empty cache when there
@@ -6964,11 +6985,26 @@ def _log_startup_status() -> None:
 
 @app.get("/health")
 def health() -> dict:
+    active_embedding_identity = _current_embedding_identity()
     with database() as db:
         documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         chunks = db.execute(
             "SELECT COUNT(*) FROM chunks WHERE embedding_model = ?",
-            (_current_embedding_identity(),),
+            (active_embedding_identity,),
+        ).fetchone()[0]
+        documents_without_chunks = db.execute(
+            """
+            SELECT COUNT(*)
+            FROM documents AS d
+            WHERE length(trim(d.extracted_text)) > 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM chunks AS c
+                  WHERE c.document_id = d.id
+                    AND c.embedding_model = ?
+              )
+            """,
+            (active_embedding_identity,),
         ).fetchone()[0]
 
     cache_gen, dirty, last_error = get_active_cache()
@@ -6997,12 +7033,15 @@ def health() -> dict:
         "readiness": (
             "ready"
             if (
-                not RETRIEVAL_ENABLED
-                or (
-                    not EMBEDDING_QUERY_ENABLED
-                    and not HYBRID_RETRIEVAL_ENABLED
+                documents_without_chunks == 0
+                and (
+                    not RETRIEVAL_ENABLED
+                    or (
+                        not EMBEDDING_QUERY_ENABLED
+                        and not HYBRID_RETRIEVAL_ENABLED
+                    )
+                    or cache_ready
                 )
-                or cache_ready
             )
             else "degraded"
         ),
@@ -7027,6 +7066,7 @@ def health() -> dict:
         "embedding_adapter": EMBEDDING_ADAPTER_ID,
         "documents": documents,
         "chunks": chunks,
+        "documents_without_chunks": int(documents_without_chunks),
         # Keep the diagnostic field but never disclose the configured absolute path.
         "database": DATABASE_FILE.name,
         "cache_ready": cache_ready,
@@ -7058,7 +7098,10 @@ def health() -> dict:
             "hybrid_retrieval_index_status": index_status.get("status", "unknown"),
             "readiness": (
                 "ready"
-                if cache_ready or index_status.get("status") == "ready"
+                if (
+                    documents_without_chunks == 0
+                    and (cache_ready or index_status.get("status") == "ready")
+                )
                 else "degraded"
             ),
             "hybrid_retrieval_indexed_rows": int(index_status.get("indexed_rows", 0) or 0),

@@ -1255,6 +1255,53 @@ class CacheGenerationTests(unittest.TestCase):
         self.assertEqual(generation.matrix.shape, (0, 0))
         self.assertFalse(generation.matrix.flags.writeable)
 
+    def test_unindexed_new_document_does_not_hide_existing_searchable_cache(self):
+        existing_id = self.add_document(
+            "Previously imported knowledge remains searchable during recovery.",
+            [1.0, 0.0, 0.0],
+        )
+        pending_text = (
+            "This newly imported document has canonical text in SQLite but has "
+            "not yet committed its first complete chunk generation. "
+        ) * 5
+        pending_id = self.add_document(pending_text)
+
+        with patch.object(kb, "EMBED_MODEL", "test-embed"), patch.object(
+            kb, "CHUNK_SIZE", 100
+        ), patch.object(kb, "CHUNK_STEP", 100):
+            generation = kb.rebuild_and_publish_cache("test-embed")
+            self.assertEqual(generation.row_count, 1)
+            self.assertEqual(generation.document_ids, (existing_id,))
+            health_before_repair = kb.health()
+            self.assertTrue(health_before_repair["cache_ready"])
+            self.assertEqual(health_before_repair["cached_rows"], 1)
+            self.assertEqual(health_before_repair["documents_without_chunks"], 1)
+            self.assertEqual(health_before_repair["readiness"], "degraded")
+
+            with patch.object(
+                kb, "embed_text",
+                return_value=np.asarray([0.0, 1.0, 0.0], dtype=np.float32),
+            ), patch.object(kb, "EMBED_COMMIT_BATCH_SIZE", 1):
+                with kb.database() as db:
+                    row = db.execute(
+                        "SELECT filename, extracted_text FROM documents WHERE id = ?",
+                        (pending_id,),
+                    ).fetchone()
+                    kb._ensure_document_chunks(
+                        db,
+                        pending_id,
+                        str(row["filename"]),
+                        str(row["extracted_text"]),
+                        "test-embed",
+                    )
+
+            repaired_generation = kb.rebuild_and_publish_cache("test-embed")
+            self.assertGreater(repaired_generation.row_count, generation.row_count)
+            health_after_repair = kb.health()
+            self.assertTrue(health_after_repair["cache_ready"])
+            self.assertEqual(health_after_repair["documents_without_chunks"], 0)
+            self.assertEqual(health_after_repair["readiness"], "ready")
+
 
     def test_restart_discards_incomplete_staging_and_preserves_active_chunk_set(self):
         docs_dir = Path(self.temp_dir.name) / "docs"

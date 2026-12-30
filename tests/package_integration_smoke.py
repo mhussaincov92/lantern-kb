@@ -528,6 +528,8 @@ def hard_stop_packaged_reindex_smoke(
             or restarted_health.get("chunks") != 1
             or not restarted_health.get("cache_ready")
             or restarted_health.get("cached_rows") != 1
+            or restarted_health.get("documents_without_chunks") != 1
+            or restarted_health.get("readiness") != "degraded"
             or restarted_health.get("hybrid_retrieval_index_status") != "ready"
         ):
             raise AssertionError(
@@ -560,7 +562,9 @@ def hard_stop_packaged_reindex_smoke(
             repaired_health.get("documents") != 2
             or repaired_health.get("chunks", 0) <= 1
             or not repaired_health.get("cache_ready")
-            or not repaired_health.get("hybrid_retrieval_index_status") == "ready"
+            or repaired_health.get("documents_without_chunks") != 0
+            or repaired_health.get("readiness") != "ready"
+            or repaired_health.get("hybrid_retrieval_index_status") != "ready"
             or repaired_health.get("hybrid_retrieval_indexed_rows")
             != repaired_health.get("hybrid_retrieval_expected_rows")
         ):
