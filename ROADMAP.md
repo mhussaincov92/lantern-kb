@@ -1612,3 +1612,31 @@ Page 4 now reads each of its three audience panels completely before moving to t
 **Overall V2 comparison:** CER improved from 50.22% to **42.47%**; WER from 62.32% to **51.52%**. Required markers remain 225/239, critical pairs 36/41 and routes 32/32. SQLite FTS5 strict answer+page top-five improved from 20/32 to 21/32; expected page top-five remains 32/32. The reported full-corpus reindex time was 40.043 seconds in #527 versus 70.25 seconds in #518; treat this as an observed run-to-run difference, not a claimed concurrency or algorithmic speedup.
 
 **Next OCR work:** preserve this accepted detached-group rule and its geometry diagnostics. Investigate the two remaining confusable identifiers separately, with page-specific deterministic fixtures and no global DPI/model changes or page-number-specific heuristics. No PDF adapter interfaces or native table extraction code were changed; no merge or release has been made.
+
+### 2026-12-30 — rotated OCR crop geometry follow-up (run #531)
+
+The rotated-region recogniser now retains the candidate crop's text-box
+coordinates and applies the same geometry-based ordering used for full-page
+OCR before accepting a 90/270-degree candidate. A deterministic regression
+feeds the crop recogniser a column-major sequence and verifies it is restored
+to row order. The change is generic; it does not contain a page-number rule.
+
+Actions run [#531](https://github.com/mhussaincov92/lantern-kb/actions/runs/52858954335)
+passed **521/521 Windows tests**, all **9/9 provider-pairwise cases**, the
+Windows x64 executable/package gates, and the native Windows ARM64 build and
+OCR package smoke. The full 32-page packaged V2 benchmark passed with no
+regression against run #527: overall CER **42.47%**, WER **51.52%**, markers
+225/239, critical pairs 36/41, OCR routing 32/32, and lexical strict
+answer-plus-page top-five 21/32.
+
+**Important limitation:** this generic crop-ordering change did not improve
+the real page 11 V2 result. Page 11 remains at CER **88.07%**, WER **97.14%**,
+and 4/5 required markers; its accepted correction remains
+\`reading_order_rows_3, vertical_region_rotation_270\`. The synthetic geometry
+test proves the new sorting path works when crop boxes are column-major, but
+the V2 recogniser output already reaches the row-order path and still misses
+or confuses some cells (including the A-1/PMP-1O distinction). Do not describe
+page 11 as fixed or claim a measured accuracy improvement from this change.
+Keep OCR disabled by default and continue the page 11 recognition investigation
+separately. Page 3, page 4, and page 30 remain at their run #527 results.
+
