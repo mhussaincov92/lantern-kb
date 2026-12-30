@@ -461,6 +461,87 @@ class VerticalRegionRecoveryTests(unittest.TestCase):
         self.assertEqual(corrections, ("vertical_region_rotation_90",))
         self.assertIsNotNone(confidence)
 
+    def test_rotated_table_crop_uses_geometry_to_restore_row_order(self):
+        headers = ["Zone", "Asset", "Value", "Inspection", "Next action"]
+        rows = [
+            ["A-1", "PMP-1O", "0.84 bar", "06:15", "RECHECK"],
+            ["A-2", "PMP-10", "0.48 bar", "06:45", "RELEASE"],
+            ["B-4", "VAL-08", "1,204.50 L", "07:10", "HOLD"],
+            ["C-2", "VAL-0B", "1,204.05 L", "07:25", "REVIEW"],
+            ["D-7", "SEN-17", "18.6 C", "08:00", "SIGN OFF"],
+        ]
+        expected_lines = headers + [
+            value
+            for row in rows
+            for value in row
+        ]
+
+        # Simulate a sideways register. The page pass sees tall boxes, while
+        # each rotated crop returns its cells in column-major detector order.
+        vertical_boxes = [
+            ((100, 200), (112, 200), (112, 800), (100, 800)),
+            ((300, 220), (312, 220), (312, 820), (300, 820)),
+            ((500, 240), (512, 240), (512, 840), (500, 840)),
+            ((700, 260), (712, 260), (712, 860), (700, 860)),
+        ]
+        crop_texts = []
+        crop_boxes = []
+        for column, values in enumerate(zip(headers, *rows)):
+            for row, value in enumerate(values):
+                left = 12 + column * 138
+                top = 18 + row * 30
+                crop_texts.append(value)
+                crop_boxes.append((
+                    (left, top),
+                    (left + 112, top),
+                    (left + 112, top + 17),
+                    (left, top + 17),
+                ))
+
+        class FakeEngine:
+            def __init__(self):
+                self.calls = 0
+                self.rotated_sizes = []
+
+            def __call__(self, image):
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(
+                        txts=("x", "y", "z", "w", "Page heading"),
+                        scores=(0.31, 0.32, 0.30, 0.33, 0.96),
+                        boxes=(
+                            *vertical_boxes,
+                            ((10, 10), (260, 10), (260, 34), (10, 34)),
+                        ),
+                    )
+                self.rotated_sizes.append(image.size)
+                return SimpleNamespace(
+                    txts=tuple(crop_texts),
+                    scores=(0.95,) * len(crop_texts),
+                    boxes=tuple(crop_boxes),
+                )
+
+        image = Image.new("RGB", (900, 1400), "white")
+        engine = FakeEngine()
+        try:
+            text, confidence, corrections = pdf_ocr._recognise_page_image(
+                engine, image
+            )
+        finally:
+            image.close()
+
+        self.assertEqual(engine.calls, 3)
+        self.assertEqual(engine.rotated_sizes[0], engine.rotated_sizes[1])
+        self.assertEqual(text.splitlines(), ["Page heading", *expected_lines])
+        self.assertEqual(
+            corrections,
+            (
+                "vertical_region_rotation_90",
+                "vertical_region_reading_order_rows_5",
+            ),
+        )
+        self.assertIsNotNone(confidence)
+
     def test_horizontal_page_uses_only_one_ocr_pass(self):
         class FakeEngine:
             def __init__(self):
