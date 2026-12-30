@@ -142,8 +142,109 @@ def parse_ground_truth(path: Path) -> dict[int, str]:
     return parse_ground_truth_text(path.read_text(encoding="utf-8"))
 
 
-def extract_page_text(full_text: str, page_spans: list[dict]) -> dict[int, str]:
-    """Slice canonical extracted text using persisted one-based page spans."""
+def _table_from_block_payload(payload: dict):
+    """Rebuild one validated TableBlock from its durable SQLite JSON."""
+    from dataclasses import fields
+    import structured_extraction
+
+    allowed = {field.name for field in fields(structured_extraction.TableBlock)}
+    values = {key: value for key, value in payload.items() if key in allowed}
+    return structured_extraction.TableBlock(**values)
+
+
+def _table_page_segments(
+    table,
+    block_start: int,
+    block_end: int,
+) -> list[tuple[int, int, int]]:
+    """Map canonical table-prefix/row/suffix ranges back to source pages."""
+    import structured_extraction
+
+    canonical, prefix, row_spans, suffix = (
+        structured_extraction.serialize_table_for_chunking(table, 1)
+    )
+    first_page = (
+        int(table.page_number)
+        if table.page_number is not None
+        else int(table.source_pages[0]) if table.source_pages else None
+    )
+    if first_page is None:
+        return []
+    row_pages = list(table.row_page_numbers) or [
+        first_page for _ in table.rows
+    ]
+    if len(row_spans) != len(row_pages):
+        return [(block_start, block_end, first_page)]
+
+    segments: list[tuple[int, int, int]] = []
+    if prefix:
+        segments.append((block_start, block_start + len(prefix), first_page))
+    for (row_start, row_end), page in zip(row_spans, row_pages):
+        segments.append((
+            block_start + row_start,
+            block_start + row_end,
+            int(page),
+        ))
+    if suffix:
+        suffix_start = len(canonical) - len(suffix)
+        last_page = int(row_pages[-1]) if row_pages else first_page
+        segments.append((
+            block_start + suffix_start,
+            block_start + len(canonical),
+            last_page,
+        ))
+    if not segments:
+        segments.append((block_start, block_end, first_page))
+    return segments
+
+
+def _table_visible_text_by_page(payload: dict) -> list[tuple[int, str]]:
+    """Return actual table captions, source headers and cell values by page.
+
+    Structural labels added for retrieval (for example, "Row 1" and "Column 1")
+    are deliberately excluded from OCR accuracy scoring.
+    """
+    table = _table_from_block_payload(payload)
+    first_page = (
+        int(table.page_number)
+        if table.page_number is not None
+        else int(table.source_pages[0]) if table.source_pages else None
+    )
+    if first_page is None:
+        return []
+
+    output: list[tuple[int, str]] = []
+    if table.caption.strip():
+        output.append((first_page, table.caption.strip()))
+
+    if table.header_source.strip():
+        header_rows = table.header_rows or ((table.headers,) if table.headers else ())
+        for header in header_rows:
+            value = " ".join(str(cell).strip() for cell in header if str(cell).strip())
+            if value:
+                output.append((first_page, value))
+
+    row_pages = list(table.row_page_numbers) or [
+        first_page for _ in table.rows
+    ]
+    for row, page in zip(table.rows, row_pages):
+        value = " ".join(str(cell).strip() for cell in row if str(cell).strip())
+        if value:
+            output.append((int(page), value))
+    return output
+
+
+def extract_page_text(
+    full_text: str,
+    page_spans: list[dict],
+    source_blocks: list[dict] | None = None,
+) -> dict[int, str]:
+    """Rebuild visible source text per page from spans and durable blocks.
+
+    The legacy text-only PDF path uses page_spans. PDFs containing native tables
+    instead retain page numbers and per-row table provenance in source_blocks.
+    OCR supplement blocks are page-numbered in both paths.
+    """
     pages: dict[int, str] = {}
     for span in page_spans:
         page = int(span["page_number"])
@@ -152,6 +253,38 @@ def extract_page_text(full_text: str, page_spans: list[dict]) -> dict[int, str]:
         if start < 0 or end < start or end > len(full_text):
             raise ValueError(f"Invalid persisted source page span for page {page}.")
         pages[page] = full_text[start:end]
+
+    additions: dict[int, list[str]] = {}
+    for block in source_blocks or []:
+        page_value = block.get("page_number")
+        block_type = str(block.get("block_type", ""))
+        payload = block.get("block_json", {})
+        if isinstance(payload, str):
+            payload = json.loads(payload or "{}")
+        if not isinstance(payload, dict):
+            continue
+
+        if block_type == "text":
+            kind = str(payload.get("kind", ""))
+            # When page spans are present they already contain native text.
+            # Add only supplemental OCR TextBlocks to avoid double-counting it.
+            if page_value is not None and (not page_spans or kind == "ocr"):
+                value = str(payload.get("text", "")).strip()
+                if value:
+                    additions.setdefault(int(page_value), []).append(value)
+        elif block_type == "table" and not page_spans:
+            for page, value in _table_visible_text_by_page(payload):
+                if value:
+                    additions.setdefault(page, []).append(value)
+        elif block_type == "image" and page_value is not None:
+            value = str(payload.get("ocr_text", "")).strip()
+            if value:
+                additions.setdefault(int(page_value), []).append(value)
+
+    for page, values in additions.items():
+        prefix = pages.get(page, "").strip()
+        suffix = "\n".join(values).strip()
+        pages[page] = "\n".join(part for part in (prefix, suffix) if part)
     return pages
 
 
@@ -174,17 +307,31 @@ def _chunk_pages(
 ) -> list[int]:
     rows = db.execute(
         """
-        SELECT DISTINCT page_number
+        SELECT block_type, page_number, start_offset, end_offset, block_json
         FROM source_blocks
-        WHERE source_path = ? AND page_number IS NOT NULL
+        WHERE source_path = ?
           AND end_offset > ? AND start_offset < ?
-        ORDER BY page_number
+        ORDER BY block_index
         """,
         (source_path, start_offset, end_offset),
     ).fetchall()
-    pages = [int(row[0]) for row in rows]
+    pages: set[int] = set()
+    for row in rows:
+        block_type = str(row["block_type"])
+        if block_type == "table":
+            payload = json.loads(row["block_json"] or "{}")
+            table = _table_from_block_payload(payload)
+            segments = _table_page_segments(
+                table, int(row["start_offset"]), int(row["end_offset"])
+            )
+            for segment_start, segment_end, page in segments:
+                if segment_end > start_offset and segment_start < end_offset:
+                    pages.add(page)
+        elif row["page_number"] is not None:
+            pages.add(int(row["page_number"]))
+
     if pages:
-        return pages
+        return sorted(pages)
     return sorted(
         int(span["page_number"])
         for span in page_spans
@@ -274,16 +421,20 @@ def load_database_evidence(database_path: Path, filename: str):
                 f"The imported benchmark PDF was not found in SQLite: {filename}"
             )
         page_spans = json.loads(row["page_spans_json"] or "[]")
-        if not page_spans:
-            raise RuntimeError("LanternKB did not persist page spans for the benchmark PDF.")
-        page_texts = extract_page_text(str(row["extracted_text"] or ""), page_spans)
         blocks = db.execute(
             """
-            SELECT block_type, page_number, location, block_json
+            SELECT block_index, block_type, page_number, start_offset, end_offset,
+                   location, block_json
             FROM source_blocks WHERE source_path = ? ORDER BY block_index
             """,
             (row["source_path"],),
         ).fetchall()
+        block_records = [dict(block_row) for block_row in blocks]
+        page_texts = extract_page_text(
+            str(row["extracted_text"] or ""),
+            page_spans,
+            block_records,
+        )
         block_summary: dict[int, dict[str, object]] = {}
         for block_row in blocks:
             if block_row["page_number"] is None:
@@ -609,15 +760,20 @@ def run_benchmark(args) -> dict:
             block_summary,
             extraction_warnings,
         ) = load_database_evidence(database_path, staged_pdf.name)
-        if len(page_spans) != expected_pages:
+        expected_page_numbers = list(range(1, expected_pages + 1))
+        missing_text_pages = [
+            page for page, expected in ground_truth_pages.items()
+            if expected.strip() and not page_texts.get(page, "").strip()
+        ]
+        if missing_text_pages:
             raise AssertionError(
-                f"LanternKB persisted {len(page_spans)} page spans; "
-                f"expected {expected_pages}."
+                "LanternKB did not expose page-numbered source text for non-blank "
+                f"benchmark page(s): {missing_text_pages}."
             )
-        if sorted(page_texts) != list(range(1, expected_pages + 1)):
-            raise AssertionError(
-                "Persisted canonical page text does not cover every one-based PDF page."
-            )
+        page_texts = {
+            page: page_texts.get(page, "")
+            for page in expected_page_numbers
+        }
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
         timings = smoke.parse_ocr_timings(log_text)
         page_rows = build_page_report(
@@ -752,6 +908,9 @@ def run_benchmark(args) -> dict:
             "retrieval_index_status": retrieval_index_status,
             "page_count": actual_pages,
             "page_spans_persisted": len(page_spans),
+            "source_pages_reconstructed": sum(
+                bool(value.strip()) for value in page_texts.values()
+            ),
             "source_blocks": source_block_count,
             "chunks": document_chunks,
             "stored_image_assets": image_asset_count,

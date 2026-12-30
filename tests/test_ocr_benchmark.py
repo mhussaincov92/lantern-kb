@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from package_ocr_benchmark import (
+    _table_page_segments,
     extract_page_text,
     levenshtein_distance,
     normalise_whitespace,
@@ -45,6 +46,73 @@ class BenchmarkScoringTests(unittest.TestCase):
         )
         self.assertEqual(parse_ground_truth_text(source), {
             1: "first page text", 2: "second page text"
+        })
+
+    def test_page_text_reconstructs_native_table_rows_by_original_page(self):
+        from structured_extraction import TableBlock, serialize_table_for_chunking
+
+        table = TableBlock(
+            rows=(("A-01", "17"), ("B-02", "22")),
+            headers=("ASSET", "COUNT"),
+            header_rows=(("ASSET", "COUNT"),),
+            header_source="PDF detected header",
+            caption="Equipment register",
+            page_number=2,
+            source_pages=(2, 3),
+            row_page_numbers=(2, 3),
+        )
+        canonical, _prefix, _row_spans, _suffix = serialize_table_for_chunking(table, 1)
+        payload = {
+            "type": "table",
+            "rows": [list(row) for row in table.rows],
+            "headers": list(table.headers),
+            "header_rows": [list(row) for row in table.header_rows],
+            "header_source": table.header_source,
+            "caption": table.caption,
+            "page_number": table.page_number,
+            "source_pages": list(table.source_pages),
+            "row_page_numbers": list(table.row_page_numbers),
+            "location": table.location,
+            "section_path": list(table.section_path),
+            "merged_cells": [],
+            "alignments": [],
+            "layout_bbox": None,
+            "layout_page_size": None,
+        }
+        blocks = [{
+            "block_index": 0,
+            "block_type": "table",
+            "page_number": 2,
+            "start_offset": 0,
+            "end_offset": len(canonical),
+            "block_json": payload,
+        }]
+        pages = extract_page_text(canonical, [], blocks)
+        self.assertIn("ASSET COUNT", pages[2])
+        self.assertIn("A-01 17", pages[2])
+        self.assertIn("B-02 22", pages[3])
+        self.assertNotIn("Row 1", pages[2])
+        self.assertEqual(
+            [segment[2] for segment in _table_page_segments(table, 100, 100 + len(canonical))
+             if segment[2] in (2, 3)],
+            [2, 2, 3, 3],
+        )
+
+    def test_page_span_text_is_supplemented_with_page_numbered_ocr_blocks(self):
+        full_text = "Native page one"
+        blocks = [{
+            "block_type": "text",
+            "page_number": 2,
+            "block_json": {"kind": "ocr", "text": "Scanned page two"},
+        }]
+        pages = extract_page_text(full_text, [{
+            "page_number": 1,
+            "start_offset": 0,
+            "end_offset": len(full_text),
+        }], blocks)
+        self.assertEqual(pages, {
+            1: "Native page one",
+            2: "Scanned page two",
         })
 
     def test_committed_v2_evaluator_fixtures_are_complete(self):
