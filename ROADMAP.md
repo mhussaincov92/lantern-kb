@@ -1512,3 +1512,32 @@ The V2 PDF fixture is now committed at the required path. Upload commit [1e98274
 
 **Next gate:** Actions run [#517](https://github.com/mhussaincov92/lantern-kb/actions/runs/52717484475) is queued for the harness correction. Confirm that the disposable SQLite FTS5 index reports ready, inspect per-page OCR evidence, and only then score all 32 R01–R32 retrieval questions. Do not mark the V2 benchmark complete until the report and evidence artifact are produced.
 
+### V2 packaged OCR benchmark — first full application result — 30 December 2026
+
+**Run [#517](https://github.com/mhussaincov92/lantern-kb/actions/runs/52717484475) — SUCCESS.** The benchmark-harness correction in [4c06501](https://github.com/mhussaincov92/lantern-kb/commit/4c06501bf9472fa1d2e17d2aa438f6763e467dbd) explicitly enables `retrieval.hybrid` in the disposable benchmark app configuration. The real packaged app then imported the pinned 32-page PDF successfully, built its own SQLite FTS5 index, and completed all 32 retrieval probes.
+
+**Regression/build gates:** Windows Python 3.11 offline suite **512/512**; provider-pairwise matrix **9/9**; native Windows ARM64 one-file build and bundled OCR smoke passed; Windows x64 one-file build, PDF/DOCX ingestion and SQLite restart/backup recovery passed; packaged OCR smoke passed; both official Parkgate PDFs passed; updater safety preserved config, database, backup, source folders, logs and user files. The V2 evidence artifact was uploaded successfully.
+
+**V2 corpus and import integrity:** exact pinned PDF checksum verified; 32 pages; correct routing **32/32** (27 OCR pages, four native/selectable pages, one intentional blank separator); one PDF only in the source folder; one document imported; 27 image assets and occurrences stored; 70 searchable chunks; SQLite lexical index **ready, 70/70 rows**; no source failures or indexing failures. One non-fatal warning remains: pdfplumber layout extraction raised ValueError on native page 22, and the importer fell back to native pypdf extraction.
+
+**Recognition results (RapidOCR, packaged x64 executable):**
+- Required markers: **225/239 (94.1%)**.
+- Critical near-collision pairs: **36/41 (87.8%)**.
+- OCR routing: **32/32 (100%)**.
+- Aggregate character error rate (CER): **53.4%**; word error rate (WER): **65.5%**. These full-text metrics are still poor despite the stronger targeted marker/pair scores; do not label the OCR quality as release-ready from marker accuracy alone.
+- The worst standout is the dense A3 landscape matrix on page 30: CER **190.4%**, WER **228.9%**, despite six of seven markers and both critical pairs. Other weak layouts include page 11's rotated register (CER 90.5%) and multi-column/scanned content on pages 3–4. These are concrete layout/reading-order targets for the next work.
+- One page 22 native-layout adapter warning was recorded. Native fallback preserved text, but the warning should be investigated separately rather than hidden.
+
+**Real application lexical retrieval (SQLite FTS5 BM25; semantic ranking and LLM answer generation are explicitly not measured):**
+- Strict answer text plus correct source page in the same top-five candidate set: **20/32 (62.5%)**.
+- Expected source page in top five: **32/32 (100%)**.
+- Expected source page at rank one: **30/32 (93.75%)**.
+- Expected answer text in top five: **22/32 (68.75%)**.
+This demonstrates dependable page recall in the lexical candidate set, but only 20/32 strict answer-and-page hits. Inspect chunk boundaries/context and exact-answer ranking before tuning weights; do not present this lexical-only score as end-to-end semantic/chat quality.
+
+**Performance observations (controlled CI environment, not Acer measurements):** x64 packaged executable 151,524,364 bytes; cold start 5.142 s; full one-PDF import/reindex 80.798 s; 27 OCR pages; mean OCR page total approximately 2.53 s (median 2.37 s, maximum 4.80 s). V2 process-tree private usage sample was approximately 2.59 GB and working set approximately 1.77 GB; treat as a measured sample, not a proven peak. The four-page x64 smoke likewise sampled approximately 2.01 GB private usage. Native ARM64 four-page smoke passed, with approximately 2.02 GB process-tree private usage and a 112,008,452-byte executable. Investigate memory sampling/session/thread behaviour before changing defaults; no default changes were made from these runs.
+
+**Evidence:** artifact [LanternKB-OCR-V2-Benchmark](https://github.com/mhussaincov92/lantern-kb/actions/runs/52717484475/artifacts/18226887443), containing `report.json`, `page_scores.csv`, `retrieval_scores.csv`, and the packaged-app log. Retention expires 6 January 2027.
+
+**Next priorities:** (1) inspect and improve page 30 A3 table reading order; (2) improve page 11 rotated-region handling and pages 3–4 multi-column reading order; (3) investigate page 22 pdfplumber ValueError/native fallback; (4) inspect the 12 strict retrieval misses and improve chunk answer locality/ranking while preserving page provenance; (5) measure memory more carefully on another controlled run. Keep the benchmark/evaluator corrections separate from runtime defaults, and do not merge to `main` or release without approval.
+
