@@ -1576,3 +1576,16 @@ Commit [`026cb26`](https://github.com/mhussaincov92/lantern-kb/commit/026cb26602
 **Automated evidence so far:** Actions run [#521](https://github.com/mhussaincov92/lantern-kb/actions/runs/52758299090) has passed all 518 Windows offline tests, all 9 provider-pairwise cases, both focused OCR tests and regressions, the packaged OCR smoke, Parkgate native PDF checks, and updater-preservation checks. Native Windows ARM64 build and OCR package smoke passed. The x64 executable build and packaged PDF/DOCX/restart/OCR checks passed. The full 32-page V2 benchmark is the final active step; do not mark this follow-up as successful until its uploaded per-page report confirms whether pages 3 and 4 now meet the reading-order requirement. Page 30 must remain row-oriented and its identifier error must be checked independently.
 
 No global DPI/model changes, no page-number-specific rules, no adapter-interface changes, no merge and no release.
+
+### 2026-12-30 — V2 run #524 geometry diagnosis and detached-fragment refinement
+
+**Run [#524](https://github.com/mhussaincov92/lantern-kb/actions/runs/52761116324)** passed 519/519 Windows tests, 9/9 provider cases, native ARM64 build/OCR smoke, x64 packaged PDF/DOCX/restart tests, packaged OCR smoke, both Parkgate native PDF checks, updater preservation, and the full V2 benchmark. Overall V2 scores remained unchanged from #518/#521: CER 50.2245%, WER 62.3158%, required markers 225/239, critical pairs 36/41, routes 32/32, strict retrieval answer+page top-five 20/32. Thus lowering the median-text gate alone did not improve actual pages 3 or 4.
+
+**The added geometry diagnostics identified the actual rejection condition:**
+- Page 3: 43 boxes, four left-edge groups of sizes `17, 13, 12, 1`, median alphanumeric text length 29. There are three substantial groups and one isolated fragment; strict group-count checking rejected column-major order.
+- Page 4: 58 boxes, four groups of sizes `22, 17, 18, 1`, median alphanumeric text length 26. Again, three substantial columns plus one singleton caused the rejection.
+- Page 30: 196 boxes, 11 groups of sizes `24, 19, 19, 19, 19, 19, 19, 19, 19, 19, 1`, median length 4. This remains an intentionally row-oriented dense table, not a two/three-column prose page.
+
+**Current follow-up under test:** commit [`0e0dd3f`](https://github.com/mhussaincov92/lantern-kb/commit/0e0dd3f4577117af3da27d64e850a8c381ae5fb3) changes the classifier to recognise two or three substantial groups (at least five boxes each) while tolerating at most two detached groups smaller than five boxes. Each detached group is assigned to its nearest substantial column and sorted vertically within that column. Dense layouts with many substantial groups (such as page 30) remain on row-major ordering. The extraction profile is now OCR revision 5 so indexed PDFs are reprocessed.
+
+A deterministic regression, `test_three_columns_tolerate_one_detached_ocr_fragment`, represents three substantial columns plus a detached short marker. Actions run #525/#526 are the validation gates; **do not claim a V2 accuracy improvement until the next packaged 32-page report shows the actual page 3/4 outputs and confirms page 30 stays row-oriented.**
