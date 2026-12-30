@@ -101,3 +101,25 @@ one-file package and ingestion/restart/backup/updater checks, native Windows
 ARM64 one-file build and OCR smoke, and the full 32-page packaged OCR V2
 benchmark.
 
+### Hard-stop inside the atomic chunk/FTS replacement
+
+The test \`test_hard_process_exit_inside_atomic_chunk_and_fts_swap_rolls_back\`
+starts with a ready SQLite FTS5 index, then runs the real row-aware chunk
+replacement in a child process. It allows the production FTS updater to
+replace the candidate keyword rows inside the same SQLite transaction as the
+live chunks, then calls \`os._exit\` before the transaction can commit.
+
+After process death, the parent requires \`PRAGMA integrity_check = ok\`, the
+original live chunk rows and FTS rows to match byte-for-byte/field-for-field,
+and the original ready-index metadata to be unchanged. It then simulates a
+fresh application initialisation, confirms abandoned candidate staging is
+removed, rebuilds the in-memory cache, and confirms the lexical index remains
+ready. The test uses a disposable database and deliberately bypasses Python
+cleanup handlers.
+
+**Verified:** the complete Windows offline suite passed **522/522** on Actions
+run [#532](https://github.com/mhussaincov92/lantern-kb/actions/runs/52859692614),
+including this test and the preceding hard-stop-between-batches test. The full
+provider, x64 package and ARM64 package gates are being run for this same
+commit; their final result is recorded with the run.
+
