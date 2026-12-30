@@ -1637,3 +1637,26 @@ graceful active-reindex shutdown and restore from a verified backup. Keep the
 remaining hard-stop transaction test visible as a separate release-hardening
 item. No live Acer data was accessed; no merge or release was made.
 
+
+
+### 2026-12-30 — preserve existing retrieval after an interrupted new-document import
+
+The first packaged hard-stop experiment showed that SQLite and the old FTS
+rows survived a forced EXE termination, but startup rejected the entire
+semantic cache because a newly imported document had canonical text and no
+committed chunks. That hid older, valid searchable documents until re-indexing.
+
+The recovery path now distinguishes a completely unindexed new document from
+a partial/stale chunk set. When at least one complete active-model chunk set
+exists, startup publishes a cache from those committed chunks, logs the deferred
+document count, reports \`documents_without_chunks\`, and marks overall health
+\`degraded\` until re-index completes. Any document with some but invalid/incomplete
+rows remains a hard cache-validation failure. A database with no committed
+chunks also remains degraded rather than claiming search is ready.
+
+A new source-mode regression verifies that previous retrieval stays available
+during recovery and becomes fully ready after the missing document is indexed.
+The packaged hard-stop harness asserts the same behaviour in the actual
+Windows EXE: existing FTS/semantic retrieval remains usable after restart,
+and /reindex completes the interrupted new document. This change does not
+delete source files, documents, or existing chunks.

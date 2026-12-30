@@ -123,3 +123,30 @@ including this test and the preceding hard-stop-between-batches test. The full
 provider, x64 package and ARM64 package gates are being run for this same
 commit; their final result is recorded with the run.
 
+
+
+## Interrupted document recovery while preserving existing retrieval
+
+When a new document's canonical text has reached SQLite but its first complete
+chunk set has not been committed, a restart now keeps previously committed
+documents searchable if at least one complete chunk generation exists.
+Startup reports the number of non-empty documents with no committed chunks as
+\`documents_without_chunks\` and marks overall readiness \`degraded\` until a
+re-index completes. It does not publish a partial chunk set: documents with
+some but incomplete/stale chunk rows, corrupt vectors, or orphaned chunks
+still make cache validation fail. If the database contains no committed
+chunks at all, it remains degraded until its documents are indexed.
+
+The source-mode regression
+\`test_unindexed_new_document_does_not_hide_existing_searchable_cache\`
+checks that a valid old generation remains active during this state and that
+re-indexing the pending document returns health to ready.
+
+The packaged hard-stop test
+\`hard_stop_packaged_reindex_smoke\` forcibly terminates the actual Windows
+one-file executable during its second embedding request, after the first
+candidate batch is committed. It then verifies SQLite integrity, preservation
+of the old live chunks and FTS rows, restart with the old cache available but
+readiness explicitly degraded, cleanup of abandoned staging rows, and
+successful packaged \`/reindex\` recovery. All data is held in a disposable
+test directory.
