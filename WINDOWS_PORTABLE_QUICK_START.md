@@ -7,6 +7,16 @@ LanternKB is a local OpenAI-compatible knowledge proxy. The Windows preview is a
 - **Windows x64** is for ordinary Intel/AMD 64-bit Windows PCs.
 - **Windows ARM64** is for ARM Windows PCs, including Snapdragon-based devices.
 
+The 2.0.5 preview executables are not code-signed, so Windows may show a SmartScreen or first-run security prompt. Only run a build obtained from the official LanternKB repository or its linked Actions run.
+
+Each build archive includes `BUILD_INFO.txt` and `SHA256SUMS.txt`. After extracting the archive, check the executable hash in PowerShell:
+
+```powershell
+Get-FileHash .\LanternKB.exe -Algorithm SHA256
+```
+
+Compare the displayed SHA-256 value with the `LanternKB.exe` entry in `SHA256SUMS.txt`. This detects download corruption; it is not a digital signature and does not independently prove who published the file.
+
 Do not use the x64 executable on ARM64 just because Windows can emulate some x64 applications. The native ARM64 build is provided separately.
 
 ## 2. Extract and launch

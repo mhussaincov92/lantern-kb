@@ -32,6 +32,11 @@ try {
     Copy-Item "OCR_MODEL_NOTICES.md" "dist/OCR_MODEL_NOTICES.md" -Force
     Copy-Item "licenses/RapidOCR-APACHE-2.0.txt" "dist/RapidOCR-APACHE-2.0.txt" -Force
     Copy-Item "THIRD_PARTY_NOTICES.md" "dist/THIRD_PARTY_NOTICES.md" -Force
+    Copy-Item "LICENSE" "dist/LICENSE" -Force
+    Copy-Item "README.md" "dist/README.md" -Force
+    Copy-Item "RELEASE_NOTES.md" "dist/RELEASE_NOTES.md" -Force
+    Copy-Item "WINDOWS_PORTABLE_QUICK_START.md" "dist/WINDOWS_PORTABLE_QUICK_START.md" -Force
+    Copy-Item "BACKUP_AND_RESTORE.md" "dist/BACKUP_AND_RESTORE.md" -Force
     $item = Get-Item $executable
     Write-Host "Build complete: $($item.FullName)"
     Write-Host "Executable size: $([math]::Round($item.Length / 1MB, 2)) MiB"

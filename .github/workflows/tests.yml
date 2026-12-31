@@ -159,17 +159,37 @@ jobs:
       - name: Verify bundled OCR on native Windows ARM64
         run: uv run python tests/package_ocr_smoke.py dist/LanternKB.exe
 
+      - name: Create build identity and SHA-256 checksum
+        shell: pwsh
+        run: |
+          @(
+            "Project version: 2.0.5"
+            "Source commit: $env:GITHUB_SHA"
+            "GitHub Actions run: $env:GITHUB_RUN_ID"
+            "Architecture: $env:PROCESSOR_ARCHITECTURE"
+          ) | Set-Content -LiteralPath "dist/BUILD_INFO.txt" -Encoding ascii
+          $hash = (Get-FileHash -LiteralPath "dist/LanternKB.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  LanternKB.exe" | Set-Content -LiteralPath "dist/SHA256SUMS.txt" -Encoding ascii
+          Write-Host "LanternKB.exe SHA-256: $hash"
+
       - name: Upload Windows ARM64 executable smoke-build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: LanternKB-windows-arm64-ocr-smoke-build
+          name: ${{ github.ref == 'refs/heads/release/v2.0.5-preview' && 'LanternKB-2.0.5-preview-windows-arm64' || 'LanternKB-windows-arm64-ocr-smoke-build' }}
           path: |
             dist/LanternKB.exe
             dist/OCR_MODEL_NOTICES.md
             dist/RapidOCR-APACHE-2.0.txt
             dist/THIRD_PARTY_NOTICES.md
+            dist/SHA256SUMS.txt
+            dist/BUILD_INFO.txt
+            dist/LICENSE
+            dist/README.md
+            dist/RELEASE_NOTES.md
+            dist/WINDOWS_PORTABLE_QUICK_START.md
+            dist/BACKUP_AND_RESTORE.md
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 14
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
@@ -227,17 +247,30 @@ jobs:
         run: |
           ./tests/package_upgrade_safety_smoke.ps1 -UpdaterPath ./tools/windows/Update-LanternKB.ps1 -CandidateExecutable ./dist/LanternKB.exe
 
+      - name: Create build identity and SHA-256 checksum
+        shell: pwsh
+        run: |
+          @(
+            "Project version: 2.0.5"
+            "Source commit: $env:GITHUB_SHA"
+            "GitHub Actions run: $env:GITHUB_RUN_ID"
+            "Architecture: $env:PROCESSOR_ARCHITECTURE"
+          ) | Set-Content -LiteralPath "dist/BUILD_INFO.txt" -Encoding ascii
+          $hash = (Get-FileHash -LiteralPath "dist/LanternKB.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  LanternKB.exe" | Set-Content -LiteralPath "dist/SHA256SUMS.txt" -Encoding ascii
+          Write-Host "LanternKB.exe SHA-256: $hash"
+
       - name: Upload Windows executable smoke-build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: LanternKB-windows-smoke-build
+          name: ${{ github.ref == 'refs/heads/release/v2.0.5-preview' && 'LanternKB-2.0.5-preview-windows-x64' || 'LanternKB-windows-smoke-build' }}
           path: |
             dist/LanternKB.exe
             dist/OCR_MODEL_NOTICES.md
             dist/RapidOCR-APACHE-2.0.txt
             dist/THIRD_PARTY_NOTICES.md
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 14
       - name: Run full V2 RapidOCR baseline when fixture is available
         id: v2_ocr_benchmark
         if: ${{ hashFiles('tests/fixtures/ocr-v2/LanternKB_OCR_Torture_Test_v2.pdf') != '' }}
@@ -259,4 +292,4 @@ jobs:
           name: LanternKB-OCR-V2-Benchmark
           path: ${{ runner.temp }}/lanternkb-ocr-v2-benchmark-report
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14

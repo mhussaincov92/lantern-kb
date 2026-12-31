@@ -1697,3 +1697,12 @@ The packaged hard-stop harness asserts the same behaviour in the actual
 Windows EXE: existing FTS/semantic retrieval remains usable after restart,
 and /reindex completes the interrupted new document. This change does not
 delete source files, documents, or existing chunks.
+## 2026-12-31 — 2.0.5 preview release-readiness hardening
+
+- Changed the fresh-install and fallback listener to `127.0.0.1`; trusted-LAN access now requires deliberate configuration. Non-loopback listeners emit a startup security warning, with distinct wording for authenticated and unauthenticated HTTP.
+- Removed the developer-specific Ollama chat model from the fresh configuration. `upstream.default_model` is optional; clients must send a model ID when no default is configured. Existing user-selected values remain preserved by configuration migration.
+- Added startup warnings whenever PDF OCR or standalone-image OCR is explicitly enabled. Both OCR switches remain disabled by default and the preview continues to describe OCR as experimental.
+- Updated the checked-in sample `lantern_kb.json`, README, Windows quick start, release notes and testing coverage to match the safe defaults. The sample configuration now has a regression test.
+- Windows run [#542](https://github.com/mhussaincov92/lantern-kb/actions/runs/52868781837) passed 529/529 tests, all 9 provider combinations, x64 and native ARM64 package gates. Run [#543](https://github.com/mhussaincov92/lantern-kb/actions/runs/52869913268) passed 530/530 tests, all 9 provider combinations, x64 and native ARM64 package gates.
+- The package gate includes hard-process-stop recovery between committed embedding batches, previous-generation/FTS preservation, SQLite backup/restore, active request shutdown, original-source deletion recovery, Parkgate native PDF tables, updater data preservation, and local OCR smoke tests.
+- Remaining before public handoff: final checksum-bearing artifact build, read-only/local Acer connectivity acceptance, and explicit publication approval. OCR accuracy, real Acer embedding throughput, dependency locking and full third-party licence inventory remain separate certification/follow-up items.
