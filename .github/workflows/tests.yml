@@ -181,6 +181,7 @@ jobs:
             dist/OCR_MODEL_NOTICES.md
             dist/RapidOCR-APACHE-2.0.txt
             dist/THIRD_PARTY_NOTICES.md
+            dist/licenses/**
             dist/SHA256SUMS.txt
             dist/BUILD_INFO.txt
             dist/LICENSE
@@ -269,6 +270,7 @@ jobs:
             dist/OCR_MODEL_NOTICES.md
             dist/RapidOCR-APACHE-2.0.txt
             dist/THIRD_PARTY_NOTICES.md
+            dist/licenses/**
           if-no-files-found: error
           retention-days: 14
       - name: Run full V2 RapidOCR baseline when fixture is available
