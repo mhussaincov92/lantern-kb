@@ -131,6 +131,67 @@ class ProviderAdapterTests(unittest.TestCase):
         self.assertEqual(adapter.translate_stream_event(event), event)
 
 
+    def test_ollama_openai_adapter_disables_thinking_by_default(self):
+        adapter = provider_adapters.get_adapter("ollama")
+        original = {
+            "model": "qwen3.5:4b",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "stream": False,
+        }
+        result = kb._apply_provider_thinking_default(original, adapter, True)
+        self.assertEqual(result["reasoning_effort"], "none")
+        self.assertNotIn("reasoning_effort", original)
+
+    def test_ollama_openai_adapter_preserves_explicit_reasoning_effort(self):
+        adapter = provider_adapters.get_adapter("ollama")
+        payload = {
+            "model": "qwen3.5:4b",
+            "messages": [],
+            "reasoning_effort": "high",
+        }
+        result = kb._apply_provider_thinking_default(payload, adapter, True)
+        self.assertEqual(result["reasoning_effort"], "high")
+
+    def test_native_ollama_adapter_disables_thinking_and_maps_explicit_effort(self):
+        adapter = provider_adapters.get_adapter("ollama_native")
+        payload = {"model": "qwen3.5:4b", "messages": []}
+        result = kb._apply_provider_thinking_default(payload, adapter, True)
+        self.assertIs(result["think"], False)
+
+        no_thinking = kb._apply_provider_thinking_default(
+            {**payload, "reasoning_effort": "none"}, adapter, True
+        )
+        self.assertIs(no_thinking["think"], False)
+
+        with_thinking = kb._apply_provider_thinking_default(
+            {**payload, "reasoning_effort": "high"}, adapter, True
+        )
+        self.assertIs(with_thinking["think"], True)
+
+    def test_native_ollama_adapter_preserves_explicit_think_choice(self):
+        adapter = provider_adapters.get_adapter("ollama_native")
+        for value in (False, True):
+            with self.subTest(value=value):
+                result = kb._apply_provider_thinking_default(
+                    {"model": "qwen3.5:4b", "messages": [], "think": value},
+                    adapter,
+                    True,
+                )
+                self.assertIs(result["think"], value)
+
+    def test_thinking_default_is_opt_in_per_ollama_adapter_only(self):
+        generic = provider_adapters.get_adapter("openai_compatible")
+        payload = {"model": "provider-model", "messages": []}
+        self.assertEqual(
+            kb._apply_provider_thinking_default(payload, generic, True),
+            payload,
+        )
+        ollama = provider_adapters.get_adapter("ollama")
+        self.assertEqual(
+            kb._apply_provider_thinking_default(payload, ollama, False),
+            payload,
+        )
+
     def test_streaming_sse_events_are_delegated_to_selected_adapter(self):
         class RewritingAdapter(provider_adapters.OpenAICompatibleAdapter):
             def __init__(self):
