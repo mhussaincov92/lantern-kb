@@ -28,6 +28,8 @@ A fresh installation listens only on `127.0.0.1:8080`. Other devices cannot conn
 
 On first launch, LanternKB creates its configuration file, lantern_kb.json, beside the executable. The default SQLite knowledge database is lantern_knowledge.sqlite3 in that same application folder. The default document source folder is docs. Keep these files and folders when updating the executable.
 
+**Upgrading an existing installation:** LanternKB preserves your existing configuration; replacing the EXE does not reset it to the new first-run defaults. Before restarting an older installation, inspect `server.host` and `upstream.default_model` in `lantern_kb.json`. An older `server.host` value of `0.0.0.0` continues to expose the listener on network interfaces; change it to `127.0.0.1` for local-only use, or deliberately configure a proxy key and firewall restrictions for trusted-LAN use. Check that any configured default chat model is still installed, or clear it and let each client select a model through `/v1/models`. LanternKB logs a security warning when it starts on a non-loopback address.
+
 Put the documents you want indexed into docs, or edit paths.document_directories in lantern_kb.json to point at other folders. The default background scan checks for new or changed files every five minutes. You can also request an immediate scan:
 
 ```powershell
