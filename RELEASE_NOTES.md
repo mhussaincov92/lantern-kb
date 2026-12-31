@@ -1,6 +1,6 @@
 # LanternKB 2.0.5 — first public preview
 
-**Status:** preview release candidate. The first public Windows preview is planned for 4 January 2027, subject to the final release gates and approval.
+**Status:** first public Windows preview candidate. The updated LAN-first build is being validated on 31 December 2026; publication is conditional on the fresh CI/package gates and final release checks. This remains a preview, not a stable or security-certified release.
 
 LanternKB is a local-first, OpenAI-compatible proxy that imports documents into its own SQLite knowledge store and adds retrieved context to ordinary chat-completion requests. It is designed to work with existing OpenAI-compatible clients; a Lantern-specific client or protocol is not required.
 
@@ -16,6 +16,10 @@ LanternKB is a local-first, OpenAI-compatible proxy that imports documents into 
 - Optional hybrid lexical retrieval (SQLite FTS5) alongside semantic retrieval; hybrid retrieval is not enabled in the default configuration.
 - A Windows one-file executable for x64 and a separate native ARM64 build. The preview is portable; it does not include an installer.
 
+## LAN-first preview change
+
+The fresh-install listener default is changed from loopback-only to `0.0.0.0:8080` so Lantern Android and other trusted-LAN clients can connect without first editing the configuration. This does not add automatic pairing, one-time setup, TLS, or per-device authentication. Those remain follow-up work. Existing user configuration is preserved during upgrades; existing loopback-only installations remain loopback-only.
+
 ## OCR status
 
 The Windows portable archives include the application quick start, backup guide, project licence, third-party notices and the referenced licence texts. The Windows executables bundle the optional local RapidOCR runtime and its verified model files, but PDF OCR and standalone-image OCR remain **disabled by default**. They are experimental. When either OCR option is enabled, LanternKB prints a prominent startup warning and continues to label OCR-derived extraction warnings. OCR may misread letters, digits, punctuation, units, table cells, and reading order. Always verify extracted identifiers, dates, quantities, and official records against the original document before acting on them.
@@ -30,11 +34,21 @@ The preview includes tested candidate staging, transactional chunk/FTS replaceme
 
 The packaged Windows integration tests separately exercise actual EXE document ingestion, graceful shutdown during an in-flight embedding request, SQLite integrity, backup/restore/restart, and active chat-stream shutdown. The package-level forced-stop test is a separate release gate and must pass before the preview is published.
 
-## Important security defaults
+## Important LAN and security defaults
 
-A fresh installation binds to 127.0.0.1:8080 and is reachable only from the local PC. Client authentication is not required for loopback-only use.
+**A fresh installation listens on `0.0.0.0:8080` (all IPv4 interfaces) by default.** This is intentional for plug-and-play connections from Lantern Android and other clients on the same trusted private network. It also means the proxy is reachable from any network interface where routing and firewall policy allow access.
 
-For deliberate trusted-LAN use, set server.host to 0.0.0.0, configure a strong LANTERN_KB_API_KEY before launching, and restrict network access with Windows Firewall. LanternKB prints a startup warning whenever it listens on a non-loopback address; without a proxy key, the warning explicitly states that the API is unauthenticated. The API uses plain HTTP by default, so Bearer credentials are not encrypted against network observers. Do not expose the service directly to the public internet. Use a secured HTTPS reverse proxy or private tunnel for remote access. Upstream provider credentials and the proxy's client API key are separate settings; do not put secrets in the JSON configuration file or share them in logs.
+**The default LAN listener has no client authentication.** Any device that can reach TCP port 8080 can call the proxy. This preview is intended for a trusted home/private LAN only:
+
+- When Windows asks whether to allow LanternKB through Firewall, select **Private networks only**. Leave **Public networks** unchecked.
+- If a firewall rule must be created manually, restrict inbound TCP port 8080 to the **Private** profile. Do not create a Public-profile rule.
+- Do not use this default on guest Wi-Fi, an untrusted network, or a network where unknown devices can connect. Never expose the service directly to the public internet.
+- The API uses plain HTTP by default; prompts and other traffic are not encrypted in transit. Use a properly secured HTTPS reverse proxy or private tunnel for remote access.
+- Set `LANTERN_KB_API_KEY` when client authentication is required. Upstream provider credentials and the proxy's client API key are separate; do not put secrets in the JSON configuration file or share them in logs.
+
+For same-PC-only operation, set `server.host` to `127.0.0.1` in `lantern_kb.json` and restart LanternKB. A phone must connect using the PC's actual LAN IP address, not `0.0.0.0` or `127.0.0.1`.
+
+**Upgrades preserve existing configuration.** Replacing the executable does not rewrite an existing `server.host`: an installation that was already set to `127.0.0.1` remains local-only until the user deliberately changes it. Only a fresh configuration receives the new `0.0.0.0` default.
 
 By default, the service uses local Ollama at 127.0.0.1:11434. If you configure an external chat or embedding provider, the data sent to that provider is subject to its own terms and privacy policy.
 
