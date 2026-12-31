@@ -3387,8 +3387,9 @@ def _log_startup_safety_warnings() -> None:
             log.warning(
                 "SECURITY WARNING: LanternKB is listening on non-loopback interface %s "
                 "without client authentication. Any reachable device can use the proxy. "
-                "Configure LANTERN_KB_API_KEY and restrict TCP port %s with Windows Firewall. "
-                "HTTP does not encrypt traffic; do not expose this service directly to the internet.",
+                "Use only a trusted private network. Configure LANTERN_KB_API_KEY and restrict TCP port %s "
+                "with Windows Firewall to the Private profile. HTTP does not encrypt traffic; "
+                "do not expose this service directly to the internet.",
                 SERVER_HOST,
                 SERVER_PORT,
             )
