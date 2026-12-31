@@ -200,7 +200,8 @@ jobs:
             "0.0.0.0",
             "127.0.0.1",
             "LANTERN_KB_API_KEY",
-            "disabled by default"
+            "disabled by default",
+            "ollama pull nomic-embed-text"
           )) {
             if (-not $quickStart.Contains($requiredText)) {
               throw "Packaged quick-start is missing required safety guidance: $requiredText"
@@ -341,7 +342,8 @@ jobs:
             "0.0.0.0",
             "127.0.0.1",
             "LANTERN_KB_API_KEY",
-            "disabled by default"
+            "disabled by default",
+            "ollama pull nomic-embed-text"
           )) {
             if (-not $quickStart.Contains($requiredText)) {
               throw "Packaged quick-start is missing required safety guidance: $requiredText"
