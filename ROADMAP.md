@@ -1734,7 +1734,16 @@ The user acceptance run exposed a first-run documentation/diagnostic gap: the de
 
 The Acer read-only acceptance probe now checks Ollama's `GET /api/tags` when the health response identifies one of the built-in Ollama embedding adapters. It reports whether the configured model is installed and, when missing, prints the exact user-run `ollama pull <model>` command. It never installs the model, makes only GET requests, and does not forward the LanternKB API key to Ollama. Non-Ollama embedding adapters skip this local Ollama check.
 
-**Release consequence:** run #559 artifacts predate this additional quick-start/probe update. Do not publish those artifacts as the final 2.0.5 handoff. The updated branch requires a new push-triggered CI/package run and fresh artifact checksum verification. The live Acer configuration/database remains untouched.
+**Final updated preview verification: run [#563](https://github.com/mhussaincov92/lantern-kb/actions/runs/53051666857) passed all 12 jobs on exact source commit `99e771d08e710f55084bab573feb6be4baffd93f`: 535/535 Windows Python 3.11 tests (including all three new Ollama embedding-model probe tests), 9/9 provider-pairwise cases, native Windows ARM64 build/OCR/package checks, and the x64 PyInstaller integration/package checks. The x64 package lane also passed crash-recovery, SQLite WAL/FTS, restart/reindex, PDF/DOCX ingestion, backup/restore, bundled OCR, Parkgate PDF, updater-preservation, V2 OCR benchmark and upload checks. Both package-content gates require the new `ollama pull nomic-embed-text` instruction in the packaged quick-start.
+
+**Downloaded final package identity and integrity (run #563):**
+- x64 ZIP artifact `LanternKB-2.0.5-preview-windows-x64` (artifact ID `18365881030`); archive SHA-256 `ccc12af3ff06f1405ca79652be93cab01b7c58e3f872272ad620554380425488`; EXE SHA-256 `b1c8e9842be5e5a6d7dabe008eb165b05a15ba1a48676e835fe5293842b5640b`; PE machine AMD64.
+- ARM64 ZIP artifact `LanternKB-2.0.5-preview-windows-arm64` (artifact ID `18365497356`); archive SHA-256 `a9ad21a1009b4ffe58fd60cd987cd877da44c22859e44e6ba280ac0bcd9a5fa9`; EXE SHA-256 `801b4c47d740b5ee8a1064151d61fd286149d04d81414325f7678b44939191c1`; PE machine ARM64.
+- Both ZIPs were downloaded and inspected. Their `BUILD_INFO.txt` identifies version 2.0.5, run 53051666857 and this exact source commit. Each embedded EXE hash matches its `SHA256SUMS.txt`; both packaged quick-start and release notes include the embedding-model prerequisite.
+
+**Acer read-only acceptance:** the updated probe reported service readiness and confirmed that `nomic-embed-text` is already installed in the user's Ollama service; no model download or live configuration/database change was required. This is a read-only host probe, not a full content-ingestion or retrieval-quality test.
+
+**Publication status:** these are verified Actions artifacts, not a published GitHub Release. Publish only with these exact run #563 packages and tag the exact tested source commit above. The earlier run #559 artifacts are superseded.
 
 
 
