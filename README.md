@@ -252,8 +252,10 @@ must be available:
 ollama pull nomic-embed-text
 ```
 
-The chat model should also be installed in Ollama. The default is
-`huihui_ai/gemma-4-abliterated:E4b-qat`.
+The chat model should also be installed in Ollama. A fresh installation
+leaves `upstream.default_model` blank rather than assuming a particular model.
+Set it to a model installed in Ollama, or let each client choose an available
+model from `/v1/models` and send that model ID with its chat request.
 
 ## Safe Windows executable updates
 
