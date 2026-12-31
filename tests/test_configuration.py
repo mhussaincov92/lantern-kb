@@ -31,6 +31,37 @@ class RuntimeConfigurationTests(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertFalse(kb._is_loopback_host(host))
 
+    def test_fresh_install_uses_lan_host_default_but_local_override_is_preserved(self):
+        self.assertEqual(kb.DEFAULT_CONFIG["server"]["host"], "0.0.0.0")
+        merged = kb._merge_config_defaults({"server": {"host": "127.0.0.1"}})
+        self.assertEqual(merged["server"]["host"], "127.0.0.1")
+
+    def test_disable_thinking_defaults_on_and_accepts_json_and_environment_overrides(self):
+        merged = kb._merge_config_defaults({"upstream": {}})
+        self.assertIs(merged["upstream"]["disable_thinking"], True)
+
+        with patch.dict(
+            kb.CONFIG, {"upstream": {"disable_thinking": False}}, clear=True
+        ), patch.dict(os.environ, {}, clear=True):
+            self.assertIs(
+                kb._boolean_setting(
+                    "upstream", "disable_thinking", "LANTERN_KB_DISABLE_THINKING", True
+                ),
+                False,
+            )
+
+        with patch.dict(
+            kb.CONFIG, {"upstream": {"disable_thinking": True}}, clear=True
+        ), patch.dict(
+            os.environ, {"LANTERN_KB_DISABLE_THINKING": "false"}, clear=True
+        ):
+            self.assertIs(
+                kb._boolean_setting(
+                    "upstream", "disable_thinking", "LANTERN_KB_DISABLE_THINKING", True
+                ),
+                False,
+            )
+
     def test_open_network_and_opted_in_ocr_emit_startup_warnings(self):
         with patch.object(kb, "SERVER_HOST", "0.0.0.0"), patch.object(
             kb, "PROXY_API_KEY", ""
