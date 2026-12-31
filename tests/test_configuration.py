@@ -31,6 +31,10 @@ class RuntimeConfigurationTests(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertFalse(kb._is_loopback_host(host))
 
+    def test_explicit_local_only_host_survives_default_migration(self):
+        merged = kb._merge_config_defaults({"server": {"host": "127.0.0.1"}})
+        self.assertEqual(merged["server"]["host"], "127.0.0.1")
+
     def test_open_network_and_opted_in_ocr_emit_startup_warnings(self):
         with patch.object(kb, "SERVER_HOST", "0.0.0.0"), patch.object(
             kb, "PROXY_API_KEY", ""
@@ -832,11 +836,11 @@ class RuntimeConfigurationTests(unittest.TestCase):
                         "documents_directory", "DOCS_DIR", "docs", Path(temporary)
                     )
 
-    def test_repository_sample_config_uses_public_safe_defaults(self):
+    def test_repository_sample_config_uses_lan_first_preview_defaults(self):
         sample_path = Path(kb.APP_DIR) / "lantern_kb.json"
         sample = json.loads(sample_path.read_text(encoding="utf-8"))
 
-        self.assertEqual(sample["server"]["host"], "127.0.0.1")
+        self.assertEqual(sample["server"]["host"], "0.0.0.0")
         self.assertFalse(sample["server"]["asset_api_enabled"])
         self.assertEqual(sample["upstream"]["default_model"], "")
         self.assertFalse(sample["ingestion"]["pdf_ocr"]["enabled"])
@@ -850,7 +854,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertTrue(config_path.is_file())
             created = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual(created["paths"]["document_directories"], ["docs"])
-            self.assertEqual(created["server"]["host"], "127.0.0.1")
+            self.assertEqual(created["server"]["host"], "0.0.0.0")
             self.assertEqual(created["server"]["port"], 8080)
             self.assertEqual(created["upstream"]["default_model"], "")
             self.assertFalse(created["ingestion"]["pdf_ocr"]["enabled"])
