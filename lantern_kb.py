@@ -99,7 +99,9 @@ DEFAULT_CONFIG = {
         "database_file": "lantern_knowledge.sqlite3",
     },
     "server": {
-        "host": "127.0.0.1",
+        # Fresh installs are reachable from companion devices on the trusted LAN.
+        # Set server.host to 127.0.0.1 for same-PC-only operation.
+        "host": "0.0.0.0",
         "port": 8080,
         "max_chat_request_bytes": 32 * 1024 * 1024,
         "max_concurrent_chats": 2,
@@ -1646,7 +1648,7 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
         "DOCUMENT_EMBED_READ_TIMEOUT", 120, float
     ),
 )
-SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "127.0.0.1", str).strip()
+SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
 ASSET_API_ENABLED = _boolean_setting(
     "server", "asset_api_enabled", "LANTERN_KB_ASSET_API_ENABLED", False
@@ -3380,8 +3382,9 @@ def _log_startup_safety_warnings() -> None:
             log.warning(
                 "SECURITY WARNING: LanternKB is listening on non-loopback interface %s "
                 "without client authentication. Any reachable device can use the proxy. "
-                "Configure LANTERN_KB_API_KEY and restrict TCP port %s with Windows Firewall. "
-                "HTTP does not encrypt traffic; do not expose this service directly to the internet.",
+                "Use only a trusted private network; allow TCP port %s through Windows Firewall "
+                "on the Private profile only. Configure LANTERN_KB_API_KEY for client authentication. "
+                "HTTP does not encrypt traffic; never expose this service directly to the internet.",
                 SERVER_HOST,
                 SERVER_PORT,
             )
