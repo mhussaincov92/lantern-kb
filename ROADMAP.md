@@ -20,6 +20,26 @@
 
 This is the forward-looking engineering plan for structured document extraction, tables, native PDF tables, OCR, and portability. The original extraction observations below are a historical baseline, not a description of the current branch. Current implementation facts and evidence are recorded in Section 3.3, the eight-priority tracker, and the dated progress ledger. A planned capability must not be marked complete merely because a module or test file exists.
 
+## Next-version LAN and Ollama integration defaults (opened 31 December 2026)
+
+**Working branch:** `next/lan-defaults-and-thinking-control`, based on the verified `release/v2.0.5-preview` commit. This work is deliberately separate from the 2.0.5 preview candidate. No release, tag, or merge is implied.
+
+The next-version tranche addresses two practical first-run problems found during Acer/Moto integration:
+
+1. **LAN-first fresh-install default.** New installations bind to `0.0.0.0:8080` so a companion device on the same trusted private network can reach LanternKB without first editing the host. Users who want same-PC-only access can set `server.host` to `127.0.0.1`. Existing configuration values are preserved during migration. The default LAN listener does not enable client authentication; the startup warning and user documentation must clearly state the trusted-private-network boundary, HTTP limitation, and Private-profile firewall requirement. Never present this as safe for public/untrusted networks.
+2. **Configurable Ollama thinking default.** `upstream.disable_thinking` defaults to `true`. The built-in Ollama OpenAI-compatible adapter adds `reasoning_effort: "none"`; the native Ollama adapter adds `think: false`. Explicit client controls take precedence. The generic OpenAI-compatible adapter must not receive Ollama-specific fields. Setting the Boolean to `false` leaves model/provider defaults unchanged.
+
+### Required validation before promoting this branch
+
+- Unit tests prove fresh config defaults, preservation of an explicit `127.0.0.1` upgrade setting, Boolean/environment overrides, Ollama adapter-specific payloads, and caller override precedence.
+- Automatic Windows CI runs the full test suite, provider matrix, and packaging checks on this branch.
+- Real Acer/Moto testing confirms the server is reachable only through the intended trusted Private network and the Windows Firewall rule/profile is appropriately restricted.
+- Real Qwen 3.5 chat through LanternKB returns visible answer text with the setting enabled; a client-supplied reasoning preference overrides the server default.
+- At least one ordinary non-thinking model and the native Ollama adapter are checked before release.
+- Existing 2.0.5 preview config/database/documents remain untouched during testing. Test updates use a disposable copy or a separate test directory.
+
+The later OTS/pairing milestone remains separate: it will replace manual network/key handling with an accessible first-run flow and per-device revocation. This branch does not implement OTS.
+
 ## Public-preview outreach and proving ground (applies across iterations)
 
 This is a supplemental delivery and feedback track for every LanternKB iteration: implementation, reliability, packaging, OCR, and release work. It does **not** add to, reorder, replace, or block the agreed eight engineering priorities. A lack of community responses must never pause engineering or be treated as evidence that the project should stop.
