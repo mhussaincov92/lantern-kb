@@ -173,6 +173,41 @@ jobs:
           "$hash  LanternKB.exe" | Set-Content -LiteralPath "dist/SHA256SUMS.txt" -Encoding ascii
           Write-Host "LanternKB.exe SHA-256: $hash"
 
+      - name: Verify complete portable release contents and upgrade warning
+        if: github.ref == 'refs/heads/release/v2.0.5-preview'
+        shell: pwsh
+        run: |
+          $requiredFiles = @(
+            "LanternKB.exe",
+            "BUILD_INFO.txt",
+            "SHA256SUMS.txt",
+            "README.md",
+            "RELEASE_NOTES.md",
+            "WINDOWS_PORTABLE_QUICK_START.md",
+            "BACKUP_AND_RESTORE.md",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "OCR_MODEL_NOTICES.md",
+            "RapidOCR-APACHE-2.0.txt"
+          )
+          $missing = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path "dist" $_) -PathType Leaf) })
+          if ($missing.Count -gt 0) {
+            throw "Portable package is missing required files: $($missing -join ', ')"
+          }
+          $quickStart = Get-Content -LiteralPath "dist/WINDOWS_PORTABLE_QUICK_START.md" -Raw
+          foreach ($requiredText in @(
+            "Upgrading an existing installation",
+            "0.0.0.0",
+            "127.0.0.1",
+            "LANTERN_KB_API_KEY",
+            "disabled by default"
+          )) {
+            if (-not $quickStart.Contains($requiredText)) {
+              throw "Packaged quick-start is missing required safety guidance: $requiredText"
+            }
+          }
+          Write-Host "PASS: portable package contains release guides, licence notices, checksums and old-config safety warning."
+
       - name: Upload Windows ARM64 executable smoke-build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -249,6 +284,41 @@ jobs:
           $hash = (Get-FileHash -LiteralPath "dist/LanternKB.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  LanternKB.exe" | Set-Content -LiteralPath "dist/SHA256SUMS.txt" -Encoding ascii
           Write-Host "LanternKB.exe SHA-256: $hash"
+
+      - name: Verify complete portable release contents and upgrade warning
+        if: github.ref == 'refs/heads/release/v2.0.5-preview'
+        shell: pwsh
+        run: |
+          $requiredFiles = @(
+            "LanternKB.exe",
+            "BUILD_INFO.txt",
+            "SHA256SUMS.txt",
+            "README.md",
+            "RELEASE_NOTES.md",
+            "WINDOWS_PORTABLE_QUICK_START.md",
+            "BACKUP_AND_RESTORE.md",
+            "LICENSE",
+            "THIRD_PARTY_NOTICES.md",
+            "OCR_MODEL_NOTICES.md",
+            "RapidOCR-APACHE-2.0.txt"
+          )
+          $missing = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path "dist" $_) -PathType Leaf) })
+          if ($missing.Count -gt 0) {
+            throw "Portable package is missing required files: $($missing -join ', ')"
+          }
+          $quickStart = Get-Content -LiteralPath "dist/WINDOWS_PORTABLE_QUICK_START.md" -Raw
+          foreach ($requiredText in @(
+            "Upgrading an existing installation",
+            "0.0.0.0",
+            "127.0.0.1",
+            "LANTERN_KB_API_KEY",
+            "disabled by default"
+          )) {
+            if (-not $quickStart.Contains($requiredText)) {
+              throw "Packaged quick-start is missing required safety guidance: $requiredText"
+            }
+          }
+          Write-Host "PASS: portable package contains release guides, licence notices, checksums and old-config safety warning."
 
       - name: Upload Windows executable smoke-build artifact
         uses: actions/upload-artifact@v7
