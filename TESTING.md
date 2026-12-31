@@ -23,6 +23,8 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 |---|---|
 | Shared adapter registration and runtime contracts | `test_adapter_registration_contracts.py`, `test_adapter_response_contracts.py` |
 | Chat providers and native Ollama protocol | `test_provider_adapters.py`, `test_native_pipeline_adapters.py`, `test_http_streaming.py` |
+| Ollama thinking-mode default, client override precedence, and adapter scoping | `test_provider_adapters.py` |
+| Fresh-install LAN listener default and preserved local-only upgrade setting | `test_configuration.py` |
 | Model discovery and catalogue fallback | `test_model_discovery_adapters.py`, `test_provider_combination_matrix.py`, `test_http_streaming.py` |
 | Embedding providers and persistent identity | `test_native_pipeline_adapters.py`, `test_embedding_identity.py`, `test_provider_combination_matrix.py` |
 | Reranking and reciprocal-rank fusion | `test_reranking_adapters.py`, `test_retrieval_fusion.py`, `test_hybrid_retrieval.py` |
@@ -37,6 +39,14 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | HTTP authentication, request bounds and stream lifecycle | `test_authentication.py`, `test_request_size_limit.py`, `test_http_streaming.py` |
 | Logging privacy and memory telemetry | `test_logging_security.py`, `test_memory_telemetry.py` |
 | Acer host acceptance probe | `test_acer_acceptance_probe.py` |
+
+
+Focused commands for the next-version defaults work:
+
+```powershell
+uv run python -m unittest discover -s tests -p "test_provider_adapters.py" -v
+uv run python -m unittest discover -s tests -p "test_configuration.py" -v
+```
 
 The nine-case provider pairwise matrix is run together by the full Python suite. GitHub Actions also executes each selected matrix case as a separate job before the packaged Windows job.
 
