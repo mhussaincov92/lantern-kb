@@ -1,12 +1,14 @@
 # Lantern-KB roadmap: trustworthy document ingestion and portable delivery
 
-> **Status:** Active roadmap. Priorities 1–5 are complete on `feature/native-pipeline-adapters`. Priority 5 includes native ruled-table extraction, wrapped-cell handling, guarded cross-page continuation, a selectable pypdf fallback, and independent OCR plumbing. Priorities 6–7 remain not started as numbered priorities; Priority 8 remains partial.
+> **Status:** Active roadmap. Priorities 1–6 are complete on `feature/native-pipeline-adapters`. Priority 6 proves OCR feasibility and local-runtime packaging only; it does not make OCR a supported product feature. Priority 7 (local OCR product rollout) remains not started pending quality, language/scan, and host acceptance; Priority 8 (release certification) remains partial.
 >
-> **Status date:** 2026-12-30.
+> **Status date:** 2026-12-31.
 >
 > **Last verified Priority 5 implementation:** `feature/native-pipeline-adapters`, commit `dba49305d5e45b312f9660bf4cc37567e0e14bf5`; Windows run #492 passed the complete unit, provider, packaged-executable and real-PDF gates.
 >
-> **Latest successful native-branch CI:** run [#492](https://github.com/mhussaincov92/lantern-kb/actions/runs/52421165549) passed 449 Windows Python 3.11 offline tests, all 9 provider-pairwise cases, the Windows PyInstaller build, packaged PDF/DOCX ingestion and restart, a packaged two-page native table continuation with SQLite row/page provenance, both official Parkgate PDF checks, updater data preservation, and the Windows executable artifact upload. The artifact is [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52421165549/artifacts/18102816751) (57,045,395 bytes; SHA-256 `68fbad2802a651c2fe14be5f5191c44da53138118a51e742ca12a4b345d951da`).
+> **Latest successful native-branch CI:** run [#527](https://github.com/mhussaincov92/lantern-kb/actions/runs/52762828688) passed 520 Windows Python 3.11 offline tests, all 9 provider-pairwise cases, the x64 packaged PDF/DOCX ingestion and restart checks, bundled OCR and Parkgate PDF smokes, updater data preservation, native Windows ARM64 OCR-package smoke, and the full pinned V2 OCR benchmark.
+>
+> **Latest successful preview-candidate CI:** run [#541](https://github.com/mhussaincov92/lantern-kb/actions/runs/52865048579) passed 524 Windows Python 3.11 tests, all 9 provider-pairwise cases, the Windows x64 package/recovery gates, and native Windows ARM64 packaging/OCR smoke on release-candidate code commit `f3b92e4f3be84cf361b9c454dcad42a588cf8c40`. The subsequent `400c312` roadmap-only commit records the community-testing plan; it did not change executable code. The artifact is [LanternKB-windows-smoke-build](https://github.com/mhussaincov92/lantern-kb/actions/runs/52421165549/artifacts/18102816751) (57,045,395 bytes; SHA-256 `68fbad2802a651c2fe14be5f5191c44da53138118a51e742ca12a4b345d951da`).
 >
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
