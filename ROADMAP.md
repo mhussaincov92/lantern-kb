@@ -1728,6 +1728,16 @@ delete source files, documents, or existing chunks.
 
 ### 2026-12-31 — LAN-first 2.0.5 preview candidate verified (run #559)
 
+### 2026-12-31 — explicit Ollama embedding-model prerequisite
+
+The user acceptance run exposed a first-run documentation/diagnostic gap: the default `nomic-embed-text` embedding model is a separate Ollama model and must be installed by the user; it is not bundled in the portable EXE and is not downloaded automatically. The Windows quick start now puts `ollama pull nomic-embed-text` and `ollama list` before the first LanternKB launch. README and preview release notes explain that the embedding model is independent of the client-selected chat model.
+
+The Acer read-only acceptance probe now checks Ollama's `GET /api/tags` when the health response identifies one of the built-in Ollama embedding adapters. It reports whether the configured model is installed and, when missing, prints the exact user-run `ollama pull <model>` command. It never installs the model, makes only GET requests, and does not forward the LanternKB API key to Ollama. Non-Ollama embedding adapters skip this local Ollama check.
+
+**Release consequence:** run #559 artifacts predate this additional quick-start/probe update. Do not publish those artifacts as the final 2.0.5 handoff. The updated branch requires a new push-triggered CI/package run and fresh artifact checksum verification. The live Acer configuration/database remains untouched.
+
+
+
 **Automated candidate status: all green.** Push-triggered Actions run [#559](https://github.com/mhussaincov92/lantern-kb/actions/runs/53046984573) completed successfully on source commit `023fbc75389f079b86a940d749e3e27d859270e6` (12/12 jobs): 532/532 Windows Python 3.11 tests, 9/9 provider-pairwise cases, native Windows ARM64 OCR build/package smoke, and x64 PyInstaller package/integration smoke.
 
 The x64 packaged integration log explicitly records PASS for: forcibly stopping the frozen executable between committed embedding batches; SQLite WAL recovery retaining the previous live chunks and FTS index; restart removing only abandoned candidate rows; and `/reindex` recovering the interrupted document from canonical text in SQLite after its source file was deleted. The same job passed packaged PDF/DOCX ingestion, graceful active-request shutdown, backup/restore, active chat-stream shutdown, bundled OCR, both Parkgate PDF fixtures, and updater preservation. The deliberate hard kill also produces a connection-reset diagnostic in the mock embedding server; the subsequent explicit PASS records confirm the intended crash-recovery result.

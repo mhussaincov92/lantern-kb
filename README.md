@@ -156,6 +156,15 @@ Configure the embedding pipeline independently:
 
 An empty `embeddings.base_url` falls back to `upstream.ollama_url`, not the chat provider's `upstream.base_url`. This permits chat and embeddings to use separate services. The optional `embeddings.model` overrides the legacy `upstream.embedding_model`; existing `EMBED_MODEL` configuration remains supported. Set `EMBEDDING_API_KEY` in the process environment when the embedding provider needs a key. It is separate from `UPSTREAM_API_KEY` and the client-to-proxy `LANTERN_KB_API_KEY`.
 
+**Default local Ollama prerequisite:** the default embedding model, `nomic-embed-text`, must be installed into Ollama by the user before document indexing or semantic retrieval can work:
+
+```powershell
+ollama pull nomic-embed-text
+ollama list
+```
+
+The portable executable does not contain this model and never runs a model download automatically. It is independent of the chat model selected by a client; seeing a chat model in `/v1/models` does not prove that the embedding model is installed. The portable quick start puts this step before the first LanternKB launch.
+
 The embedding switches are independent:
 
 - `embeddings.enabled` — master switch for the embedding pipeline.

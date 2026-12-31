@@ -1,9 +1,10 @@
 """Read-only diagnostic probe for an already-running Lantern-KB proxy.
 
-Uses Python's standard library only. Performs GET requests strictly against
-/health (once) and /v1/models (twice), prints a structured JSON report, and
-never opens SQLite, calls POST endpoints, calls /reindex, or exposes secrets
-or absolute database paths.
+Uses Python's standard library only. Performs GET requests against /health
+(once), /v1/models (twice), and (for Ollama embedding adapters) the local
+Ollama /api/tags endpoint once. It prints a structured JSON report and never
+opens SQLite, calls POST endpoints, calls /reindex, or exposes secrets or
+absolute database paths.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import math
 import ntpath
 import os
 import posixpath
+import re
 import sys
 import time
 import urllib.error
@@ -25,6 +27,7 @@ from typing import Any
 
 SCHEMA_VERSION = "1.0"
 DEFAULT_BASE_URL = "http://127.0.0.1:8080"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_API_KEY_ENV = "LANTERN_KB_API_KEY"
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -39,6 +42,7 @@ HEALTH_ALLOWED_FIELDS: tuple[str, ...] = (
     "cache_generation",
     "cache_model",
     "configured_embed_model",
+    "embedding_adapter",
     "cache_dimension",
     "cached_rows",
     "cache_matrix_bytes",
@@ -318,7 +322,106 @@ def _extract_models(payload: dict[str, Any]) -> tuple[list[str], str | None]:
     return model_ids, None
 
 
-def _derive_service_ready(health_section: dict[str, Any]) -> bool | None:
+def _derive_service_ready(health_section: dict[str, Any]) -> bool | None:def _ollama_model_matches(configured_model: str, available_model: str) -> bool:
+    """Match an installed Ollama model, accepting its explicit :latest tag."""
+    expected = configured_model.strip().casefold()
+    actual = available_model.strip().casefold()
+    return bool(expected and actual and (
+        actual == expected
+        or (":" not in expected and actual == f"{expected}:latest")
+    ))
+
+
+def _check_ollama_embedding_model(
+    health_section: dict[str, Any],
+    ollama_url: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """Check the configured Ollama embedding model without downloading it."""
+    fields = health_section.get("fields")
+    if not health_section.get("ok") or not isinstance(fields, dict):
+        return {
+            "checked": False,
+            "ok": True,
+            "status": "not_checked",
+            "reason": "The service health response did not identify an embedding adapter.",
+        }
+
+    adapter = fields.get("embedding_adapter")
+    if adapter not in {"ollama_legacy", "ollama_native"}:
+        return {
+            "checked": False,
+            "ok": True,
+            "status": "not_applicable",
+            "adapter": adapter,
+            "reason": "The configured embedding adapter is not a built-in Ollama adapter.",
+        }
+
+    model = fields.get("configured_embed_model")
+    model = model.strip() if isinstance(model, str) and model.strip() else "nomic-embed-text"
+    # Keep the suggested PowerShell command safe to copy: accept ordinary
+    # Ollama model identifiers only, never whitespace or shell metacharacters.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
+        return {
+            "checked": True,
+            "ok": False,
+            "status": "invalid_model_name",
+            "adapter": adapter,
+            "model": model,
+            "error": "The configured embedding model name is not a safe Ollama model identifier.",
+        }
+
+    result = _http_get_json(
+        f"{_validate_base_url(ollama_url)}/api/tags",
+        timeout=timeout,
+        token=None,
+    )
+    if not result["ok"]:
+        return {
+            "checked": True,
+            "ok": False,
+            "status": "unreachable",
+            "adapter": adapter,
+            "model": model,
+            "error_type": result["error_type"],
+            "error": result["error"],
+        }
+
+    entries = result["payload"].get("models")
+    if not isinstance(entries, list):
+        return {
+            "checked": True,
+            "ok": False,
+            "status": "invalid_response",
+            "adapter": adapter,
+            "model": model,
+            "error": "Ollama /api/tags response did not contain a models list.",
+        }
+
+    installed_names: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("name", "model"):
+            name = entry.get(key)
+            if isinstance(name, str) and name.strip():
+                installed_names.append(name.strip())
+
+    installed = any(_ollama_model_matches(model, name) for name in installed_names)
+    return {
+        "checked": True,
+        "ok": installed,
+        "status": "installed" if installed else "missing",
+        "adapter": adapter,
+        "model": model,
+        "installed": installed,
+        "install_command": None if installed else f"ollama pull {model}",
+        "ollama_list_command": None if installed else "ollama list",
+        "available_model_count": len(set(installed_names)),
+    }
+
+
+
     """Derive readiness solely from /health's 'readiness' field.
 
     Returns True for "ready", False for "degraded", and None (unknown) when
@@ -341,8 +444,9 @@ def run_probe(
     base_url: str = DEFAULT_BASE_URL,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     api_key: str | None = None,
+    ollama_url: str = DEFAULT_OLLAMA_URL,
 ) -> dict[str, Any]:
-    """Execute GET /health and two GET /v1/models calls and build the report."""
+    """Execute the proxy checks and, where applicable, verify its Ollama embed model."""
     normalized_url = _validate_base_url(base_url)
     validated_timeout = _validate_timeout(timeout)
     token = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
@@ -433,8 +537,23 @@ def run_probe(
         "calls": model_calls,
     }
 
-    probe_ok = bool(health_section["ok"] and models_section["ok"])
+    embedding_model_section = _check_ollama_embedding_model(
+        health_section,
+        ollama_url=ollama_url,
+        timeout=validated_timeout,
+    )
+    probe_ok = bool(
+        health_section["ok"]
+        and models_section["ok"]
+        and embedding_model_section["ok"]
+    )
     service_ready = _derive_service_ready(health_section)
+    if (
+        service_ready is True
+        and embedding_model_section.get("checked")
+        and not embedding_model_section.get("ok")
+    ):
+        service_ready = False
     return {
         "schema_version": SCHEMA_VERSION,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -445,6 +564,7 @@ def run_probe(
         "service_ready": service_ready,
         "health": health_section,
         "models": models_section,
+        "embedding_model": embedding_model_section,
     }
 
 
@@ -452,7 +572,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Read-only diagnostic probe for an already-running Lantern-KB proxy. "
-            "Performs GET /health and two GET /v1/models calls."
+            "Checks /health, /v1/models twice, and Ollama /api/tags for Ollama embeddings."
         )
     )
     parser.add_argument(
@@ -465,6 +585,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_TIMEOUT_SECONDS,
         help=f"Per-request timeout in seconds (default: {DEFAULT_TIMEOUT_SECONDS}).",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default=DEFAULT_OLLAMA_URL,
+        help=(
+            "Ollama API base URL used to check the configured Ollama embedding model "
+            f"(default: {DEFAULT_OLLAMA_URL})."
+        ),
     )
     parser.add_argument(
         "--api-key-env",
@@ -493,6 +621,7 @@ def main(argv: list[str] | None = None) -> int:
             base_url=args.base_url,
             timeout=args.timeout,
             api_key=token,
+            ollama_url=args.ollama_url,
         )
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)

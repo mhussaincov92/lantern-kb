@@ -1,6 +1,6 @@
 # LanternKB 2.0.5 — first public preview
 
-**Status:** first public Windows preview candidate. The updated LAN-first build is being validated on 31 December 2026; publication is conditional on the fresh CI/package gates and final release checks. This remains a preview, not a stable or security-certified release.
+**Status:** first public Windows preview candidate. The LAN-first candidate passed run #559; this follow-up adds an explicit user-installed embedding-model prerequisite and diagnostic check, so the updated package must pass its own fresh CI/package gates before publication. This remains a preview, not a stable or security-certified release.
 
 LanternKB is a local-first, OpenAI-compatible proxy that imports documents into its own SQLite knowledge store and adds retrieved context to ordinary chat-completion requests. It is designed to work with existing OpenAI-compatible clients; a Lantern-specific client or protocol is not required.
 
@@ -15,6 +15,17 @@ LanternKB is a local-first, OpenAI-compatible proxy that imports documents into 
 - An OpenAI-compatible /v1/models and /v1/chat/completions API.
 - Optional hybrid lexical retrieval (SQLite FTS5) alongside semantic retrieval; hybrid retrieval is not enabled in the default configuration.
 - A Windows one-file executable for x64 and a separate native ARM64 build. The preview is portable; it does not include an installer.
+
+## Required local embedding model
+
+With the default local Ollama embedding configuration, users must install `nomic-embed-text` into Ollama themselves before indexing documents or using semantic retrieval:
+
+```powershell
+ollama pull nomic-embed-text
+ollama list
+```
+
+This model is separate from the chat model selected by the client. It is not included in either Windows executable and LanternKB does not download it automatically. The service may start without it, but embedding/indexing and semantic retrieval will not be fully usable until the configured embedding model is available. See `WINDOWS_PORTABLE_QUICK_START.md` for the first-run sequence.
 
 ## LAN-first preview change
 

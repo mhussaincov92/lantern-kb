@@ -22,8 +22,17 @@ Do not use the x64 executable on ARM64 just because Windows can emulate some x64
 ## 2. Extract and launch
 
 1. Extract the complete ZIP to a permanent folder, for example C:/LanternKB.
-2. Run LanternKB.exe from that folder.
-3. Leave the console window open while LanternKB is running.
+2. Make sure Ollama is installed and running at http://127.0.0.1:11434.
+3. Before starting LanternKB for the first time, install the required default embedding model yourself:
+
+```powershell
+ollama pull nomic-embed-text
+ollama list
+```
+
+   Confirm that `nomic-embed-text` appears in the list. LanternKB does not bundle this model and will not download it automatically. It is separate from your chat model (for example, `qwen3.5:4b`).
+4. Run LanternKB.exe from that folder.
+5. Leave the console window open while LanternKB is running.
 A fresh installation listens on `0.0.0.0:8080` (all IPv4 interfaces) so a phone or tablet on your trusted private Wi-Fi/Ethernet can connect. This default listener has no client authentication unless you configure `LANTERN_KB_API_KEY`; keep it on a trusted private network and do not expose it to the public internet. To use this PC only, change `server.host` to `127.0.0.1` and restart LanternKB.
 
 On first launch, LanternKB creates its configuration file, lantern_kb.json, beside the executable. The default SQLite knowledge database is lantern_knowledge.sqlite3 in that same application folder. The default document source folder is docs. Keep these files and folders when updating the executable.
@@ -38,11 +47,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8080/reindex
 
 ## 3. Connect the local model
 
-The default configuration expects a local Ollama service at http://127.0.0.1:11434. Make sure Ollama is running and that the configured embedding model is installed. The default embedding model is nomic-embed-text:
-
-```powershell
-ollama pull nomic-embed-text
-```
+The default configuration expects a local Ollama service at http://127.0.0.1:11434. The required `nomic-embed-text` embedding model must already be installed as described in Step 2. This is separate from the chat model. If you use another embedding provider or model, install/configure that provider's model instead.
 
 A fresh configuration does not assume a chat model. Either set upstream.default_model in lantern_kb.json to a chat model already installed in Ollama, or let your OpenAI-compatible client select a model from /v1/models and send that model ID with each chat request. If neither supplies a model, /v1/chat/completions returns a clear HTTP 400 error rather than guessing. Restart LanternKB after changing settings that require a restart.
 

@@ -118,6 +118,20 @@ class _MockLanternHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.path == "/api/tags":
+            if "ollama_tags_raw" in cfg:
+                self._send_bytes(
+                    cfg.get("ollama_tags_status", 200),
+                    cfg["ollama_tags_raw"],
+                )
+                return
+            payload = cfg.get("ollama_tags_payload", {"models": []})
+            self._send_bytes(
+                cfg.get("ollama_tags_status", 200),
+                json.dumps(payload).encode("utf-8"),
+            )
+            return
+
         self._send_bytes(404, json.dumps({"detail": "Not found"}).encode("utf-8"))
 
     def do_GET(self):
@@ -378,7 +392,93 @@ class AcerAcceptanceProbeTests(unittest.TestCase):
             target_server.server_close()
             target_thread.join(timeout=5)
 
-    def test_degraded_service_reports_probe_ok_and_not_ready(self):
+    def test_degraded_service_reports_probe_ok_and_not_ready(self):    def test_ollama_embedding_model_installed_accepts_latest_tag(self):
+        self.server.config = {
+            "health_payload": {
+                "status": "ok",
+                "readiness": "ready",
+                "embedding_adapter": "ollama_legacy",
+                "configured_embed_model": "nomic-embed-text",
+            },
+            "models_payload": {"object": "list", "data": [{"id": "qwen3.5:4b"}]},
+            "ollama_tags_payload": {
+                "models": [{"name": "nomic-embed-text:latest", "model": "nomic-embed-text:latest"}]
+            },
+        }
+
+        report = probe.run_probe(
+            base_url=self.base_url,
+            ollama_url=self.base_url,
+            timeout=5.0,
+        )
+
+        self.assertTrue(report["probe_ok"])
+        self.assertTrue(report["service_ready"])
+        self.assertEqual(report["embedding_model"]["status"], "installed")
+        self.assertTrue(report["embedding_model"]["installed"])
+        self.assertIsNone(report["embedding_model"]["install_command"])
+        self.assertEqual(
+            [path for _method, path, _auth in self.server.requests],
+            ["/health", "/v1/models", "/v1/models", "/api/tags"],
+        )
+        self.assertIsNone(self.server.requests[-1][2])
+
+    def test_missing_ollama_embedding_model_reports_user_install_command(self):
+        self.server.config = {
+            "health_payload": {
+                "status": "ok",
+                "readiness": "ready",
+                "embedding_adapter": "ollama_legacy",
+                "configured_embed_model": "nomic-embed-text",
+            },
+            "models_payload": {"object": "list", "data": [{"id": "qwen3.5:4b"}]},
+            "ollama_tags_payload": {
+                "models": [{"name": "qwen3.5:4b", "model": "qwen3.5:4b"}]
+            },
+        }
+
+        report = probe.run_probe(
+            base_url=self.base_url,
+            ollama_url=self.base_url,
+            timeout=5.0,
+        )
+
+        self.assertFalse(report["probe_ok"])
+        self.assertFalse(report["service_ready"])
+        self.assertEqual(report["embedding_model"]["status"], "missing")
+        self.assertFalse(report["embedding_model"]["installed"])
+        self.assertEqual(
+            report["embedding_model"]["install_command"],
+            "ollama pull nomic-embed-text",
+        )
+        self.assertEqual(
+            report["embedding_model"]["ollama_list_command"],
+            "ollama list",
+        )
+
+    def test_non_ollama_embedding_adapter_skips_local_model_check(self):
+        self.server.config = {
+            "health_payload": {
+                "status": "ok",
+                "readiness": "ready",
+                "embedding_adapter": "openai_compatible",
+                "configured_embed_model": "text-embedding-3-small",
+            },
+            "models_payload": {"object": "list", "data": [{"id": "chat-model"}]},
+        }
+
+        report = probe.run_probe(base_url=self.base_url, timeout=5.0)
+
+        self.assertTrue(report["probe_ok"])
+        self.assertTrue(report["service_ready"])
+        self.assertEqual(report["embedding_model"]["status"], "not_applicable")
+        self.assertFalse(report["embedding_model"]["checked"])
+        self.assertEqual(
+            [path for _method, path, _auth in self.server.requests],
+            ["/health", "/v1/models", "/v1/models"],
+        )
+
+
         self.server.config = {
             "health_payload": {
                 "status": "ok",
