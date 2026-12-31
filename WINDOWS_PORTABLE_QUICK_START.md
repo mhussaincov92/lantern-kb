@@ -24,11 +24,11 @@ Do not use the x64 executable on ARM64 just because Windows can emulate some x64
 1. Extract the complete ZIP to a permanent folder, for example C:/LanternKB.
 2. Run LanternKB.exe from that folder.
 3. Leave the console window open while LanternKB is running.
-A fresh installation listens only on `127.0.0.1:8080`. Other devices cannot connect until you deliberately configure LAN access in section 4.
+A fresh installation listens on `0.0.0.0:8080` (all IPv4 interfaces) so a phone or tablet on your trusted private Wi-Fi can connect. The default listener has no client authentication unless you configure `LANTERN_KB_API_KEY`; keep it on a trusted private network and do not expose it to the public internet. To use this PC only, change `server.host` to `127.0.0.1` and restart LanternKB.
 
 On first launch, LanternKB creates its configuration file, lantern_kb.json, beside the executable. The default SQLite knowledge database is lantern_knowledge.sqlite3 in that same application folder. The default document source folder is docs. Keep these files and folders when updating the executable.
 
-**Upgrading an existing installation:** LanternKB preserves your existing configuration; replacing the EXE does not reset it to the new first-run defaults. Before restarting an older installation, inspect `server.host` and `upstream.default_model` in `lantern_kb.json`. An older `server.host` value of `0.0.0.0` continues to expose the listener on network interfaces; change it to `127.0.0.1` for local-only use, or deliberately configure a proxy key and firewall restrictions for trusted-LAN use. Check that any configured default chat model is still installed, or clear it and let each client select a model through `/v1/models`. LanternKB logs a security warning when it starts on a non-loopback address.
+**Upgrading an existing installation:** LanternKB preserves your existing configuration; replacing the EXE does not reset it to the new first-run defaults. An existing `server.host` value of `127.0.0.1` stays local-only after an upgrade; change it to `0.0.0.0` if you want the new LAN-first behaviour. Existing `0.0.0.0` settings remain unchanged. Check that any configured default chat model is still installed, or clear it and let each client select a model through `/v1/models`. LanternKB logs a security warning when it starts on a non-loopback address.
 
 Put the documents you want indexed into docs, or edit paths.document_directories in lantern_kb.json to point at other folders. The default background scan checks for new or changed files every five minutes. You can also request an immediate scan:
 
@@ -48,7 +48,8 @@ A fresh configuration does not assume a chat model. Either set upstream.default_
 
 The OpenAI-compatible API is available at:
 
-- Base URL: http://127.0.0.1:8080/v1
+- On the Acer itself: `http://127.0.0.1:8080/v1`
+- From a phone/tablet: `http://<ACER-LAN-IP>:8080/v1` (use the Acer's actual Wi-Fi/Ethernet address, not `0.0.0.0`)
 - Models: GET /v1/models
 - Chat: POST /v1/chat/completions
 
@@ -60,11 +61,11 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 
 ## 4. Check network access before connecting clients
 
-**The default server listens only on 127.0.0.1:8080 and has no client authentication.** This is suitable for clients running on the same PC; other devices cannot connect.
+**The default server listens on 0.0.0.0:8080 without client authentication.** This makes it reachable to devices that can access the Acer on the LAN, but it also means any reachable device can call the proxy. Use this default only on a trusted private Wi-Fi/Ethernet network. When Windows displays a firewall access prompt, allow **Private networks only** and leave **Public networks** unchecked. If Windows Firewall blocks the connection, create a narrowly scoped inbound rule for TCP 8080 on the Private profile only.
 
-For another device on a trusted LAN, deliberately change server.host in lantern_kb.json to 0.0.0.0, then set a strong LANTERN_KB_API_KEY in the environment before launching LanternKB. Configure each client to send that value as a Bearer token. When the service starts on a non-loopback address, it prints a security warning; if no API key is configured, the warning states that the API is unauthenticated.
+To require client authentication, set a strong `LANTERN_KB_API_KEY` in the environment before launching LanternKB and configure each client to send it as a Bearer token. Note that the current Android automatic discovery probes do not authenticate; with a key enabled, enter the server URL and key manually in Lantern Android.
 
-Restrict TCP port 8080 with Windows Firewall to the trusted private network. The API uses HTTP by default, not HTTPS; Bearer credentials are not encrypted on the network. Do not expose this service directly to the public internet. Use a properly secured HTTPS reverse proxy or private tunnel for remote access.
+The API uses HTTP by default, not HTTPS; Bearer credentials and prompts are not encrypted on the network. Do not use this listener on guest/untrusted Wi-Fi or expose it directly to the public internet. Use a properly secured HTTPS reverse proxy or private tunnel for remote access.
 
 The optional image-asset API is disabled by default. The default local Ollama connection does not send source documents to a cloud OCR service. If you configure an external upstream provider for chat or embeddings, the data you send to that provider is governed by that provider's service and privacy terms.
 
