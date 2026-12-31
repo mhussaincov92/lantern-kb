@@ -14,6 +14,33 @@
 
 This is the forward-looking engineering plan for structured document extraction, tables, native PDF tables, OCR, and portability. The original extraction observations below are a historical baseline, not a description of the current branch. Current implementation facts and evidence are recorded in Section 3.3, the eight-priority tracker, and the dated progress ledger. A planned capability must not be marked complete merely because a module or test file exists.
 
+## Public-preview outreach and proving ground (applies across iterations)
+
+This is a supplemental delivery and feedback track for every LanternKB iteration: implementation, reliability, packaging, OCR, and release work. It does **not** add to, reorder, replace, or block the agreed eight engineering priorities. A lack of community responses must never pause engineering or be treated as evidence that the project should stop.
+
+> **Mastodon is an opportunity, not a dependency. We own the roadmap, the testing strategy and the decision about when LanternKB is ready.**
+
+### 1. First public preview
+
+- Share the 2.0.5 first public preview transparently. Describe it as a preview, not as a finished, prime-time/stable product.
+- Invite interested people to try representative documents and report what works, what fails, what is confusing, and what they would need.
+- Be candid about known limitations, security defaults, recovery behaviour, and the experimental status of OCR. Do not overstate accuracy or imply that a preview build is certified for high-stakes use.
+- Keep the planned stable release separate from the preview. Core reliability and user-facing defects take priority; OCR earns a separate support/quality gate.
+
+### 2. If people respond
+
+- Treat real-world reports as valuable leads, then reproduce and verify them before changing behaviour.
+- Where a report reveals a repeatable defect or extraction limitation, turn it into an anonymised or synthetic, reproducible regression fixture where possible.
+- Never commit another person's confidential, personal, business-sensitive, or otherwise private source documents to the repository. Obtain permission where needed and prefer sanitised/synthetic fixtures that preserve the technical failure.
+- Record the affected format, expected behaviour, observed behaviour, relevant logs, and the regression test that prevents recurrence.
+- Community comments and external technical reviews are advisory evidence, not automatic design decisions or release approval.
+
+### 3. If nobody responds
+
+- Continue independently with GitHub Actions, automated regression and package tests, emulator/compatibility coverage where applicable, and controlled testing on the user's own Acer machine.
+- Continue testing document ingestion, retrieval quality, data preservation, interrupted-operation recovery, security, packaging, and upgrades.
+- Do not wait for community attention, postpone fixes, or change the roadmap merely because a post receives no replies. The project remains responsible for its own evidence and release gates.
+
 ## 1. The product goal
 
 LanternKB should be able to turn ordinary reference material into reliable searchable knowledge, including material whose meaning depends on table structure or whose pages are scans rather than selectable text.
