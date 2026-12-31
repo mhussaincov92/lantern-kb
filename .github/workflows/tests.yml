@@ -206,7 +206,17 @@ jobs:
               throw "Packaged quick-start is missing required safety guidance: $requiredText"
             }
           }
-          Write-Host "PASS: portable package contains release guides, licence notices, checksums and old-config safety warning."
+          $readme = Get-Content -LiteralPath "dist/README.md" -Raw
+          if (-not $readme.Contains("fresh installation listens only on")) {
+            throw "Packaged README does not explain the loopback-only first-run default."
+          }
+          if (-not $readme.Contains("127.0.0.1:8080")) {
+            throw "Packaged README is missing the loopback listener address."
+          }
+          if ($readme.Contains("The proxy listens on all interfaces by default")) {
+            throw "Packaged README contains a stale all-interfaces default warning."
+          }
+          Write-Host "PASS: portable package contains release guides, licence notices, checksums and consistent loopback/upgrade safety guidance."
 
       - name: Upload Windows ARM64 executable smoke-build artifact
         uses: actions/upload-artifact@v7
