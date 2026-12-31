@@ -1,6 +1,6 @@
 # LanternKB 2.0.5 — first public preview
 
-**Status:** first public Windows preview candidate. The LAN-first candidate passed run #559; this follow-up adds an explicit user-installed embedding-model prerequisite and diagnostic check, so the updated package must pass its own fresh CI/package gates before publication. This remains a preview, not a stable or security-certified release.
+**Status:** updated first public Windows preview candidate. Run [#563](https://github.com/mhussaincov92/lantern-kb/actions/runs/53051666857) passed all 12 CI/package jobs on 31 December 2026, and the x64 and native ARM64 artifacts were downloaded and checksum-verified. The bundled quick-start explains the user-installed `nomic-embed-text` prerequisite. This remains a preview, not a stable or security-certified release; the Actions artifacts are not yet a published GitHub Release.
 
 LanternKB is a local-first, OpenAI-compatible proxy that imports documents into its own SQLite knowledge store and adds retrieved context to ordinary chat-completion requests. It is designed to work with existing OpenAI-compatible clients; a Lantern-specific client or protocol is not required.
 
