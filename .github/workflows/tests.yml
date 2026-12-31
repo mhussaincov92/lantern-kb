@@ -216,7 +216,13 @@ jobs:
           if ($readme.Contains("The proxy listens on all interfaces by default")) {
             throw "Packaged README contains a stale all-interfaces default warning."
           }
-          Write-Host "PASS: portable package contains release guides, licence notices, checksums and consistent loopback/upgrade safety guidance."
+          if (-not $readme.Contains('leaves `upstream.default_model` blank')) {
+            throw "Packaged README does not explain that fresh installs have no assumed chat model."
+          }
+          if ($readme.Contains("huihui_ai/gemma-4-abliterated:E4b-qat")) {
+            throw "Packaged README contains the obsolete first-install chat model example."
+          }
+          Write-Host "PASS: portable package contains release guides, licence notices, checksums and consistent default/security/upgrade guidance."
 
       - name: Upload Windows ARM64 executable smoke-build artifact
         uses: actions/upload-artifact@v7
