@@ -99,7 +99,9 @@ DEFAULT_CONFIG = {
         "database_file": "lantern_knowledge.sqlite3",
     },
     "server": {
-        "host": "127.0.0.1",
+        # Fresh installs listen on LAN interfaces so local companion devices can connect.
+        # Users who want same-PC-only access can set this to 127.0.0.1.
+        "host": "0.0.0.0",
         "port": 8080,
         "max_chat_request_bytes": 32 * 1024 * 1024,
         "max_concurrent_chats": 2,
@@ -156,6 +158,8 @@ DEFAULT_CONFIG = {
         "model_list_url": "",
         "embedding_model": "nomic-embed-text",
         "default_model": "",
+        # Avoid reasoning-only output exhaustion on Ollama thinking models by default.
+        "disable_thinking": True,
     },
     # Provider integrations are modular. The core chat API remains available
     # when an optional adapter module is disabled.
@@ -1320,6 +1324,9 @@ MODEL_DISCOVERY_API_KEY = os.getenv("MODEL_DISCOVERY_API_KEY", "").strip()
 # Optional client-to-proxy credential. Kept separate from upstream provider auth.
 # Never place either secret in lantern_kb.json.
 PROXY_API_KEY = os.getenv("LANTERN_KB_API_KEY", "").strip()
+DISABLE_THINKING = _boolean_setting(
+    "upstream", "disable_thinking", "LANTERN_KB_DISABLE_THINKING", True
+)
 # Embeddings are a separate pipeline and may use a different provider/base URL
 # from chat. Keep upstream.embedding_model and EMBED_MODEL as legacy fallbacks.
 EMBED_MODEL = _setting(
@@ -1646,7 +1653,7 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
         "DOCUMENT_EMBED_READ_TIMEOUT", 120, float
     ),
 )
-SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "127.0.0.1", str).strip()
+SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
 ASSET_API_ENABLED = _boolean_setting(
     "server", "asset_api_enabled", "LANTERN_KB_ASSET_API_ENABLED", False
@@ -8459,6 +8466,35 @@ def _resolve_chat_model(raw_requested_model: object) -> str:
     return requested_model
 
 
+def _apply_provider_thinking_default(
+    payload: dict,
+    adapter,
+    disable_thinking: bool,
+) -> dict:
+    """Apply the configured thinking default only for built-in Ollama adapters.
+
+    Explicit client controls always take precedence. The generic OpenAI-compatible
+    adapter is deliberately untouched because arbitrary providers do not share
+    Ollama's reasoning-control semantics.
+    """
+    result = dict(payload)
+    if not disable_thinking:
+        return result
+
+    adapter_id = getattr(adapter, "adapter_id", "")
+    if adapter_id == "ollama":
+        if "reasoning_effort" not in result:
+            result["reasoning_effort"] = "none"
+    elif adapter_id == "ollama_native":
+        if "think" not in result:
+            requested_effort = result.get("reasoning_effort")
+            if requested_effort is None:
+                result["think"] = False
+            elif isinstance(requested_effort, str) and requested_effort.strip():
+                result["think"] = requested_effort.strip().casefold() != "none"
+    return result
+
+
 async def _chat_completions_response(request: Request):
     try:
         raw_body = await _read_chat_request_body(request, MAX_CHAT_REQUEST_BYTES)
@@ -8560,6 +8596,11 @@ async def _chat_completions_response(request: Request):
     payload["model"] = actual_model
     payload["messages"] = outgoing_messages
     payload.setdefault("stream", True)
+    payload = _apply_provider_thinking_default(
+        payload,
+        ACTIVE_CHAT_ADAPTER,
+        DISABLE_THINKING,
+    )
     if PROVIDER_CHAT_REQUESTS_ENABLED:
         try:
             payload = ACTIVE_CHAT_ADAPTER.prepare_chat_payload(payload)
