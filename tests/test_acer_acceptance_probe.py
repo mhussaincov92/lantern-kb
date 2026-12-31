@@ -392,7 +392,7 @@ class AcerAcceptanceProbeTests(unittest.TestCase):
             target_server.server_close()
             target_thread.join(timeout=5)
 
-    def test_degraded_service_reports_probe_ok_and_not_ready(self):    def test_ollama_embedding_model_installed_accepts_latest_tag(self):
+    def test_ollama_embedding_model_installed_accepts_latest_tag(self):
         self.server.config = {
             "health_payload": {
                 "status": "ok",
@@ -479,6 +479,7 @@ class AcerAcceptanceProbeTests(unittest.TestCase):
         )
 
 
+    def test_degraded_service_reports_probe_ok_and_not_ready(self):
         self.server.config = {
             "health_payload": {
                 "status": "ok",
