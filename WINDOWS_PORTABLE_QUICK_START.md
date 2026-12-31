@@ -14,6 +14,7 @@ Do not use the x64 executable on ARM64 just because Windows can emulate some x64
 1. Extract the complete ZIP to a permanent folder, for example C:/LanternKB.
 2. Run LanternKB.exe from that folder.
 3. Leave the console window open while LanternKB is running.
+4. A fresh installation listens only on `127.0.0.1:8080`. Other devices cannot connect until you deliberately configure LAN access in section 4.
 
 On first launch, LanternKB creates its configuration file, lantern_kb.json, beside the executable. The default SQLite knowledge database is lantern_knowledge.sqlite3 in that same application folder. The default document source folder is docs. Keep these files and folders when updating the executable.
 
@@ -31,7 +32,7 @@ The default configuration expects a local Ollama service at http://127.0.0.1:114
 ollama pull nomic-embed-text
 ```
 
-Set upstream.default_model in lantern_kb.json to the chat model you have installed in Ollama. Restart LanternKB after changing settings that require a restart.
+A fresh configuration does not assume a chat model. Either set upstream.default_model in lantern_kb.json to a chat model already installed in Ollama, or let your OpenAI-compatible client select a model from /v1/models and send that model ID with each chat request. If neither supplies a model, /v1/chat/completions returns a clear HTTP 400 error rather than guessing. Restart LanternKB after changing settings that require a restart.
 
 The OpenAI-compatible API is available at:
 
@@ -47,11 +48,11 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 
 ## 4. Check network access before connecting clients
 
-**Important: the default server listens on all network interfaces (0.0.0.0:8080) and does not require client authentication unless you configure it.** Other devices that can reach this computer may therefore be able to use the API.
+**The default server listens only on 127.0.0.1:8080 and has no client authentication.** This is suitable for clients running on the same PC; other devices cannot connect.
 
-For use only on this computer, change server.host in lantern_kb.json to 127.0.0.1 and restart the service.
+For another device on a trusted LAN, deliberately change server.host in lantern_kb.json to 0.0.0.0, then set a strong LANTERN_KB_API_KEY in the environment before launching LanternKB. Configure each client to send that value as a Bearer token. When the service starts on a non-loopback address, it prints a security warning; if no API key is configured, the warning states that the API is unauthenticated.
 
-For use by other devices on a trusted LAN, set the LANTERN_KB_API_KEY environment variable before launching LanternKB and configure the clients to send that value as a Bearer token. Keep the key private. The API uses HTTP by default, not HTTPS; Bearer credentials are not encrypted on the network. Do not expose this service directly to the public internet. Use a properly secured HTTPS reverse proxy or private tunnel for remote access.
+Restrict TCP port 8080 with Windows Firewall to the trusted private network. The API uses HTTP by default, not HTTPS; Bearer credentials are not encrypted on the network. Do not expose this service directly to the public internet. Use a properly secured HTTPS reverse proxy or private tunnel for remote access.
 
 The optional image-asset API is disabled by default. The default local Ollama connection does not send source documents to a cloud OCR service. If you configure an external upstream provider for chat or embeddings, the data you send to that provider is governed by that provider's service and privacy terms.
 

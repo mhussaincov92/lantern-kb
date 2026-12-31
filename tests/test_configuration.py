@@ -23,6 +23,57 @@ def _hold_database_lock_in_child(database_path, acquired, release):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_loopback_host_detection_is_conservative(self):
+        for host in ("127.0.0.1", "::1", "localhost", "[::1]"):
+            with self.subTest(host=host):
+                self.assertTrue(kb._is_loopback_host(host))
+        for host in ("0.0.0.0", "::", "192.168.1.20", "lantern-pc"):
+            with self.subTest(host=host):
+                self.assertFalse(kb._is_loopback_host(host))
+
+    def test_open_network_and_opted_in_ocr_emit_startup_warnings(self):
+        with patch.object(kb, "SERVER_HOST", "0.0.0.0"), patch.object(
+            kb, "PROXY_API_KEY", ""
+        ), patch.object(kb, "PDF_OCR_ENABLED", True), patch.object(
+            kb, "IMAGE_OCR_ENABLED", False
+        ):
+            with self.assertLogs("lantern-kb", level="WARNING") as captured:
+                kb._log_startup_safety_warnings()
+
+        messages = " ".join(captured.output)
+        self.assertIn("SECURITY WARNING", messages)
+        self.assertIn("without client authentication", messages)
+        self.assertIn("EXPERIMENTAL OCR IS ENABLED for PDF", messages)
+        self.assertIn("Verify extracted details", messages)
+
+    def test_authenticated_non_loopback_listener_warns_that_http_is_unencrypted(self):
+        with patch.object(kb, "SERVER_HOST", "192.168.1.20"), patch.object(
+            kb, "PROXY_API_KEY", "configured-test-key"
+        ), patch.object(kb, "PDF_OCR_ENABLED", False), patch.object(
+            kb, "IMAGE_OCR_ENABLED", False
+        ):
+            with self.assertLogs("lantern-kb", level="WARNING") as captured:
+                kb._log_startup_safety_warnings()
+
+        messages = " ".join(captured.output)
+        self.assertIn("Client authentication is enabled", messages)
+        self.assertIn("does not encrypt Bearer tokens", messages)
+        self.assertNotIn("without client authentication", messages)
+
+    def test_chat_request_requires_a_model_if_no_default_is_configured(self):
+        with patch.object(kb, "DEFAULT_MODEL", ""):
+            self.assertEqual(kb._resolve_chat_model("  gemma:4  "), "gemma:4")
+            with self.assertRaises(kb.HTTPException) as caught:
+                kb._resolve_chat_model(None)
+
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("upstream.default_model", caught.exception.detail)
+
+    def test_chat_request_uses_optional_configured_default_model(self):
+        with patch.object(kb, "DEFAULT_MODEL", "gemma:4"):
+            self.assertEqual(kb._resolve_chat_model(None), "gemma:4")
+            self.assertEqual(kb._resolve_chat_model("other:latest"), "other:latest")
+
     def test_image_ocr_is_disabled_by_default_and_migrates_without_other_settings(self):
         with patch.dict(kb.CONFIG, {"ingestion": {}}, clear=True), patch.dict(
             os.environ, {}, clear=True
@@ -775,7 +826,11 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertTrue(config_path.is_file())
             created = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual(created["paths"]["document_directories"], ["docs"])
+            self.assertEqual(created["server"]["host"], "127.0.0.1")
             self.assertEqual(created["server"]["port"], 8080)
+            self.assertEqual(created["upstream"]["default_model"], "")
+            self.assertFalse(created["ingestion"]["pdf_ocr"]["enabled"])
+            self.assertFalse(created["ingestion"]["image_ocr"]["enabled"])
             self.assertEqual(created["server"]["max_chat_request_bytes"], 32 * 1024 * 1024)
             self.assertEqual(created["server"]["max_concurrent_chats"], 2)
             self.assertEqual(created["ingestion"]["max_file_bytes"], 64 * 1024 * 1024)

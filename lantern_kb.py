@@ -27,6 +27,7 @@ import difflib
 import errno
 import hashlib
 import hmac
+import ipaddress
 import html
 from html.parser import HTMLParser
 import io
@@ -98,7 +99,7 @@ DEFAULT_CONFIG = {
         "database_file": "lantern_knowledge.sqlite3",
     },
     "server": {
-        "host": "0.0.0.0",
+        "host": "127.0.0.1",
         "port": 8080,
         "max_chat_request_bytes": 32 * 1024 * 1024,
         "max_concurrent_chats": 2,
@@ -154,7 +155,7 @@ DEFAULT_CONFIG = {
         "chat_completions_url": "",
         "model_list_url": "",
         "embedding_model": "nomic-embed-text",
-        "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat",
+        "default_model": "",
     },
     # Provider integrations are modular. The core chat API remains available
     # when an optional adapter module is disabled.
@@ -1406,13 +1407,11 @@ DEFAULT_MODEL = _setting(
     "upstream",
     "default_model",
     "DEFAULT_MODEL",
-    "huihui_ai/gemma-4-abliterated:E4b-qat",
+    "",
     str,
 ).strip()
 if not EMBED_MODEL:
     raise RuntimeError("upstream.embedding_model must not be empty.")
-if not DEFAULT_MODEL:
-    raise RuntimeError("upstream.default_model must not be empty.")
 def _validated_chunk_settings(chunk_size: int, chunk_step: int) -> tuple[int, int]:
     """Bound one embedding input and prevent chunk steps from skipping text."""
     if not 1 <= chunk_size <= 8192:
@@ -1647,7 +1646,7 @@ DOCUMENT_EMBED_READ_TIMEOUT = max(
         "DOCUMENT_EMBED_READ_TIMEOUT", 120, float
     ),
 )
-SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "0.0.0.0", str).strip()
+SERVER_HOST = _setting("server", "host", "LANTERN_KB_HOST", "127.0.0.1", str).strip()
 SERVER_PORT = _setting("server", "port", "LANTERN_KB_PORT", 8080, int)
 ASSET_API_ENABLED = _boolean_setting(
     "server", "asset_api_enabled", "LANTERN_KB_ASSET_API_ENABLED", False
@@ -2248,6 +2247,7 @@ async def app_lifespan(application: FastAPI):
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
         ensure_config_file()
+        _log_startup_safety_warnings()
         database_lock = DatabaseProcessLock(DATABASE_FILE)
         database_lock.acquire()
         scanner_task: asyncio.Task | None = None
@@ -3351,6 +3351,53 @@ PDF_OCR_LANGUAGE = str(_PDF_PIPELINE_SETTINGS["ocr_language"])
 PDF_OCR_DPI = int(_PDF_PIPELINE_SETTINGS["ocr_dpi"])
 PDF_OCR_MAX_PAGE_PIXELS = int(_PDF_PIPELINE_SETTINGS["ocr_max_page_pixels"])
 PDF_OCR_MAX_PAGES = int(_PDF_PIPELINE_SETTINGS["ocr_max_pages"])
+
+def _is_loopback_host(host: str) -> bool:
+    """Return whether a configured bind host is unambiguously loopback-only."""
+    candidate = host.strip().strip("[]")
+    if candidate.casefold() == "localhost":
+        return True
+    if "%" in candidate:
+        candidate = candidate.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        # Unknown hostnames are treated conservatively: they may resolve to LAN IPs.
+        return False
+
+
+def _log_startup_safety_warnings() -> None:
+    """Warn about exposed listeners and explicitly enabled experimental OCR."""
+    if not _is_loopback_host(SERVER_HOST):
+        if PROXY_API_KEY:
+            log.warning(
+                "NETWORK SECURITY: LanternKB is listening on non-loopback interface %s. "
+                "Client authentication is enabled, but HTTP does not encrypt Bearer tokens. "
+                "Use only a trusted LAN or a secured HTTPS reverse proxy/private tunnel.",
+                SERVER_HOST,
+            )
+        else:
+            log.warning(
+                "SECURITY WARNING: LanternKB is listening on non-loopback interface %s "
+                "without client authentication. Any reachable device can use the proxy. "
+                "Configure LANTERN_KB_API_KEY and restrict TCP port %s with Windows Firewall. "
+                "HTTP does not encrypt traffic; do not expose this service directly to the internet.",
+                SERVER_HOST,
+                SERVER_PORT,
+            )
+    enabled_ocr = []
+    if PDF_OCR_ENABLED:
+        enabled_ocr.append("PDF")
+    if IMAGE_OCR_ENABLED:
+        enabled_ocr.append("standalone-image")
+    if enabled_ocr:
+        log.warning(
+            "EXPERIMENTAL OCR IS ENABLED for %s. OCR may misread letters, digits, punctuation, "
+            "units, tables, and reading order. Verify extracted details against the original; "
+            "do not rely on OCR alone for official, financial, safety-critical, or high-stakes decisions.",
+            " and ".join(enabled_ocr),
+        )
+
 
 DOCX_ARCHIVE_MAX_MEMBERS = 10_000
 DOCX_ARCHIVE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
@@ -8393,6 +8440,25 @@ async def chat_completions(request: Request):
             semaphore.release()
 
 
+def _resolve_chat_model(raw_requested_model: object) -> str:
+    """Resolve a request model without assuming a particular installed model."""
+    if raw_requested_model in (None, ""):
+        requested_model = DEFAULT_MODEL
+        if not requested_model:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "A model is required because upstream.default_model is not configured. "
+                    "Set upstream.default_model or send the selected model in each request."
+                ),
+            )
+    elif isinstance(raw_requested_model, str) and raw_requested_model.strip():
+        requested_model = raw_requested_model.strip()
+    else:
+        raise HTTPException(status_code=400, detail="model must be a non-empty string.")
+    return requested_model
+
+
 async def _chat_completions_response(request: Request):
     try:
         raw_body = await _read_chat_request_body(request, MAX_CHAT_REQUEST_BYTES)
@@ -8409,15 +8475,7 @@ async def _chat_completions_response(request: Request):
     if not isinstance(messages, list):
         raise HTTPException(status_code=400, detail="'messages' must be a list.")
 
-    raw_requested_model = body.get("model")
-    if raw_requested_model in (None, ""):
-        requested_model = DEFAULT_MODEL
-    elif isinstance(raw_requested_model, str) and raw_requested_model.strip():
-        requested_model = raw_requested_model.strip()
-    else:
-        raise HTTPException(
-            status_code=400, detail="'model' must be a non-empty string."
-        )
+    requested_model = _resolve_chat_model(body.get("model"))
     # Accept the old proxy-specific suffix during migration so previously saved
     # Android model selections continue to work. New model discovery never
     # advertises or requires this suffix.
