@@ -818,6 +818,16 @@ class RuntimeConfigurationTests(unittest.TestCase):
                         "documents_directory", "DOCS_DIR", "docs", Path(temporary)
                     )
 
+    def test_repository_sample_config_uses_public_safe_defaults(self):
+        sample_path = Path(kb.APP_DIR) / "lantern_kb.json"
+        sample = json.loads(sample_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(sample["server"]["host"], "127.0.0.1")
+        self.assertFalse(sample["server"]["asset_api_enabled"])
+        self.assertEqual(sample["upstream"]["default_model"], "")
+        self.assertFalse(sample["ingestion"]["pdf_ocr"]["enabled"])
+        self.assertFalse(sample["ingestion"]["image_ocr"]["enabled"])
+
     def test_first_run_creates_default_config(self):
         with tempfile.TemporaryDirectory() as temporary:
             config_path = Path(temporary) / "lantern_kb.json"

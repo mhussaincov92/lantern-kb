@@ -14,7 +14,7 @@ Do not use the x64 executable on ARM64 just because Windows can emulate some x64
 1. Extract the complete ZIP to a permanent folder, for example C:/LanternKB.
 2. Run LanternKB.exe from that folder.
 3. Leave the console window open while LanternKB is running.
-4. A fresh installation listens only on `127.0.0.1:8080`. Other devices cannot connect until you deliberately configure LAN access in section 4.
+A fresh installation listens only on `127.0.0.1:8080`. Other devices cannot connect until you deliberately configure LAN access in section 4.
 
 On first launch, LanternKB creates its configuration file, lantern_kb.json, beside the executable. The default SQLite knowledge database is lantern_knowledge.sqlite3 in that same application folder. The default document source folder is docs. Keep these files and folders when updating the executable.
 

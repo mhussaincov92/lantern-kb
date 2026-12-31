@@ -6,10 +6,11 @@
     "database_file": "lantern_knowledge.sqlite3"
   },
   "server": {
-    "host": "0.0.0.0",
+    "host": "127.0.0.1",
     "port": 8080,
     "max_chat_request_bytes": 33554432,
-    "max_concurrent_chats": 2
+    "max_concurrent_chats": 2,
+    "asset_api_enabled": false
   },
   "ingestion": {
     "max_file_bytes": 67108864,
@@ -19,6 +20,22 @@
       "enabled": true,
       "interval_seconds": 300,
       "scan_on_startup": true
+    },
+    "pdf_layout_adapter": "pdfplumber",
+    "pdf_ocr": {
+      "enabled": false,
+      "adapter": "",
+      "language": "en",
+      "dpi": 220,
+      "max_page_pixels": 12000000,
+      "max_pages": 2000
+    },
+    "image_ocr": {
+      "enabled": false,
+      "adapter": "rapidocr",
+      "language": "en",
+      "max_image_pixels": 12000000,
+      "max_frames": 10
     }
   },
   "maintenance": {
@@ -33,7 +50,7 @@
     "chat_completions_url": "",
     "model_list_url": "",
     "embedding_model": "nomic-embed-text",
-    "default_model": "huihui_ai/gemma-4-abliterated:E4b-qat"
+    "default_model": ""
   },
   "retrieval": {
     "chunk_size": 850,
