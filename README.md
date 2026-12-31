@@ -42,7 +42,7 @@ The dependency minimums are deliberate: FastAPI 0.165.1 requires Starlette
 uv run python lantern_kb.py
 ```
 
-A fresh installation listens only on `127.0.0.1:8080`, keeping the API on the local PC by default. To connect another device on a trusted LAN, deliberately set `server.host` to `0.0.0.0`, configure `LANTERN_KB_API_KEY`, and restrict access with Windows Firewall. The API uses plain HTTP; do not expose it directly to the public internet.
+A fresh installation listens on `0.0.0.0:8080` (all IPv4 interfaces) so companion devices can connect on a trusted private LAN. This listener is unauthenticated unless `LANTERN_KB_API_KEY` is configured: any device that can reach port 8080 can use the proxy. Use only a trusted private network, restrict TCP 8080 to the Windows Firewall **Private** profile, and never expose the service to the public internet. For same-PC-only operation, set `server.host` to `127.0.0.1` and restart. A phone must use the PC's actual LAN IP address, not `0.0.0.0` or the PC's `127.0.0.1` address.
 
 ## OpenAI-compatible clients and optional capabilities
 
@@ -610,7 +610,7 @@ Edit `lantern_kb.json`; changes to document source folders and `ingestion.auto_s
 
 The existing environment-variable settings remain available as overrides for advanced use. Set `UPSTREAM_API_KEY` to send a server-side Bearer token to the configured chat and model-list endpoints; the key is deliberately kept out of the JSON file. Set `LANTERN_KB_API_KEY` to require a Bearer token from every client calling the proxy's HTTP API. These are separate credentials: the proxy access key is never sent to an upstream provider, and `UPSTREAM_API_KEY` takes precedence for upstream requests.
 
-Lantern already has an optional API-key field in its server settings. When `LANTERN_KB_API_KEY` is enabled, enter that key there and add the proxy manually; automatic network discovery does not authenticate probes. When proxy authentication is disabled, a client Bearer token may be forwarded to an explicitly configured compatible chat/model-list endpoint if no server-side upstream key is set. Client keys are never forwarded to the default local Ollama endpoints. Model discovery using individual client keys bypasses the shared model-list cache so one provider account's catalogue is not served to another. With neither key configured, the API has no client authentication. A fresh installation is still loopback-only; if you deliberately bind to a non-loopback address, every device that can reach that address can call the API.
+Lantern already has an optional API-key field in its server settings. When `LANTERN_KB_API_KEY` is enabled, enter that key there and add the proxy manually; automatic network discovery does not authenticate probes. When proxy authentication is disabled, a client Bearer token may be forwarded to an explicitly configured compatible chat/model-list endpoint if no server-side upstream key is set. Client keys are never forwarded to the default local Ollama endpoints. Model discovery using individual client keys bypasses the shared model-list cache so one provider account's catalogue is not served to another. With neither key configured, the API has no client authentication. Fresh installations bind to `0.0.0.0` so trusted-LAN companion devices can connect; every device that can reach the listener can call the API. Keep this on a trusted private network, restrict Windows Firewall to the Private profile, configure `LANTERN_KB_API_KEY` when client authentication is required, and never expose the service directly to the public internet. Existing configuration files retain their saved `server.host` value during upgrades.
 
 Bearer credentials sent over plain HTTP are visible to anyone able to observe that network traffic, so use a trusted network or protect remote access with HTTPS/a secure tunnel. Do not put either secret in the JSON configuration file or share them in logs. HTTPX and LanternKB diagnostic logs remove URL query strings and fragments, where providers sometimes place API credentials; the actual upstream request URL is unchanged.
 
@@ -689,7 +689,7 @@ Important configuration fields:
 
 - `paths.document_directories` — one or more folders scanned automatically and by `/reindex`; legacy `paths.documents_directory` remains supported.
 - `paths.database_file` — permanent SQLite database path.
-- `server.host` and `server.port` — listener address and port (defaults `127.0.0.1:8080`; set `0.0.0.0` only for deliberate LAN access).
+- `server.host` and `server.port` — listener address and port (fresh-install default `0.0.0.0:8080` for trusted-LAN access; use `127.0.0.1` for same-PC-only operation).
 - `server.max_chat_request_bytes` — maximum incoming chat request body size in bytes (default `33554432`, or 32 MiB; range 1 MiB to 256 MiB).
 - `server.max_concurrent_chats` — maximum concurrent chat requests (default `2`; range 1–16).
 - `ingestion.max_file_bytes` — maximum size of an individual source document (default `67108864`, or 64 MiB; range 1 MiB to 256 MiB).
