@@ -47,6 +47,14 @@ jobs:
       - name: Install core and optional OCR test dependencies
         run: uv sync --extra ocr
 
+      - name: Preserve resolved dependency lock for release hardening
+        uses: actions/upload-artifact@v7
+        with:
+          name: LanternKB-2.0.5-preview-uv-lock
+          path: uv.lock
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Run focused SQLite structural metadata tests
         run: uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v
 
