@@ -322,7 +322,7 @@ def _extract_models(payload: dict[str, Any]) -> tuple[list[str], str | None]:
     return model_ids, None
 
 
-def _derive_service_ready(health_section: dict[str, Any]) -> bool | None:def _ollama_model_matches(configured_model: str, available_model: str) -> bool:
+def _ollama_model_matches(configured_model: str, available_model: str) -> bool:
     """Match an installed Ollama model, accepting its explicit :latest tag."""
     expected = configured_model.strip().casefold()
     actual = available_model.strip().casefold()
@@ -422,6 +422,7 @@ def _check_ollama_embedding_model(
 
 
 
+def _derive_service_ready(health_section: dict[str, Any]) -> bool | None:
     """Derive readiness solely from /health's 'readiness' field.
 
     Returns True for "ready", False for "degraded", and None (unknown) when
