@@ -6,7 +6,7 @@
     "database_file": "lantern_knowledge.sqlite3"
   },
   "server": {
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "port": 8080,
     "max_chat_request_bytes": 33554432,
     "max_concurrent_chats": 2,
@@ -50,7 +50,8 @@
     "chat_completions_url": "",
     "model_list_url": "",
     "embedding_model": "nomic-embed-text",
-    "default_model": ""
+    "default_model": "",
+    "disable_thinking": true
   },
   "retrieval": {
     "chunk_size": 850,
