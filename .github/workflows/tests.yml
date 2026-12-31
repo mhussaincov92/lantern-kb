@@ -7,6 +7,7 @@ on:
       - feature/native-pipeline-adapters
       - reliability/hard-stop-reindex-recovery
       - release/v2.0.5-preview
+      - next/lan-defaults-and-thinking-control
     paths-ignore:
       - "*.md"
       - "**/*.md"
