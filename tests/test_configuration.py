@@ -46,6 +46,20 @@ class RuntimeConfigurationTests(unittest.TestCase):
         self.assertIn("EXPERIMENTAL OCR IS ENABLED for PDF", messages)
         self.assertIn("Verify extracted details", messages)
 
+    def test_standalone_image_ocr_opt_in_emits_experimental_startup_warning(self):
+        with patch.object(kb, "SERVER_HOST", "127.0.0.1"), patch.object(
+            kb, "PROXY_API_KEY", ""
+        ), patch.object(kb, "PDF_OCR_ENABLED", False), patch.object(
+            kb, "IMAGE_OCR_ENABLED", True
+        ):
+            with self.assertLogs("lantern-kb", level="WARNING") as captured:
+                kb._log_startup_safety_warnings()
+
+        messages = " ".join(captured.output)
+        self.assertIn("EXPERIMENTAL OCR IS ENABLED for standalone-image", messages)
+        self.assertIn("Verify extracted details", messages)
+        self.assertNotIn("EXPERIMENTAL OCR IS ENABLED for PDF", messages)
+
     def test_authenticated_non_loopback_listener_warns_that_http_is_unencrypted(self):
         with patch.object(kb, "SERVER_HOST", "192.168.1.20"), patch.object(
             kb, "PROXY_API_KEY", "configured-test-key"
