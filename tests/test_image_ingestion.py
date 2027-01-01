@@ -941,7 +941,7 @@ class DurableImageIngestionTests(unittest.TestCase):
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_blocks'"
                     ).fetchone()
                 )
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
                 chunk_columns = {
                     row["name"] for row in db.execute("PRAGMA table_info(chunks)")
                 }
@@ -955,7 +955,7 @@ class DurableImageIngestionTests(unittest.TestCase):
                 )
             kb.initialise_database()
             with kb.database() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM chunk_rebuild_staging").fetchone()[0],
                     0,
