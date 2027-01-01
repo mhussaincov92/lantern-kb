@@ -441,6 +441,19 @@ class DurableImageIngestionTests(unittest.TestCase):
             kb.load_image_asset(structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest())["data"],
             PNG_BYTES,
         )
+        retained_structure = kb.load_source_extraction(str(path.resolve()))
+        self.assertIsNotNone(retained_structure)
+        retained_prose = [
+            item["data"]["text"]
+            for item in retained_structure["blocks"]
+            if item["block_type"] == "text"
+        ]
+        self.assertTrue(any("heart moves blood" in text for text in retained_prose))
+        retained_image_blocks = [
+            item for item in retained_structure["blocks"]
+            if item["block_type"] == "image"
+        ]
+        self.assertEqual(len(retained_image_blocks), 2)
 
     def test_online_sqlite_backup_preserves_image_blobs_and_occurrence_links(self):
         path = self.docs / "backup-book.epub"
