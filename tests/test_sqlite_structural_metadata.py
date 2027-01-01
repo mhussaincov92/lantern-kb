@@ -427,7 +427,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                     "SELECT storage_format_version FROM source_extractions WHERE source_path = ?",
                     (str(path.resolve()),),
                 ).fetchone()[0],
-                2,
+                3,
             )
             self.assertEqual(
                 db.execute(
