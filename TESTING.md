@@ -52,7 +52,7 @@ The test creates a disposable SQLite database and 1,000 distinct EPUBs. Every EP
 
 **Windows run #581 result:** PASS for the 1,000-book scenario. It imported 1,000 documents / 10,000 source blocks, retained one shared image BLOB with 2,000 occurrence records, deleted all generated EPUBs, and rebuilt 5,000 chunks from SQLite. Integrity was `ok`, foreign-key errors were zero. On the approximately 1.90 MB test corpus, compact structural JSON was 2,805,000 bytes versus 5,103,000 bytes for equivalent expanded block JSON (45.03% reduction in that component only). This is a count/recovery fixture, not a 500 MB capacity reproduction or a predicted whole-database saving.
 
-The same pull-request run passed the full 524-test Windows offline suite. The ARM64 one-file build completed, but the final bundled-OCR smoke found a missing raw text-block `location` provenance field; the fix was committed afterward and awaits the follow-up run. The x64 packaged PR job was skipped by workflow conditions, so packaged x64 acceptance is not claimed.
+Follow-up Windows PR run #586 passed the full 532-test offline suite and the native Windows ARM64 one-file build plus bundled OCR package smoke. The provider pairwise matrix and x64 package job were skipped by the current PR workflow conditions, so neither is claimed as newly validated on this PR run. The 1,000-EPUB and 32 MiB byte-volume runs also passed; the roughly 500 MiB source-corpus run is being added as a separate CI gate.
 
 ## Document-import stress tests
 
@@ -64,19 +64,25 @@ The small corpus validates 1,000 distinct books, image deduplication, source-fil
 uv run python tools/storage_scalability_stress.py --documents 1000
 ```
 
-The byte-volume run adds deterministic, high-entropy chapter text so ZIP compression cannot make a large corpus look unrealistically small. CI runs a 1,000-book / roughly 32 MiB text case and records first-import and unchanged-rescan throughput:
+The byte-volume runs add deterministic, high-entropy chapter text so ZIP compression cannot make a large corpus look unrealistically small. CI runs the 1,000-book / roughly 32 MiB baseline and a larger workload that must produce at least 450 MiB of actual EPUB archive files:
 
 ```powershell
 uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 640 --skip-chunk-recovery --minimum-source-mib 450
 ```
 
-For a heavier local benchmark approximating 500 MiB of chapter text, use:
+The large-corpus workload creates roughly 500 MiB of EPUB archives in a disposable temporary folder and checks that the actual generated source bytes exceed 450 MiB. It can use several gigabytes of temporary disk space. The runner measures first-import and unchanged-scan time separately and includes a read-only table/index storage breakdown. It does not claim a speed improvement by itself.
+
+## Read-only SQLite storage report
+
+For a stopped database or a verified consistent copy, inspect storage without opening the database for writing:
 
 ```powershell
-uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 512 --skip-chunk-recovery
+uv run python tools/sqlite_storage_report.py "D:\path\to\knowledge.sqlite3"
+uv run python tools/sqlite_storage_report.py "D:\path\to\knowledge.sqlite3" --json
 ```
 
-This larger local command can use substantial disk space and time, so run it only with ample free space. All generated files and its database live in a disposable temporary folder. The runner measures import and unchanged-scan time separately; it does not claim a speed improvement by itself. Optimisations must be justified by those measurements and preserve the existing per-source transaction and recovery guarantees.
+The report separates main/WAL/SHM bytes, SQLite page allocation and free-list space, per-table and per-index `dbstat` allocation when available, and logical TEXT/BLOB byte counts for important content columns. It does not migrate, checkpoint, vacuum, run an integrity check, or write to the database. Logical payload byte totals are not the same as allocated disk bytes. A report can still require substantial read I/O, so never run it against a busy live knowledge base.
 
 ## Windows executable gates
 

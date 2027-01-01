@@ -30,6 +30,7 @@ if str(REPOSITORY_ROOT) not in sys.path:
 
 import lantern_kb as kb
 import structured_extraction
+from sqlite_storage_report import inspect_database
 
 
 PNG_BYTES = base64.b64decode(
@@ -199,6 +200,7 @@ def run(
     *,
     text_kib_per_document: int = 0,
     recover_chunks: bool = True,
+    minimum_source_mib: float = 0.0,
 ) -> dict:
     if document_count < 1 or document_count > 5000:
         raise ValueError("--documents must be between 1 and 5000")
@@ -208,6 +210,13 @@ def run(
         or not 0 <= text_kib_per_document <= 8192
     ):
         raise ValueError("--text-kib-per-document must be between 0 and 8192")
+
+    if (
+        isinstance(minimum_source_mib, bool)
+        or not isinstance(minimum_source_mib, (int, float))
+        or minimum_source_mib < 0
+    ):
+        raise ValueError("--minimum-source-mib must be a non-negative number")
 
     temporary = None
     if work_dir is None:
@@ -243,6 +252,13 @@ def run(
             epub = docs / f"book-{number:04d}.epub"
             write_epub(epub, number, text_kib_per_document)
             source_bytes += epub.stat().st_size
+
+        actual_source_mib = source_bytes / (1024 * 1024)
+        if minimum_source_mib and actual_source_mib < minimum_source_mib:
+            raise AssertionError(
+                f"Generated EPUB corpus is only {actual_source_mib:.2f} MiB; "
+                f"the requested minimum is {minimum_source_mib:.2f} MiB."
+            )
 
         # First pass isolates extraction/storage from vector size and model speed.
         with (
@@ -400,6 +416,8 @@ def run(
 
         elapsed = time.monotonic() - started
         report = storage_report(database_path, source_bytes, elapsed)
+        report["source_corpus_mib"] = round(source_bytes / (1024 * 1024), 2)
+        report["sqlite_storage_breakdown"] = inspect_database(database_path, top=20)
         report["legacy_equivalent_structural_json_bytes"] = legacy_structural_json_bytes
         report["compact_structural_json_bytes_before_source_deletion"] = compact_structural_json_bytes
         report["estimated_structural_json_bytes_saved"] = max(
@@ -441,6 +459,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--documents", type=int, default=1000)
     parser.add_argument("--text-kib-per-document", type=int, default=0)
+    parser.add_argument(
+        "--minimum-source-mib",
+        type=float,
+        default=0.0,
+        help="Fail unless the generated EPUB archives reach at least this many MiB.",
+    )
     parser.add_argument("--skip-chunk-recovery", action="store_true")
     parser.add_argument("--work-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -450,6 +474,7 @@ def main() -> None:
             args.work_dir,
             text_kib_per_document=args.text_kib_per_document,
             recover_chunks=not args.skip_chunk_recovery,
+            minimum_source_mib=args.minimum_source_mib,
         ),
         indent=2,
     ))

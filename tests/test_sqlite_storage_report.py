@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+TOOLS_DIR = REPOSITORY_ROOT / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import sqlite_storage_report
+
+
+class SQLiteStorageReportTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.database_path = Path(self.temporary.name) / "storage-report.sqlite3"
+        with sqlite3.connect(self.database_path) as db:
+            db.executescript(
+                """
+                CREATE TABLE documents (id INTEGER PRIMARY KEY, extracted_text TEXT NOT NULL);
+                CREATE TABLE source_blocks (
+                    source_path TEXT NOT NULL, block_index INTEGER NOT NULL,
+                    block_type TEXT NOT NULL, block_json TEXT NOT NULL
+                );
+                CREATE TABLE image_assets (id INTEGER PRIMARY KEY, data BLOB NOT NULL, byte_size INTEGER NOT NULL);
+                CREATE TABLE image_occurrences (id INTEGER PRIMARY KEY, context_text TEXT NOT NULL);
+                CREATE TABLE chunks (id INTEGER PRIMARY KEY, embedding BLOB NOT NULL, chunk_context TEXT NOT NULL);
+                CREATE INDEX idx_documents_text ON documents(extracted_text);
+                INSERT INTO documents(extracted_text) VALUES ('canonical text');
+                INSERT INTO source_blocks VALUES ('book.epub', 0, 'text', '{"kind":"text"}');
+                INSERT INTO source_blocks VALUES ('book.epub', 1, 'image', '{"alt":"cover"}');
+                INSERT INTO image_assets(data, byte_size) VALUES (X'01020304', 4);
+                INSERT INTO image_occurrences(context_text) VALUES ('nearby words');
+                INSERT INTO chunks(embedding, chunk_context) VALUES (X'010203', 'chunk context');
+                """
+            )
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_reports_read_only_file_and_key_payload_categories(self):
+        original_mtime = self.database_path.stat().st_mtime_ns
+        report = sqlite_storage_report.inspect_database(self.database_path)
+
+        self.assertEqual(report["connection_mode"], "read-only")
+        self.assertEqual(report["key_payloads"]["canonical_extracted_text_bytes"], len("canonical text"))
+        self.assertEqual(
+            report["key_payloads"]["source_block_json_bytes"],
+            len('{"kind":"text"}') + len('{"alt":"cover"}'),
+        )
+        self.assertEqual(report["key_payloads"]["unique_image_asset_blob_bytes"], 4)
+        self.assertEqual(report["key_payloads"]["image_occurrence_context_text_bytes"], len("nearby words"))
+        self.assertEqual(report["key_payloads"]["chunk_embedding_blob_bytes"], 3)
+        self.assertEqual(report["key_payloads"]["chunk_context_text_bytes"], len("chunk context"))
+        self.assertEqual(
+            {item["block_type"]: item["row_count"] for item in report["key_payloads"]["source_block_json_by_type"]},
+            {"text": 1, "image": 1},
+        )
+        tables = {item["name"]: item for item in report["tables"]}
+        self.assertEqual(tables["source_blocks"]["row_count"], 2)
+        self.assertEqual(self.database_path.stat().st_mtime_ns, original_mtime)
+
+        with sqlite3.connect(self.database_path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
+
+    def test_dbstat_unavailable_falls_back_to_logical_payload_measurements(self):
+        with patch.object(sqlite_storage_report, "_read_dbstat_sizes", return_value=None):
+            report = sqlite_storage_report.inspect_database(self.database_path)
+        self.assertFalse(report["dbstat_available"])
+        self.assertIsNone(report["tables"][0]["allocated_bytes"])
+        self.assertGreater(report["key_payloads"]["canonical_extracted_text_bytes"], 0)
+
+    def test_nonexistent_database_is_not_created(self):
+        missing = Path(self.temporary.name) / "missing.sqlite3"
+        with self.assertRaises(FileNotFoundError):
+            sqlite_storage_report.inspect_database(missing)
+        self.assertFalse(missing.exists())
+
+    def test_top_limit_is_validated(self):
+        with self.assertRaises(ValueError):
+            sqlite_storage_report.inspect_database(self.database_path, top=0)
+
+    def test_wal_snapshot_can_be_read_without_mutating_the_database(self):
+        wal_path = Path(str(self.database_path) + "-wal")
+        with sqlite3.connect(self.database_path) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("INSERT INTO documents(extracted_text) VALUES ('wal-only row')")
+            writer.commit()
+            self.assertTrue(wal_path.exists())
+            report = sqlite_storage_report.inspect_database(self.database_path)
+            tables = {item["name"]: item for item in report["tables"]}
+            self.assertEqual(tables["documents"]["row_count"], 2)
+            self.assertGreaterEqual(report["database_wal_file_bytes"], 0)
+            self.assertEqual(writer.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,6 @@
 # Storage efficiency and large-corpus scalability
 
-**Status:** Initial implementation is isolated on branch `fix/storage-deduplicated-structure` (1 January 2027), draft PR #4. Windows x64 source-mode validation and the 1,000-EPUB synthetic stress run passed on commit `38ef87e5d844cadaa20ea5506471c04d6565b107`; native ARM64 executable build completed, but its first bundled-OCR smoke exposed a missing raw-JSON location field. That compact-provenance correction is now committed as `06585701384a7b2b179cfecf6f92abf1c49618b6`, and the follow-up CI run is pending. No implementation has been merged or applied to the user's live database.
+**Status:** Compact structural persistence and startup migration are implemented on branch `fix/storage-deduplicated-structure`, draft PR #4. CI run [#586](https://github.com/mhussaincov92/lantern-kb/actions/runs/53127813017) passed 532 Windows offline tests and the native Windows ARM64 one-file executable with bundled OCR smoke. The pull-request workflow skipped its provider pairwise matrix and x64 package job by design. This follow-up adds a read-only SQLite allocation/content report and a roughly 500 MiB source-corpus stress gate; validation of those additions is pending. The PR remains draft and unmerged. No implementation or diagnostic has touched the user's live database.
 
 ## Implementation started
 
@@ -20,21 +20,34 @@ These results validate the source-independent persistence path and one 1,000-doc
 
 ## Larger byte-volume importer stress
 
-The disposable stress runner now has two distinct workloads:
+The disposable stress runner now has three measured dimensions:
 
 - The default 1,000-book run exercises source-independent persistence, image deduplication, SQLite integrity, deletion of every generated EPUB, and rebuilding chunks from SQLite.
-- `--text-kib-per-document` injects deterministic high-entropy base64 text into each EPUB. This keeps archive compression from shrinking the apparent corpus too much. The workflow runs 1,000 books with 32 KiB of generated chapter text per book (roughly 32 MiB), while a local-only 512 KiB/book setting approximates a 500 MiB text corpus.
+- The 32 KiB/book workload provides a quick byte-volume baseline and records first-import and unchanged-scan throughput.
+- The larger workflow workload requests 640 KiB of high-entropy chapter text per book and asserts that 1,000 generated EPUB archives exceed 450 MiB (target approximately 500 MiB).
 
-Both report first-import duration and unchanged-source scan duration, with documents-per-second and compressed source MiB-per-second. This is a baseline measurement, not evidence of a speed improvement. Do not change import concurrency, transaction boundaries or commit batching until a reproducible bottleneck is measured and preservation/failure-path tests cover the proposed change.
+The stress runner reports the source archive bytes, main/WAL/SHM sizes, import and unchanged-scan timings, and a read-only table/index storage breakdown. It uses a disposable temporary directory and SQLite database, never the configured knowledge store. The large CI stage has a 25-minute timeout. These are measurements, not evidence of a speed improvement; do not change import concurrency, transaction boundaries or commit batching until a reproducible bottleneck is measured and preservation/failure-path tests cover the proposed change.
 
 Commands:
 
 ```powershell
+uv run python tools/storage_scalability_stress.py --documents 1000
 uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
-uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 512 --skip-chunk-recovery
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 640 --skip-chunk-recovery --minimum-source-mib 450
 ```
 
-The first command is part of Windows CI. The second is a manually invoked, disposable local capacity test and is not automatically run. Neither command uses the live LanternKB database.
+## Read-only database storage report
+
+The diagnostic tool `tools/sqlite_storage_report.py` opens an existing SQLite file with `mode=ro`, enables `query_only`, and performs its measurements inside one read transaction. It does not run migrations, integrity checks, checkpoints, `VACUUM`, or writes. It reports main/WAL/SHM file sizes, page and free-list accounting, actual table/index allocation through SQLite `dbstat` when available, and separate logical TEXT/BLOB payload counts. Special measurements cover canonical extracted text, `source_blocks.block_json` by block type, the largest block JSON record, image BLOBs and occurrence context, chunk embeddings/context, staged embeddings, and FTS text.
+
+Run it only against a stopped database or a verified consistent backup/copy. Do not point it at a busy live Acer database: although the connection is read-only, a whole-corpus measurement can still perform substantial disk reads.
+
+```powershell
+uv run python tools/sqlite_storage_report.py "D:\path\to\knowledge.sqlite3"
+uv run python tools/sqlite_storage_report.py "D:\path\to\knowledge.sqlite3" --json
+```
+
+If the SQLite build does not include `dbstat`, the report says so and retains logical payload estimates. Logical TEXT/BLOB bytes are content lengths, not allocated SQLite page sizes; use the `dbstat` figures for physical table/index allocation.
 
 ## Why this work is needed
 
