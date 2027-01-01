@@ -3536,6 +3536,9 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
 
 
 STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION = 2
+STRUCTURAL_COMPACTION_MIN_FREE_BYTES = 64 * 1024 * 1024
+STRUCTURAL_COMPACTION_FREE_SPACE_MULTIPLIER = 2
+
 
 
 def _compact_structural_block_payload(block: structured_extraction.ExtractionBlock) -> dict:
@@ -3607,6 +3610,37 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
             """,
             (source_path,),
         ).fetchall()
+        legacy_payload_bytes = sum(
+            len(str(row["block_json"]).encode("utf-8"))
+            for row in rows
+        )
+        required_free_bytes = max(
+            STRUCTURAL_COMPACTION_MIN_FREE_BYTES,
+            legacy_payload_bytes * STRUCTURAL_COMPACTION_FREE_SPACE_MULTIPLIER
+            + STRUCTURAL_COMPACTION_MIN_FREE_BYTES,
+        )
+        try:
+            filesystem_free_bytes = int(
+                shutil.disk_usage(DATABASE_FILE.parent).free
+            )
+        except OSError as exc:
+            skipped += 1
+            log.warning(
+                "Structural compaction deferred for %s; filesystem free space could not be checked (%s).",
+                Path(source_path).name,
+                type(exc).__name__,
+            )
+            continue
+        if filesystem_free_bytes < required_free_bytes:
+            skipped += 1
+            log.warning(
+                "Structural compaction deferred for %s: free space %.1f MiB is below the %.1f MiB migration safety requirement.",
+                Path(source_path).name,
+                filesystem_free_bytes / (1024 * 1024),
+                required_free_bytes / (1024 * 1024),
+            )
+            continue
+
         updates: list[tuple[str, str, int]] = []
         valid = True
         try:
