@@ -24,6 +24,12 @@ The `ollama` OpenAI-compatible adapter supplies `reasoning_effort: "none"` only 
 
 The upstream chat read timeout defaults to 600 seconds. Configure `timeouts.chat_read_seconds` in `lantern_kb.json` or override it with `OLLAMA_READ_TIMEOUT`. Existing configurations are preserved: an installation with a saved value of 180 seconds remains at 180 until the user changes it to 600.
 
+### Validation record — 1 January 2027
+
+Actions run [#565](https://github.com/mhussaincov92/lantern-kb/actions/runs/53062738282) passed all 12 jobs for this follow-up: 539/539 Windows Python 3.11 tests, 9/9 provider combinations, native Windows ARM64 OCR/package smoke, and Windows x64 packaged integration/build checks. Tested code commit: `df860a96e5c817391cc652784c3ea1da129f173a`.
+
+The x64 and ARM64 executables passed their hosted package checks. Their SHA-256 values are recorded in the project roadmap. The generated files are CI smoke artifacts, not a published release. A fresh Acer/local-Ollama acceptance test remains required before replacing the earlier preview executable or publishing a release.
+
 ## Required local embedding model
 
 With the default local Ollama embedding configuration, users must install `nomic-embed-text` into Ollama themselves before indexing documents or using semantic retrieval:
