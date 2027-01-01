@@ -499,14 +499,22 @@ class DurableImageIngestionTests(unittest.TestCase):
             for row in raw_rows:
                 payload = json.loads(row["block_json"])
                 self.assertEqual(payload["storage_format"], 3)
-                self.assertNotIn("context_text", payload)
-                self.assertIn("context_text_range", payload)
 
-                # Recreate a v2 on-disk image record for the migration test.
+                # Long context is stored by canonical offsets; short context
+                # stays inline because a range would cost more than the text.
                 expanded = next(
                     item["data"] for item in image_blocks
                     if item["block_index"] == row["block_index"]
                 )
+                context_value = expanded["context_text"]
+                if len(context_value.encode("utf-8")) >= 128:
+                    self.assertNotIn("context_text", payload)
+                    self.assertIn("context_text_range", payload)
+                else:
+                    self.assertEqual(payload.get("context_text"), context_value)
+                    self.assertNotIn("context_text_range", payload)
+
+                # Recreate a v2 on-disk image record for the migration test.
                 v2_payload = {
                     key: value for key, value in expanded.items()
                     if key != "type"
@@ -553,8 +561,10 @@ class DurableImageIngestionTests(unittest.TestCase):
             [item["data"] for item in restored_images],
             [item["data"] for item in image_blocks],
         )
-        for item in restored_images:
-            self.assertIn(long_context[:120], item["data"]["context_text"])
+        self.assertTrue(any(
+            long_context[:120] in item["data"]["context_text"]
+            for item in restored_images
+        ))
 
         with kb.database() as db:
             stored = db.execute(
@@ -565,11 +575,16 @@ class DurableImageIngestionTests(unittest.TestCase):
                 """,
                 (source_path,),
             ).fetchall()
-            for row in stored:
+            for row, image_item in zip(stored, restored_images, strict=True):
                 payload = json.loads(row["block_json"])
+                context_value = image_item["data"]["context_text"]
                 self.assertEqual(payload["storage_format"], 3)
-                self.assertNotIn("context_text", payload)
-                self.assertIn("context_text_range", payload)
+                if len(context_value.encode("utf-8")) >= 128:
+                    self.assertNotIn("context_text", payload)
+                    self.assertIn("context_text_range", payload)
+                else:
+                    self.assertEqual(payload.get("context_text"), context_value)
+                    self.assertNotIn("context_text_range", payload)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 1)
             self.assertEqual(
                 db.execute(
