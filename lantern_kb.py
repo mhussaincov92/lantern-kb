@@ -3789,10 +3789,29 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
                 payload = json.loads(row["block_json"])
                 if not isinstance(payload, dict):
                     raise ValueError("block JSON is not an object")
-                if payload.get("storage_format") in SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS:
+                stored_format = payload.get("storage_format")
+                if stored_format == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
                     continue
                 block_type = str(row["block_type"])
-                if block_type == "text":
+                if stored_format == 2:
+                    # Version 2 already compacted prose and tables. Advance
+                    # their format marker without reconstructing or rewriting
+                    # canonical values. Image blocks are compacted now because
+                    # their long context/OCR strings were still duplicated.
+                    if block_type in {"text", "table"}:
+                        compacted_payload = dict(payload)
+                        compacted_payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
+                    elif block_type == "image":
+                        original = dict(payload)
+                        original.pop("type", None)
+                        original.pop("storage_format", None)
+                        image = structured_extraction.ImageBlock(**original)
+                        compacted_payload = _compact_structural_block_payload(
+                            image, canonical_range
+                        )
+                    else:
+                        raise ValueError("unknown structural block type")
+                elif block_type == "text":
                     original_text = payload.get("text")
                     if not isinstance(original_text, str) or original_text.strip() != canonical_range:
                         raise ValueError("legacy text block does not match its canonical range")
@@ -3836,11 +3855,13 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
                     )[0] != canonical_range:
                         raise ValueError("compacted table did not round-trip to canonical text")
                 elif block_type == "image":
-                    compacted_payload = {
-                        "type": "image",
-                        "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
-                        **payload,
-                    }
+                    original = dict(payload)
+                    original.pop("type", None)
+                    original.pop("storage_format", None)
+                    image = structured_extraction.ImageBlock(**original)
+                    compacted_payload = _compact_structural_block_payload(
+                        image, canonical_range
+                    )
                 else:
                     raise ValueError("unknown structural block type")
                 updates.append((
