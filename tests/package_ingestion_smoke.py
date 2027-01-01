@@ -34,6 +34,8 @@ from pypdf.generic import (
     NumberObject,
 )
 
+import structured_extraction
+
 
 PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmN8AAAAASUVORK5CYII="
@@ -582,9 +584,12 @@ def main() -> int:
                     ).fetchall()
                     pdf_continuation_blocks = db.execute(
                         """
-                        SELECT sb.page_number, sb.location, sb.block_json
+                        SELECT sb.page_number, sb.location, sb.block_json,
+                               sb.start_offset, sb.end_offset, sb.section_path_json,
+                               d.extracted_text
                         FROM source_blocks AS sb
                         JOIN source_files AS sf ON sf.path = sb.source_path
+                        JOIN documents AS d ON d.id = sf.document_id
                         WHERE sf.path LIKE ?
                           AND sb.block_type = 'table'
                           AND sb.location = ?
@@ -641,9 +646,22 @@ def main() -> int:
                     ["PB-005", "Closed"],
                     ["PB-006", "Hold"],
                 ]
-                if continuation.get("rows") != expected_continued_rows:
+                continuation_row = pdf_continuation_blocks[0]
+                canonical_table_text = continuation_row["extracted_text"][
+                    int(continuation_row["start_offset"]):int(continuation_row["end_offset"])
+                ]
+                restored_continuation = structured_extraction.restore_compact_table(
+                    canonical_table_text,
+                    continuation,
+                    page_number=continuation_row["page_number"],
+                    section_path=tuple(json.loads(continuation_row["section_path_json"])),
+                    location=continuation_row["location"],
+                )
+                if [list(row) for row in restored_continuation.rows] != expected_continued_rows:
                     raise AssertionError(
-                        f"Packaged PDF continuation rows were lost or reordered: {continuation.get('rows')}"
+                        "Packaged PDF continuation rows were lost or reordered after "
+                        "canonical-text reconstruction: "
+                        f"{[list(row) for row in restored_continuation.rows]}"
                     )
                 if not docx_chunks:
                     raise AssertionError("No packaged DOCX chunks were saved.")
