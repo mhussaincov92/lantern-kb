@@ -2683,7 +2683,12 @@ def load_source_extraction(source_path: str | Path) -> dict | None:
                     section_path=tuple(section_path),
                     location=str(row["location"] or ""),
                 )
-                payload = {"type": "table", **asdict(table)}
+                # Preserve the historical JSON-compatible list/dict shape
+                # returned by load_source_extraction().
+                payload = json.loads(json.dumps(
+                    {"type": "table", **asdict(table)},
+                    ensure_ascii=False,
+                ))
             else:
                 payload.pop("storage_format", None)
                 payload["type"] = "image"
