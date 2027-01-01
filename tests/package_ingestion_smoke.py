@@ -245,6 +245,62 @@ def create_searchable_pdf(path: Path, text: str) -> None:
         writer.write(handle)
 
 
+def create_xlsx_fixture(path: Path, marker: str) -> None:
+    """Write a tiny XLSX fixture without installing spreadsheet libraries."""
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package_rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    workbook = f"""<workbook xmlns="{main_ns}" xmlns:r="{rel_ns}">
+      <sheets><sheet name="Packaged Inventory" sheetId="1" r:id="rId1"/></sheets>
+    </workbook>"""
+    relationships = f"""<Relationships xmlns="{package_rel_ns}">
+      <Relationship Id="rId1"
+        Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+        Target="worksheets/sheet1.xml"/>
+    </Relationships>"""
+    shared = f"""<sst xmlns="{main_ns}">
+      <si><t>Item</t></si><si><t>Value</t></si><si><t>{marker}</t></si>
+    </sst>"""
+    worksheet = f"""<worksheet xmlns="{main_ns}">
+      <sheetData>
+        <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+        <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><f>1+2</f><v>3</v></c></row>
+      </sheetData>
+    </worksheet>"""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("xl/workbook.xml", workbook)
+        archive.writestr("xl/_rels/workbook.xml.rels", relationships)
+        archive.writestr("xl/sharedStrings.xml", shared)
+        archive.writestr("xl/worksheets/sheet1.xml", worksheet)
+
+
+def create_ods_fixture(path: Path, marker: str) -> None:
+    """Write a tiny ODS fixture without installing spreadsheet libraries."""
+    office_ns = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    table_ns = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+    text_ns = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    content = f"""<office:document-content
+      xmlns:office="{office_ns}" xmlns:table="{table_ns}" xmlns:text="{text_ns}">
+      <office:body><office:spreadsheet>
+        <table:table table:name="Packaged ODS">
+          <table:table-row>
+            <table:table-cell office:value-type="string"><text:p>{marker}</text:p></table:table-cell>
+            <table:table-cell table:formula="of:=1+4"
+              office:value-type="float" office:value="5"/>
+          </table:table-row>
+        </table:table>
+      </office:spreadsheet></office:body>
+    </office:document-content>"""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "mimetype",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            compress_type=zipfile.ZIP_STORED,
+        )
+        archive.writestr("content.xml", content)
+
+
 def request_json(url: str, method: str = "GET") -> dict:
     request = urllib.request.Request(url, method=method)
     with urllib.request.urlopen(request, timeout=5) as response:
@@ -321,7 +377,11 @@ def main() -> int:
     csv_table_text = '"Column 1"="Apples" | "Column 2"="12"'
     markdown_table_text = '"Product"="Apples" | "Quantity"="12"'
     epub_text = "Frozen executable EPUB ingestion retained this sentence."
+    xlsx_text = "Frozen executable XLSX ingestion retained this cell."
+    ods_text = "Frozen executable ODS ingestion retained this cell."
     create_searchable_pdf(docs / "packaged-reference.pdf", pdf_text)
+    create_xlsx_fixture(docs / "packaged-reference.xlsx", xlsx_text)
+    create_ods_fixture(docs / "packaged-reference.ods", ods_text)
     docx = Document()
     docx.add_heading("Packaged DOCX illustration", level=1)
     docx.add_paragraph(docx_text)
@@ -467,8 +527,8 @@ def main() -> int:
                         f"Reindex did not import documents: {result}\\n"
                         f"Frozen executable application log:\\n{app_log[-16000:]}"
                     )
-                if result.get("new_documents") != 7:
-                    raise AssertionError(f"Expected seven PDF/DOCX/HTML/CSV/Markdown/EPUB/PNG imports: {result}")
+                if result.get("new_documents") != 9:
+                    raise AssertionError(f"Expected nine PDF/DOCX/HTML/CSV/Markdown/EPUB/XLSX/ODS/PNG imports: {result}")
                 if result.get("new_image_assets") != 2:
                     raise AssertionError(
                         f"Expected one PDF asset plus one globally deduplicated PNG asset: {result}"
@@ -539,6 +599,16 @@ def main() -> int:
                 epub_stored = stored.get("packaged-reference.epub", "")
                 if epub_text not in epub_stored or "Title: Packaged EPUB" not in epub_stored:
                     raise AssertionError("EPUB chapter/metadata was not stored in SQLite")
+                xlsx_stored = stored.get("packaged-reference.xlsx", "")
+                if xlsx_text not in xlsx_stored or "=1+2 [cached value: 3]" not in xlsx_stored:
+                    raise AssertionError(f"XLSX worksheet/formula/cache was not stored in SQLite: {xlsx_stored}")
+                if "Worksheet: Packaged Inventory" not in xlsx_stored:
+                    raise AssertionError(f"XLSX worksheet provenance was not stored: {xlsx_stored}")
+                ods_stored = stored.get("packaged-reference.ods", "")
+                if ods_text not in ods_stored or "=1+4 [cached value: 5]" not in ods_stored:
+                    raise AssertionError(f"ODS worksheet/formula/cache was not stored in SQLite: {ods_stored}")
+                if "Worksheet: Packaged ODS" not in ods_stored:
+                    raise AssertionError(f"ODS worksheet provenance was not stored: {ods_stored}")
 
                 with sqlite3.connect(database_path) as db:
                     # Later assertions access chunk fields by column name.
@@ -607,9 +677,9 @@ def main() -> int:
                         ORDER BY c.chunk_number
                         """
                     ).fetchall()
-                if len(source_extractions) != 7 or len(source_block_counts) != 7:
+                if len(source_extractions) != 9 or len(source_block_counts) != 9:
                     raise AssertionError(
-                        "Expected seven source-specific extraction records and block collections: "
+                        "Expected nine source-specific extraction records and block collections: "
                         f"records={len(source_extractions)}, block_collections={len(source_block_counts)}"
                     )
                 if not source_block_rows:
@@ -731,11 +801,11 @@ def main() -> int:
                 log_handle.close()
                 log_handle = None
                 print(
-                    "Packaged /reindex imported PDF, DOCX, HTML and EPUB; "
-                    "verified extracted text and table content in SQLite."
+                    "Packaged /reindex imported PDF, DOCX, HTML, CSV, Markdown, EPUB, XLSX and ODS; "
+                    "verified spreadsheet formulas/cached values and table content in SQLite."
                 )
             else:
-                if health.get("documents") != 7:
+                if health.get("documents") != 9:
                     raise AssertionError(f"Documents did not survive restart: {health}")
                 if health.get("chunks", 0) < 2 or health.get("cached_rows", 0) < 2:
                     raise AssertionError(f"Stored embeddings/cache did not survive restart: {health}")
@@ -772,12 +842,12 @@ def main() -> int:
                         ORDER BY c.chunk_number
                         """
                     ).fetchall()
-                if count != 7 or image_assets != 2 or image_occurrences != 4:
+                if count != 9 or image_assets != 2 or image_occurrences != 4:
                     raise AssertionError(
-                        f"Expected seven documents, durable image assets and four occurrences; "
+                        f"Expected nine documents, durable image assets and four occurrences; "
                         f"found documents={count}, assets={image_assets}, occurrences={image_occurrences}"
                     )
-                if source_extraction_count != 7 or len(source_block_counts) != 7:
+                if source_extraction_count != 9 or len(source_block_counts) != 9:
                     raise AssertionError(
                         "Source-specific structure did not survive packaged restart: "
                         f"extractions={source_extraction_count}, block_collections={len(source_block_counts)}"
@@ -801,8 +871,8 @@ def main() -> int:
                     if len(data) != byte_size or hashlib.sha256(data).hexdigest() != content_hash:
                         raise AssertionError(f"Image BLOB did not survive restart intact: {content_hash}")
                 print(
-                    "Restart loaded all six documents and their searchable vectors "
-                    "from SQLite after the original PDF/DOCX/HTML/CSV/Markdown/EPUB files were deleted."
+                    "Restart loaded all nine documents and their searchable vectors "
+                    "from SQLite after the original PDF/DOCX/HTML/CSV/Markdown/EPUB/XLSX/ODS files were deleted."
                 )
                 stop_process(process)
                 process = None

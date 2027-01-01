@@ -61,6 +61,7 @@ import pypdf
 import requests
 import retrieval_index
 import retrieval_fusion
+import spreadsheet_extraction
 import embedding_identity as embedding_identity_module
 import adapter_validation
 import structured_extraction
@@ -1973,8 +1974,9 @@ if not isinstance(logging.getLevelName(LOG_LEVEL), int):
     raise RuntimeError("logging.level must be DEBUG, INFO, WARNING, ERROR, or CRITICAL.")
 
 SUPPORTED_EXTS = {
-    ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".json", ".html", ".htm",
-    ".epub", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg"
+    ".txt", ".md", ".log", ".pdf", ".docx", ".csv", ".xlsx", ".ods",
+    ".json", ".html", ".htm", ".epub", ".png", ".jpg", ".jpeg", ".gif",
+    ".bmp", ".tif", ".tiff", ".webp", ".svg",
 }
 
 _URL_IN_LOG_PATTERN = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -3568,6 +3570,20 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
             "ocr_max_page_pixels": PDF_OCR_MAX_PAGE_PIXELS,
             "ocr_max_pages": PDF_OCR_MAX_PAGES,
         }
+    elif extension in {".xlsx", ".ods"}:
+        profile["spreadsheet_pipeline"] = {
+            "id": spreadsheet_extraction.PIPELINE_ID,
+            "version": spreadsheet_extraction.PIPELINE_VERSION,
+            "archive_max_members": spreadsheet_extraction.ARCHIVE_MAX_MEMBERS,
+            "archive_max_total_bytes": spreadsheet_extraction.ARCHIVE_MAX_TOTAL_BYTES,
+            "archive_max_member_bytes": spreadsheet_extraction.ARCHIVE_MAX_MEMBER_BYTES,
+            "archive_max_compression_ratio": spreadsheet_extraction.ARCHIVE_MAX_COMPRESSION_RATIO,
+            "max_sheets": spreadsheet_extraction.MAX_SHEETS,
+            "max_rows_per_sheet": spreadsheet_extraction.MAX_ROWS_PER_SHEET,
+            "max_columns_per_sheet": spreadsheet_extraction.MAX_COLUMNS_PER_SHEET,
+            "max_cells_per_sheet": spreadsheet_extraction.MAX_CELLS_PER_SHEET,
+            "max_shared_strings": spreadsheet_extraction.MAX_SHARED_STRINGS,
+        }
     elif extension in IMAGE_EXTS:
         profile["image_ocr_pipeline"] = {
             "profile_revision": IMAGE_OCR_PROFILE_REVISION,
@@ -3770,6 +3786,8 @@ def extract_file_result(path: Path) -> structured_extraction.ExtractionResult:
         result = structured_extraction.extract_docx(path)
     elif extension == ".csv":
         result = structured_extraction.extract_csv(path, header_mode=CSV_HEADER_MODE)
+    elif extension in {".xlsx", ".ods"}:
+        result = spreadsheet_extraction.extract_spreadsheet(path)
     elif extension == ".json":
         text = _read_bounded_text_file(path, "utf-8-sig")
         result = structured_extraction.ExtractionResult(
