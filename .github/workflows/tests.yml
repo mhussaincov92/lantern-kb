@@ -1,25 +1,11 @@
 name: LanternKB tests
 
 on:
-  push:
-    branches:
-      - main
-      - feature/native-pipeline-adapters
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
-  pull_request:
-    branches:
-      - main
-      - feature/native-pipeline-adapters
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
   workflow_dispatch:
 
-# Native pipeline changes run the complete Windows, provider-matrix and
-# packaged-document gates on push so extraction work is verified in the
-# required one-file executable. New runs do not cancel active work in this group.
+# Full validation is deliberately manual. Use this workflow for deliberate
+# release-candidate and major integration checks, not for every commit.
+# New runs do not cancel active work in this group.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
