@@ -50,6 +50,10 @@ uv run python tools/storage_scalability_stress.py --documents 1000
 
 The test creates a disposable SQLite database and 1,000 distinct EPUBs. Every EPUB references the same embedded PNG, so it checks SHA-256 image-asset deduplication while retaining each chapter occurrence. It imports with embeddings disabled to isolate extraction storage, deletes all generated EPUB files, then re-enables deterministic fake embeddings and checks that chunks can be built from canonical SQLite text alone. It reports source bytes, main/WAL/SHM bytes, page/table size where SQLite `dbstat` is available, structural JSON bytes, image bytes, integrity and foreign-key results. It uses no Ollama server and never touches a configured user database.
 
+**Windows run #581 result:** PASS for the 1,000-book scenario. It imported 1,000 documents / 10,000 source blocks, retained one shared image BLOB with 2,000 occurrence records, deleted all generated EPUBs, and rebuilt 5,000 chunks from SQLite. Integrity was `ok`, foreign-key errors were zero. On the approximately 1.90 MB test corpus, compact structural JSON was 2,805,000 bytes versus 5,103,000 bytes for equivalent expanded block JSON (45.03% reduction in that component only). This is a count/recovery fixture, not a 500 MB capacity reproduction or a predicted whole-database saving.
+
+The same pull-request run passed the full 524-test Windows offline suite. The ARM64 one-file build completed, but the final bundled-OCR smoke found a missing raw text-block `location` provenance field; the fix was committed afterward and awaits the follow-up run. The x64 packaged PR job was skipped by workflow conditions, so packaged x64 acceptance is not claimed.
+
 ## Windows executable gates
 
 Source-mode unit tests do not certify the one-file executable. The Windows package workflow separately:
