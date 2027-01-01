@@ -275,10 +275,15 @@ def run(document_count: int, work_dir: Path | None = None) -> dict:
         retained = kb.load_source_extraction(str((docs / "book-0000.epub").resolve()))
         if retained is None:
             raise AssertionError("Structural provenance disappeared with its EPUB source.")
-        retained_text = next(
-            item for item in retained["blocks"] if item["block_type"] == "text"
-        )["data"]["text"]
-        if "Book 0000 chapter one paragraph 01" not in retained_text:
+        retained_text_blocks = [
+            item["data"]["text"]
+            for item in retained["blocks"]
+            if item["block_type"] == "text"
+        ]
+        if not any(
+            "Book 0000 chapter one paragraph 01" in text
+            for text in retained_text_blocks
+        ):
             raise AssertionError("Text block could not be reconstructed after source deletion.")
 
         retained_asset = kb.load_image_asset(digest)
