@@ -1,6 +1,6 @@
 # Storage efficiency and large-corpus scalability
 
-**Status:** Initial implementation in progress on branch `fix/storage-deduplicated-structure` (1 January 2027). The source-level duplication is confirmed; its share of the reported database growth is not yet measured. Changes are isolated from the development base and have not been merged or applied to the user's live database.
+**Status:** Initial implementation is isolated on branch `fix/storage-deduplicated-structure` (1 January 2027), draft PR #4. Windows x64 source-mode validation and the 1,000-EPUB synthetic stress run passed on commit `38ef87e5d844cadaa20ea5506471c04d6565b107`; native ARM64 executable build completed, but its first bundled-OCR smoke exposed a missing raw-JSON location field. That compact-provenance correction is now committed as `06585701384a7b2b179cfecf6f92abf1c49618b6`, and the follow-up CI run is pending. No implementation has been merged or applied to the user's live database.
 
 ## Implementation started
 
@@ -8,10 +8,15 @@
 - New table metadata stores row shape and structural/provenance attributes while restoring cell values from canonical serialized table ranges. The table chunk reader accepts both legacy full JSON and compact metadata.
 - SQLite schema version 5 adds a per-source structural storage format marker. Legacy records are compacted one source per transaction only after their ranges and reconstructed structures validate; a failed validation leaves that entire source in legacy form for investigation.
 - The compatibility loader reconstructs the prior expanded block-data shape from SQLite alone, without reopening original source files.
-- A dedicated disposable 1,000-EPUB stress runner generates unique books with a repeated shared image, imports them without external services, deletes every source EPUB, then rebuilds chunks from SQLite and checks image bytes/occurrences and database integrity. It is wired into the Windows CI job but has not yet been run.
+- A disposable Windows run with 1,000 distinct synthetic EPUBs passed on commit `38ef87e5d844cadaa20ea5506471c04d6565b107`: 1,000 documents, 10,000 source blocks, one deduplicated PNG asset, 2,000 image occurrences, and 5,000 chunks rebuilt from SQLite after all 1,000 EPUB files were deleted. SQLite integrity_check returned `ok`; foreign-key errors were zero.
+- For that same lightweight corpus, compact structural JSON measured 2,805,000 bytes versus 5,103,000 bytes for the equivalent old expanded JSON: an estimated 2,298,000-byte / 45.03% reduction in the structural JSON component. This is not a 45% total-database reduction or a forecast for the user's library. The generated EPUBs totalled about 1.90 MB, so a separate byte-heavy test is still needed to model a roughly 500 MB source corpus.
 - Health output now distinguishes main database bytes from WAL/SHM sidecars and reports their combined live-file footprint with a measurement timestamp.
 
-These are implementation claims, not yet test-pass claims. They must be validated on Windows CI before the migration or storage format is treated as ready.
+**Windows validation achieved:** focused SQLite structural tests (including migration with missing sources and low-free-space deferral), focused row-aware chunking, document extraction, OCR extraction/runtime tests, and the complete 524/524 offline regression suite passed in run #581. The 1,000-EPUB stress step passed as detailed above. The ARM64 build completed, but the first final bundled-OCR smoke failed because the compact text JSON omitted a short location provenance field that the package smoke reads directly. That field is now retained without copying the text body, and the follow-up run must pass before ARM64 package validation is considered complete. The x64 PyInstaller package job was skipped by the current pull-request workflow condition, so this is not yet packaged x64 acceptance.
+
+**Measurement caveat:** the stress report still found 1,278,000 bytes of image-occurrence context metadata in the synthetic corpus, in addition to canonical prose and compact block metadata. ImageBlock text metadata and occurrence context can contain repeated nearby words. This is a remaining storage-efficiency lead; keep it visible for the next diagnostic rather than claiming every textual duplicate has been removed.
+
+These results validate the source-independent persistence path and one 1,000-document workload. They do not yet quantify the exact composition of the user's 11 GB database, nor prove the same percentage saving for a 500 MB EPUB corpus.
 
 ## Why this work is needed
 
