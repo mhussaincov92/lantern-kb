@@ -52,8 +52,8 @@ jobs:
       - name: Stress-test 1,000 EPUB imports and source-loss recovery
         run: uv run python tools/storage_scalability_stress.py --documents 1000
 
-      - name: Stress-test 32 MiB of EPUB text and unchanged-scan throughput
-        run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
+      - name: Stress-test 32 MiB of EPUBs through 768-D chunk and FTS recovery
+        run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32
 
       - name: Stress-test a roughly 500 MiB EPUB source corpus
         timeout-minutes: 25
