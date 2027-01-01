@@ -2815,7 +2815,7 @@ def list_image_occurrences_for_chunk(
         rows = db.execute(
             f"""
             SELECT
-                io.id, io.document_id, ia.content_hash, ia.media_type,
+                io.id, io.document_id, io.block_index, ia.content_hash, ia.media_type,
                 ia.byte_size, io.location, io.section, io.alt_text,
                 io.caption, {IMAGE_OCCURRENCE_CONTEXT_SELECT}, io.source_member,
                 io.text_start_offset, io.text_end_offset, io.association_method
