@@ -2579,8 +2579,14 @@ def _scan_progress_snapshot() -> dict:
             "processed_sources": int(_scan_state.processed_sources),
             "total_documents": int(_scan_state.total_documents),
             "processed_documents": int(_scan_state.processed_documents),
-            "current_source": _scan_state.current_source,
-            "current_document": _scan_state.current_document,
+            "current_source": (
+                _source_display_basename(_scan_state.current_source)
+                if _scan_state.current_source else None
+            ),
+            "current_document": (
+                _source_display_basename(_scan_state.current_document)
+                if _scan_state.current_document else None
+            ),
         }
 
 
@@ -7296,10 +7302,16 @@ def health() -> dict:
             "scan_source_roots_processed": _scan_state.source_roots_processed,
             "scan_sources_total": _scan_state.total_sources,
             "scan_sources_processed": _scan_state.processed_sources,
-            "scan_current_source": _scan_state.current_source,
+            "scan_current_source": (
+                _source_display_basename(_scan_state.current_source)
+                if _scan_state.current_source else None
+            ),
             "scan_documents_total": _scan_state.total_documents,
             "scan_documents_processed": _scan_state.processed_documents,
-            "scan_current_document": _scan_state.current_document,
+            "scan_current_document": (
+                _source_display_basename(_scan_state.current_document)
+                if _scan_state.current_document else None
+            ),
         }
         last_result = dict(_scan_state.last_result or {})
     payload.update(scan_snapshot)
