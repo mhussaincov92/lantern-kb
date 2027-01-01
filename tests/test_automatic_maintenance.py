@@ -281,7 +281,15 @@ class AutomaticMaintenanceTests(unittest.TestCase):
                 kb, "MAINTENANCE_INTERVAL_SECONDS", 60
             ), patch.object(kb, "INTEGRITY_CHECK_INTERVAL_SECONDS", 60), patch.object(
                 kb, "COMPACT_MIN_FREE_MB", 16
-            ), patch.object(kb, "COMPACT_MIN_FREE_RATIO", 0.05):
+            ), patch.object(kb, "COMPACT_MIN_FREE_RATIO", 0.05), patch.object(
+                kb.shutil,
+                "disk_usage",
+                return_value=SimpleNamespace(
+                    total=1_000_000_000,
+                    used=0,
+                    free=1_000_000_000,
+                ),
+            ):
                 kb._maintenance_state = kb.MaintenanceRuntimeState()
                 before = kb.DATABASE_FILE.stat().st_size
                 result = kb._run_database_maintenance()
