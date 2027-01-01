@@ -2,7 +2,7 @@
 
 > **Status:** Active roadmap. Priorities 1–6 are complete on `feature/native-pipeline-adapters`. Priority 6 proves OCR feasibility and local-runtime packaging only; it does not make OCR a supported product feature. Priority 7 (local OCR product rollout) remains not started pending quality, language/scan, and host acceptance; Priority 8 (release certification) remains partial.
 >
-> **Status date:** 2026-12-31.
+> **Status date:** 2027-01-01.
 >
 > **Last verified Priority 5 implementation:** `feature/native-pipeline-adapters`, commit `dba49305d5e45b312f9660bf4cc37567e0e14bf5`; Windows run #492 passed the complete unit, provider, packaged-executable and real-PDF gates.
 >
@@ -97,6 +97,16 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 8. **Release certification — PARTIAL.** Windows CI build, packaged ingestion/restart, and updater-preservation checks passed again in Priority 3 run #405. Native ARM64 certification, controlled host acceptance, full release gates, and an approved release remain outstanding.
 
 Priority status is evidence-based and branch-specific. Priorities 1–6 are COMPLETE on this development branch. Priority 5 was verified by run #492: 449/449 Windows offline tests, 9/9 provider combinations, packaged two-page native table continuation and SQLite row/page provenance, both Parkgate policy checks, updater preservation, and artifact upload. This is a scoped native ruled-table continuation heuristic, not universal table-identity recognition. Priority 6 was verified by run #501: 472/472 Windows offline tests, 9/9 provider combinations, x64 and native Windows ARM64 one-file builds, actual image-only/mixed-PDF OCR smoke on both architectures, packaged persistence checks, Parkgate fixtures, updater preservation, and both artifact uploads.
+
+## 2.2 Cross-cutting follow-up: storage efficiency and large-corpus scalability — NOT STARTED
+
+This is a newly recorded, cross-cutting engineering workstream. It does **not** reorder, replace, or add to the agreed eight numbered priorities above. A user-reported EPUB-heavy import reached more than 9 GB of SQLite database growth from an approximately 500 MB source corpus. At the earlier health snapshot, 116 documents were present but there were no chunks or active vector-cache rows and hybrid retrieval was disabled. This is a real field report, not yet a controlled benchmark or a table-by-table diagnosis.
+
+Source inspection on this branch confirms that the canonical extracted text is content-hash deduplicated, but full `TextBlock` and `TableBlock` payloads are also written into per-source `source_blocks.block_json`. That duplicates prose and table-cell strings already present in `documents.extracted_text`. The same source inspection confirms that embedded image BLOBs are stored separately and deduplicated by SHA-256; unique image assets may also contribute materially and must be measured rather than blamed or disabled speculatively. EPUB extraction does not use the PDF OCR path, and reranking is not an ingestion-storage stage.
+
+**Required order:** first measure database bytes by table/index on a safe backup or disposable copy; then replace text-bearing structural JSON with compact canonical-text offsets and table-cell/row ranges while preserving full provenance; then add aggregate storage guardrails and large-corpus regression tests. Preserve image-asset deduplication unless measurements justify a separately reviewed change. Any existing-database migration must be versioned, backed up and interruption-safe. Do not experiment against the user's live database.
+
+The detailed findings, code references, proposed target model, staged plan and acceptance criteria are in [STORAGE_SCALABILITY.md](STORAGE_SCALABILITY.md). This workstream is **NOT STARTED**: documenting the finding does not mean the storage fix or migration has been implemented.
 
 ## 3. Verified current baseline
 
