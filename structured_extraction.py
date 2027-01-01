@@ -482,6 +482,218 @@ def serialize_table_for_chunking(
     return full_text, prefix_text, tuple(row_spans), suffix_text
 
 
+def _decode_json_string_sequence(value: str) -> tuple[str, ...]:
+    """Decode the pipe-separated JSON string cells used by canonical tables."""
+    decoder = json.JSONDecoder()
+    result: list[str] = []
+    cursor = 0
+    while cursor < len(value):
+        item, end = decoder.raw_decode(value, cursor)
+        if not isinstance(item, str):
+            raise ValueError("Canonical table cells must be JSON strings.")
+        result.append(item)
+        if end == len(value):
+            cursor = end
+            break
+        if not value.startswith(" | ", end):
+            raise ValueError("Canonical table cell separator is invalid.")
+        cursor = end + 3
+    return tuple(result)
+
+
+def _decode_json_cell_pairs(value: str) -> tuple[tuple[str, str], ...]:
+    """Decode the label=value cell pairs used by canonical data-row lines."""
+    decoder = json.JSONDecoder()
+    result: list[tuple[str, str]] = []
+    cursor = 0
+    while cursor < len(value):
+        label, label_end = decoder.raw_decode(value, cursor)
+        if not isinstance(label, str) or label_end >= len(value) or value[label_end] != "=":
+            raise ValueError("Canonical table row has an invalid column label.")
+        cell, cell_end = decoder.raw_decode(value, label_end + 1)
+        if not isinstance(cell, str):
+            raise ValueError("Canonical table row cells must be JSON strings.")
+        result.append((label, cell))
+        if cell_end == len(value):
+            cursor = cell_end
+            break
+        if not value.startswith(" | ", cell_end):
+            raise ValueError("Canonical table row separator is invalid.")
+        cursor = cell_end + 3
+    return tuple(result)
+
+
+def compact_table_metadata(table: TableBlock) -> dict[str, object]:
+    """Return table metadata without copying cell text already stored canonically.
+
+    The row and header values are recovered from the canonical table range.
+    Only shape information and non-textual provenance remain in this payload.
+    """
+    canonical_header_rows = _table_header_rows(table)
+    headers_use_serialized_row = bool(
+        table.headers
+        and canonical_header_rows
+        and table.headers == canonical_header_rows[0]
+    )
+    header_rows_use_serialized = bool(
+        table.header_rows
+        and table.header_source.strip()
+        and table.header_rows == canonical_header_rows
+    )
+    payload: dict[str, object] = {
+        "type": "table",
+        "storage_format": 2,
+        "row_lengths": [len(row) for row in table.rows],
+        "header_row_lengths": [len(row) for row in table.header_rows],
+        "headers_use_serialized_row": headers_use_serialized_row,
+        "header_rows_use_serialized": header_rows_use_serialized,
+        "header_source": table.header_source,
+        "merged_cells": [list(item) for item in table.merged_cells],
+        "alignments": list(table.alignments),
+        "source_pages": list(table.source_pages),
+        "row_page_numbers": list(table.row_page_numbers),
+        "layout_bbox": list(table.layout_bbox) if table.layout_bbox is not None else None,
+        "layout_page_size": (
+            list(table.layout_page_size) if table.layout_page_size is not None else None
+        ),
+    }
+    if not headers_use_serialized_row:
+        payload["headers"] = list(table.headers)
+    if not header_rows_use_serialized:
+        payload["header_rows"] = [list(row) for row in table.header_rows]
+    # Captions are already in canonical text. Preserve an unusual original
+    # leading/trailing whitespace form only when stripping would change it.
+    if table.caption != table.caption.strip():
+        payload["caption_exact"] = table.caption
+    return payload
+
+
+def restore_compact_table(
+    canonical_text: str,
+    payload: dict[str, object],
+    *,
+    page_number: int | None = None,
+    section_path: tuple[str, ...] = (),
+    location: str = "",
+) -> TableBlock:
+    """Rebuild a compact table block from its canonical text range and metadata."""
+    lines = canonical_text.split("\n")
+    if not lines:
+        raise ValueError("Canonical table range is empty.")
+    marker_match = re.fullmatch(
+        r"\[TABLE \d+: (\d+) data rows x (\d+) columns\]", lines[0]
+    )
+    if marker_match is None:
+        raise ValueError("Canonical table marker is missing or malformed.")
+    expected_rows = int(marker_match.group(1))
+    expected_columns = int(marker_match.group(2))
+
+    parsed_header_rows: list[tuple[str, ...]] = []
+    parsed_rows: list[tuple[str, ...]] = []
+    caption = ""
+    for line in lines[1:]:
+        if line.startswith("Caption: "):
+            caption = line[len("Caption: "):]
+        elif line.startswith("Header row "):
+            _prefix, separator, cells = line.partition(": ")
+            if not separator:
+                raise ValueError("Canonical table header row is malformed.")
+            parsed_header_rows.append(_decode_json_string_sequence(cells))
+        elif line.startswith("Row "):
+            _prefix, separator, cells = line.partition(": ")
+            if not separator:
+                raise ValueError("Canonical table data row is malformed.")
+            parsed_rows.append(tuple(cell for _label, cell in _decode_json_cell_pairs(cells)))
+
+    if len(parsed_rows) != expected_rows:
+        raise ValueError("Canonical table data-row count does not match its marker.")
+    if any(len(row) != expected_columns for row in parsed_rows):
+        raise ValueError("Canonical table data-row width does not match its marker.")
+
+    raw_row_lengths = payload.get("row_lengths")
+    if not isinstance(raw_row_lengths, list) or len(raw_row_lengths) != expected_rows:
+        raise ValueError("Compact table row-shape metadata is missing or invalid.")
+    row_lengths = [int(value) for value in raw_row_lengths]
+    if any(value < 0 or value > expected_columns for value in row_lengths):
+        raise ValueError("Compact table row-shape metadata is out of range.")
+    rows = tuple(
+        tuple(row[:row_lengths[index]])
+        for index, row in enumerate(parsed_rows)
+    )
+
+    if bool(payload.get("header_rows_use_serialized")):
+        raw_header_lengths = payload.get("header_row_lengths")
+        if (
+            not isinstance(raw_header_lengths, list)
+            or len(raw_header_lengths) != len(parsed_header_rows)
+        ):
+            raise ValueError("Compact table header-shape metadata is missing or invalid.")
+        header_lengths = [int(value) for value in raw_header_lengths]
+        header_rows = tuple(
+            tuple(row[:header_lengths[index]])
+            for index, row in enumerate(parsed_header_rows)
+        )
+    else:
+        raw_header_rows = payload.get("header_rows", [])
+        if not isinstance(raw_header_rows, list):
+            raise ValueError("Compact table header rows are invalid.")
+        header_rows = tuple(
+            tuple(str(cell) for cell in row)
+            for row in raw_header_rows
+            if isinstance(row, list)
+        )
+
+    if bool(payload.get("headers_use_serialized_row")):
+        if not parsed_header_rows:
+            raise ValueError("Compact table expects a serialized header row.")
+        headers = header_rows[0] if header_rows else parsed_header_rows[0]
+    else:
+        raw_headers = payload.get("headers", [])
+        if not isinstance(raw_headers, list):
+            raise ValueError("Compact table headers are invalid.")
+        headers = tuple(str(cell) for cell in raw_headers)
+
+    raw_merged_cells = payload.get("merged_cells", [])
+    raw_alignments = payload.get("alignments", [])
+    raw_source_pages = payload.get("source_pages", [])
+    raw_row_pages = payload.get("row_page_numbers", [])
+    if not all(isinstance(value, list) for value in (
+        raw_merged_cells, raw_alignments, raw_source_pages, raw_row_pages
+    )):
+        raise ValueError("Compact table metadata arrays are invalid.")
+
+    caption_exact = payload.get("caption_exact")
+    if caption_exact is not None:
+        if not isinstance(caption_exact, str):
+            raise ValueError("Compact table caption metadata is invalid.")
+        caption = caption_exact
+
+    return TableBlock(
+        rows=rows,
+        headers=headers,
+        caption=caption,
+        header_source=str(payload.get("header_source", "")),
+        location=location,
+        header_rows=header_rows,
+        merged_cells=tuple(tuple(int(value) for value in item) for item in raw_merged_cells),
+        alignments=tuple(str(value) for value in raw_alignments),
+        page_number=page_number,
+        section_path=section_path,
+        source_pages=tuple(int(value) for value in raw_source_pages),
+        row_page_numbers=tuple(int(value) for value in raw_row_pages),
+        layout_bbox=(
+            tuple(float(value) for value in payload["layout_bbox"])
+            if isinstance(payload.get("layout_bbox"), list)
+            else None
+        ),
+        layout_page_size=(
+            tuple(float(value) for value in payload["layout_page_size"])
+            if isinstance(payload.get("layout_page_size"), list)
+            else None
+        ),
+    )
+
+
 def _serialize_table(table: TableBlock, number: int) -> str:
     """Serialize a table using the stable canonical text representation."""
     return serialize_table_for_chunking(table, number)[0]
