@@ -98,7 +98,7 @@ The agreed eight-priority delivery order is authoritative. The original nine-ste
 
 Priority status is evidence-based and branch-specific. Priorities 1–6 are COMPLETE on this development branch. Priority 5 was verified by run #492: 449/449 Windows offline tests, 9/9 provider combinations, packaged two-page native table continuation and SQLite row/page provenance, both Parkgate policy checks, updater preservation, and artifact upload. This is a scoped native ruled-table continuation heuristic, not universal table-identity recognition. Priority 6 was verified by run #501: 472/472 Windows offline tests, 9/9 provider combinations, x64 and native Windows ARM64 one-file builds, actual image-only/mixed-PDF OCR smoke on both architectures, packaged persistence checks, Parkgate fixtures, updater preservation, and both artifact uploads.
 
-## 2.2 Cross-cutting follow-up: storage efficiency and large-corpus scalability — NOT STARTED
+## 2.2 Cross-cutting follow-up: storage efficiency and large-corpus scalability — IN PROGRESS (validation pending)
 
 This is a newly recorded, cross-cutting engineering workstream. It does **not** reorder, replace, or add to the agreed eight numbered priorities above. A user-reported EPUB-heavy import reached more than 9 GB of SQLite database growth from an approximately 500 MB source corpus. At the earlier health snapshot, 116 documents were present but there were no chunks or active vector-cache rows and hybrid retrieval was disabled. This is a real field report, not yet a controlled benchmark or a table-by-table diagnosis.
 
@@ -106,7 +106,7 @@ Source inspection on this branch confirms that the canonical extracted text is c
 
 **Required order:** first measure database bytes by table/index on a safe backup or disposable copy; then replace text-bearing structural JSON with compact canonical-text offsets and table-cell/row ranges while preserving full provenance; then add aggregate storage guardrails and large-corpus regression tests. Preserve image-asset deduplication unless measurements justify a separately reviewed change. Any existing-database migration must be versioned, backed up and interruption-safe. Do not experiment against the user's live database.
 
-The detailed findings, code references, proposed target model, staged plan and acceptance criteria are in [STORAGE_SCALABILITY.md](STORAGE_SCALABILITY.md). This workstream is **NOT STARTED**: documenting the finding does not mean the storage fix or migration has been implemented.
+The detailed findings, code references, proposed target model, staged plan and acceptance criteria are in [STORAGE_SCALABILITY.md](STORAGE_SCALABILITY.md). The initial compact-persistence and legacy-compaction implementation is isolated on [`fix/storage-deduplicated-structure`](https://github.com/mhussaincov92/lantern-kb/tree/fix/storage-deduplicated-structure), with a disposable 1,000-EPUB Windows stress run added to CI. It remains **IN PROGRESS** until Windows unit tests, that stress run, migration/recovery checks and the packaged verification strategy pass. This branch is not merged.
 
 ## 3. Verified current baseline
 
