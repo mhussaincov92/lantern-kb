@@ -423,7 +423,8 @@ def run(
         if recover_chunks:
             # Second pass proves chunking can be rebuilt from canonical SQLite text,
             # with every original EPUB absent. Embeddings are deterministic/fake.
-            test_vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+            test_vector = np.zeros(768, dtype=np.float32)
+            test_vector[0] = 1.0
             with (
                 patch.object(kb, "_document_source_roots", return_value=(docs,)),
                 patch.object(kb, "EMBEDDING_INDEXING_ENABLED", True),
@@ -443,6 +444,17 @@ def run(
                 chunk_count = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
                 if chunk_count < document_count:
                     raise AssertionError(f"Expected chunks for every document, got {chunk_count}.")
+                vector_sizes = db.execute(
+                    "SELECT MIN(length(embedding)), MAX(length(embedding)) FROM chunks"
+                ).fetchone()
+                expected_vector_bytes = int(test_vector.nbytes)
+                if tuple(int(value) for value in vector_sizes) != (
+                    expected_vector_bytes, expected_vector_bytes
+                ):
+                    raise AssertionError(
+                        "Stored stress-test embeddings do not match the 768-dimensional "
+                        f"float32 vector size of {expected_vector_bytes} bytes: {tuple(vector_sizes)}"
+                    )
         else:
             with kb.database() as db:
                 chunk_count = int(db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
@@ -467,6 +479,8 @@ def run(
         report["source_deleted_text_and_images_retained"] = True
         report["chunks_rebuilt_without_original_sources"] = chunk_count if recover_chunks else None
         report["chunk_recovery_exercised"] = recover_chunks
+        report["stress_embedding_dimensions"] = 768 if recover_chunks else None
+        report["stress_embedding_vector_bytes"] = 768 * 4 if recover_chunks else None
         report["text_kib_per_document_requested"] = text_kib_per_document
         report["first_pass_import_seconds"] = round(first_import_seconds, 3)
         report["unchanged_scan_seconds"] = round(unchanged_scan_seconds, 3)
