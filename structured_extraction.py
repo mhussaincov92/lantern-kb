@@ -563,7 +563,7 @@ def compact_table_metadata(table: TableBlock) -> dict[str, object]:
         payload["header_rows"] = [list(row) for row in table.header_rows]
     # Captions are already in canonical text. Preserve an unusual original
     # leading/trailing whitespace form only when stripping would change it.
-    if table.caption != table.caption.strip() or "\\n" in table.caption or "\\r" in table.caption:
+    if table.caption != table.caption.strip() or "\n" in table.caption or "\r" in table.caption:
         payload["caption_exact"] = table.caption
     return payload
 
