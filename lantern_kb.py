@@ -3550,6 +3550,10 @@ def _compact_structural_block_payload(block: structured_extraction.ExtractionBlo
             "type": "text",
             "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
             "kind": block.kind,
+            # Location is short provenance metadata, not the canonical prose.
+            # Keep it in JSON as well as the indexed column for consumers that
+            # inspect the raw durable block record (including OCR diagnostics).
+            "location": block.location,
         }
         if leading:
             payload["leading_whitespace"] = leading
@@ -3664,6 +3668,7 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
                         "type": "text",
                         "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
                         "kind": str(payload.get("kind", "paragraph")),
+                        "location": str(row["location"] or payload.get("location", "")),
                     }
                     leading = original_text[:len(original_text) - len(original_text.lstrip())]
                     trailing = original_text[len(original_text.rstrip()):]
