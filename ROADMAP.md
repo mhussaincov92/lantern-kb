@@ -14,6 +14,8 @@
 >
 > **Remaining release acceptance:** the automated release gates are green, but a fresh, isolated host smoke against the user's actual local Ollama installation and Acer hardware is still required before publication. Do not test against or modify an existing live database/config.
 >
+> The read-only host diagnostic now checks the local Ollama version and installed-model catalogue as a preparation step; this does not replace the isolated end-to-end Acer acceptance run.
+>
 > **Planning baseline:** branch `feature/hybrid-retrieval`, commit `a66f4bb17f34b63d1eb7b56a18d9157b5e09dbaf` (historical baseline; not the current implementation state).
 >
 > **Purpose:** make sure future coding iterations improve what LanternKB can understand without weakening data preservation, retrieval correctness, local operation, or the Windows executable requirement.
@@ -1665,3 +1667,12 @@ Page 4 now reads each of its three audience panels completely before moving to t
 **Overall V2 comparison:** CER improved from 50.22% to **42.47%**; WER from 62.32% to **51.52%**. Required markers remain 225/239, critical pairs 36/41 and routes 32/32. SQLite FTS5 strict answer+page top-five improved from 20/32 to 21/32; expected page top-five remains 32/32. The reported full-corpus reindex time was 40.043 seconds in #527 versus 70.25 seconds in #518; treat this as an observed run-to-run difference, not a claimed concurrency or algorithmic speedup.
 
 **Next OCR work:** preserve this accepted detached-group rule and its geometry diagnostics. Investigate the two remaining confusable identifiers separately, with page-specific deterministic fixtures and no global DPI/model changes or page-number-specific heuristics. No PDF adapter interfaces or native table extraction code were changed; no merge or release has been made.
+
+
+### 2027-01-01 — Host acceptance blocker: local Ollama diagnostics
+
+**Release blocker:** the remaining acceptance item is a fresh, isolated run on the user's Acer against the actual local Ollama service. Hosted Windows x64/ARM64 package jobs cannot establish compatibility with that specific machine, local service configuration, installed models, or runtime resource behaviour.
+
+**Preparation completed on `fix/storage-deduplicated-structure`:** added `tools/acer-acceptance/ollama_probe.py`, a standard-library-only, read-only diagnostic. It performs only `GET /api/version` and `GET /api/tags`; it reports Ollama version and installed model names, refuses redirects, bounds response size, and never loads/pulls/runs/deletes models. Added offline tests in `tests/test_ollama_acceptance_probe.py` and included them in the lightweight automatic checks. The usage and limitations are documented in `tools/acer-acceptance/README.md`.
+
+**Evidence boundary:** this is diagnostic preparation, not host acceptance. It does not prove chat generation, embedding, retrieval quality, packaged executable behaviour on the Acer, or database safety. Those still require a separate isolated end-to-end run with a disposable configuration, database and test documents. The live database/config must remain untouched. No such host run has been performed by this change.
