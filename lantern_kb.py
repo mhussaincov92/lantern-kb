@@ -3175,10 +3175,32 @@ def _safe_epub_member(archive: zipfile.ZipFile, member: str) -> bytes:
 
 
 def _parse_epub_xml(data: bytes, member: str):
-    # EPUB package XML does not need DTDs or entity declarations. Reject them
-    # explicitly rather than allowing document-supplied entity expansion.
+    # EPUB package XML does not need DTDs or entity declarations. Check both
+    # the original bytes and the declared XML byte encoding: raw ASCII scans
+    # alone miss UTF-16/UTF-32 documents containing encoded declaration text.
     upper = data.upper()
-    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+    encoded_declaration = False
+    if data.startswith((b"\\x00\\x00\\xfe\\xff",)) or data[:4] == b"\\x00\\x00\\x00<":
+        encoding = "utf-32-be"
+    elif data.startswith((b"\\xff\\xfe\\x00\\x00",)) or data[:4] == b"<\\x00\\x00\\x00":
+        encoding = "utf-32-le"
+    elif data.startswith(b"\\xfe\\xff") or data[:4] == b"\\x00<\\x00?":
+        encoding = "utf-16-be"
+    elif data.startswith(b"\\xff\\xfe") or data[:4] == b"<\\x00?\\x00":
+        encoding = "utf-16-le"
+    else:
+        encoding = "utf-8"
+    try:
+        decoded_upper = data.decode(encoding, errors="ignore").upper()
+        encoded_declaration = "<!DOCTYPE" in decoded_upper or "<!ENTITY" in decoded_upper
+    except (LookupError, UnicodeError):
+        # ElementTree will provide the definitive malformed-encoding error.
+        pass
+    if (
+        b"<!DOCTYPE" in upper
+        or b"<!ENTITY" in upper
+        or encoded_declaration
+    ):
         raise ValueError(f"DTD/entity declarations are not allowed in EPUB: {member}")
     return ET.fromstring(data)
 

@@ -256,6 +256,15 @@ class HTMLAndEPUBIngestionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too large"):
             kb._safe_epub_member(archive, "OPS/chapter.xhtml")
 
+    def test_epub_rejects_utf16_dtd_and_entity_declarations(self):
+        malicious_xml = (
+            '<!DOCTYPE container [<!ENTITY x "expanded">]>'
+            '<container><rootfiles/></container>'
+        ).encode("utf-16")
+
+        with self.assertRaisesRegex(ValueError, "DTD/entity"):
+            kb._parse_epub_xml(malicious_xml, "META-INF/container.xml")
+
     def test_epub_rejects_dtd_and_entity_declarations(self):
         source = self.root / "unsafe.epub"
         with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:

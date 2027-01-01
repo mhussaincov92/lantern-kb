@@ -52,6 +52,9 @@ jobs:
       - name: Stress-test 1,000 EPUB imports and source-loss recovery
         run: uv run python tools/storage_scalability_stress.py --documents 1000
 
+      - name: Stress-test 32 MiB of EPUB text and unchanged-scan throughput
+        run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
+
       - name: Run focused row-aware chunking tests
         run: uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 

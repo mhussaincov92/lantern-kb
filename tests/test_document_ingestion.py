@@ -184,14 +184,17 @@ class DocumentIngestionTests(unittest.TestCase):
 
     def test_malformed_sources_are_isolated_and_valid_text_still_imports(self):
         (self.docs_dir / "broken.epub").write_bytes(b"not a ZIP archive")
-        (self.docs_dir / "broken.pdf").write_bytes(b"%PDF-1.7\\nnot a valid PDF body")
+        (self.docs_dir / "broken.pdf").write_bytes(
+            b"%PDF-1.7" + bytes([0x0A]) + b"not a valid PDF body"
+        )
         (self.docs_dir / "broken.docx").write_bytes(b"not an OOXML ZIP archive")
         valid_text = (
             "Valid text still imports when neighbouring files are damaged."
-            + "\\ufffd"
+            + chr(0xFFFD)
         )
         (self.docs_dir / "valid.txt").write_bytes(
-            b"Valid text still imports when neighbouring files are damaged.\\xff"
+            b"Valid text still imports when neighbouring files are damaged."
+            + bytes([0xFF])
         )
 
         with (

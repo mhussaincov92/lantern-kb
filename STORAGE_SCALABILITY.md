@@ -18,6 +18,24 @@
 
 These results validate the source-independent persistence path and one 1,000-document workload. They do not yet quantify the exact composition of the user's 11 GB database, nor prove the same percentage saving for a 500 MB EPUB corpus.
 
+## Larger byte-volume importer stress
+
+The disposable stress runner now has two distinct workloads:
+
+- The default 1,000-book run exercises source-independent persistence, image deduplication, SQLite integrity, deletion of every generated EPUB, and rebuilding chunks from SQLite.
+- `--text-kib-per-document` injects deterministic high-entropy base64 text into each EPUB. This keeps archive compression from shrinking the apparent corpus too much. The workflow runs 1,000 books with 32 KiB of generated chapter text per book (roughly 32 MiB), while a local-only 512 KiB/book setting approximates a 500 MiB text corpus.
+
+Both report first-import duration and unchanged-source scan duration, with documents-per-second and compressed source MiB-per-second. This is a baseline measurement, not evidence of a speed improvement. Do not change import concurrency, transaction boundaries or commit batching until a reproducible bottleneck is measured and preservation/failure-path tests cover the proposed change.
+
+Commands:
+
+```powershell
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 512 --skip-chunk-recovery
+```
+
+The first command is part of Windows CI. The second is a manually invoked, disposable local capacity test and is not automatically run. Neither command uses the live LanternKB database.
+
 ## Why this work is needed
 
 A real-world EPUB-heavy import was reported to start with roughly 500 MB of source files. The SQLite database was reported at 7,470,108,672 bytes, with a further 335,054,912-byte WAL, and was later reported to have grown beyond 9 GB. At the earlier health snapshot there were 116 documents, but zero chunks, zero cached rows, a zero-byte cache matrix, and hybrid retrieval was disabled. The scan was still in progress.

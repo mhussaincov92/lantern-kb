@@ -54,6 +54,30 @@ The test creates a disposable SQLite database and 1,000 distinct EPUBs. Every EP
 
 The same pull-request run passed the full 524-test Windows offline suite. The ARM64 one-file build completed, but the final bundled-OCR smoke found a missing raw text-block `location` provenance field; the fix was committed afterward and awaits the follow-up run. The x64 packaged PR job was skipped by workflow conditions, so packaged x64 acceptance is not claimed.
 
+## Document-import stress tests
+
+The storage stress runner uses generated EPUB files and a temporary SQLite database. It never touches the configured knowledge store or calls an embedding service.
+
+The small corpus validates 1,000 distinct books, image deduplication, source-file deletion, SQLite-only recovery, and deterministic chunk rebuilding:
+
+```powershell
+uv run python tools/storage_scalability_stress.py --documents 1000
+```
+
+The byte-volume run adds deterministic, high-entropy chapter text so ZIP compression cannot make a large corpus look unrealistically small. CI runs a 1,000-book / roughly 32 MiB text case and records first-import and unchanged-rescan throughput:
+
+```powershell
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
+```
+
+For a heavier local benchmark approximating 500 MiB of chapter text, use:
+
+```powershell
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 512 --skip-chunk-recovery
+```
+
+This larger local command can use substantial disk space and time, so run it only with ample free space. All generated files and its database live in a disposable temporary folder. The runner measures import and unchanged-scan time separately; it does not claim a speed improvement by itself. Optimisations must be justified by those measurements and preserve the existing per-source transaction and recovery guarantees.
+
 ## Windows executable gates
 
 Source-mode unit tests do not certify the one-file executable. The Windows package workflow separately:
