@@ -44,6 +44,32 @@ CI smoke artifacts (not public release archives): x64 artifact ID `18371387950`,
 
 **Still required before any replacement release:** perform read-only acceptance on the Acer against its real local Ollama setup, configure an API key and verify authenticated catalogue access, verify that progress counters update during a real reindex, and review client/NVDA-facing presentation. No Acer installation, user configuration, document source, or live SQLite database was changed during CI. No merge, PR, tag, or release was created.
 
+## Development-branch addition — offline XLSX and ODS ingestion
+
+The separate `feature/spreadsheet-ingestion` branch adds support for `.xlsx`
+and `.ods` workbooks using Python's standard library only. It preserves
+workbook/worksheet order, positional cells and blank positions, saved formula
+text and cached values, dates, merged-cell ranges and hidden sheets (with a
+typed warning). It does not infer headers or calculate formulas. It ignores
+external workbook relationships, never executes macros, and does not support
+legacy `.xls` or macro-enabled `.xlsm`.
+
+The package readers preflight ZIP members and enforce limits for member count,
+uncompressed size, member size, compression ratio, sheets, rows, columns,
+cells and shared strings. Duplicate/unsafe archive member paths, encrypted
+members, DTD/entity declarations and invalid archives are rejected. No new
+runtime dependency or schema migration was introduced. The spreadsheet
+extraction fingerprint is format-scoped, so a spreadsheet parser update does
+not trigger unrelated PDF, DOCX, HTML, CSV, Markdown or text re-extraction.
+
+**Validation — GitHub Actions run [#569](https://github.com/mhussaincov92/lantern-kb/actions/runs/53067096432), 1 January 2027:** all **12/12 jobs passed** on exact source commit `989461102845ea4008c9e3d813756a219f999b2b`. The Windows Python 3.11 suite passed **561/561 tests**, the provider pairwise matrix passed **9/9**, the native Windows ARM64 executable/OCR smoke passed, and the Windows x64 packaged integration passed. The 14 spreadsheet-specific tests cover both formats, archive safety, formulas/caches, dates, merges, repeated cells/rows, hidden sheets, source provenance and fingerprint isolation. The packaged x64 test ingested XLSX and ODS through the one-file executable, checked workbook data in SQLite, deleted the original fixtures and confirmed all nine test documents and structural extraction records survived a restart.
+
+The existing V2 OCR benchmark also passed without changing OCR behaviour: 32/32 page routes, 225/239 required markers, 36/41 critical pairs, CER 42.47%, WER 51.52%, expected-page top-five 32/32 and strict answer-plus-page top-five 21/32. The benchmark is synthetic and uses SQLite FTS5 candidate ranking; it does not measure semantic ranking or LLM answer quality. Reindex time was 85.713 seconds in this run.
+
+CI smoke artifacts (not public release archives): x64 artifact ID `18372611405`, ZIP digest `e59f15f23156c7131cefd0b29a763cf6603129c380ff5ef98e7608278569a12f`, executable SHA-256 `13e559cf41a68f28cf85e55e3da98a9f1341b0e07b341123a6e4bb73fc407253`; ARM64 artifact ID `18371793063`, ZIP digest `221201dd11e2c370fcd837fcaa80772252cd149ffbdcad65fdf1df16455911fc`, executable SHA-256 `2af61ade7e21b207a1be5e07194ca8657848ab8650c767012895f596d0e41cd9`; benchmark artifact ID `18372391838`, ZIP digest `71606181487166b50057f4dccd7dcb06fce8723f2b7db148971469a7b453608b`. The full release-content check was skipped on this feature branch. These are smoke outputs only and do not replace the 2.0.5 preview release.
+
+**Still required:** real-world workbook fixtures and user acceptance for unusual Excel/LibreOffice export variants, plus Acer host acceptance of the candidate build and NVDA review of the consuming client's catalogue/progress presentation. No Acer data or installation was changed. No PR, merge, tag or release was created.
+
 ## Required local embedding model
 
 With the default local Ollama embedding configuration, users must install `nomic-embed-text` into Ollama themselves before indexing documents or using semantic retrieval:

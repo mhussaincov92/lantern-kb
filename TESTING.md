@@ -31,6 +31,7 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | SQLite structural metadata and source provenance | `test_sqlite_structural_metadata.py`, `test_image_ingestion.py` |
 | PDF OCR selection, fallback, duplicate suppression and local runtime safety | `test_pdf_ocr.py`, `test_pdf_ocr_runtime.py`, `test_ocr_model_bundle.py` |
 | DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_pdf_adapters.py` (includes benchmark-shaped 7x5 vector table), `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
+| XLSX and ODS workbook extraction, positional cells, formula/cache metadata and ZIP/XML safety | `test_spreadsheet_extraction.py` |
 | Original image assets and occurrence provenance | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
 | Authenticated document catalogue, metadata privacy and live reindex progress | `test_document_catalogue_and_reindex_progress.py` |
 | Configuration, migrations, process locking, safe listener defaults and startup warnings | `test_configuration.py`, `test_cache_generation.py` |
@@ -41,6 +42,8 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 
 The nine-case provider pairwise matrix is run together by the full Python suite. GitHub Actions also executes each selected matrix case as a separate job before the packaged Windows job.
 
+The spreadsheet suite uses synthetic ZIP/XML fixtures and checks workbook/sheet order, position-preserving cells, cached formulas, date serials, merged cells, hidden sheets, repeated ODS rows/cells, malformed archives, duplicate members, path traversal, DTD/entity rejection and resource limits. The packaged ingestion smoke additionally verifies the XLSX and ODS data are retained in SQLite after source deletion and executable restart.
+
 The document catalogue/progress suite uses a temporary SQLite database and a disposable source file. It verifies pagination/search bounds, source and extraction metadata, missing-document handling, private-path/content redaction, closure without a configured proxy key, Bearer authentication, and a live progress read while a reindex is paused inside source extraction. The tests do not access the Acer knowledge store.
 
 ## Windows executable gates
@@ -49,7 +52,7 @@ Source-mode unit tests do not certify the one-file executable. The Windows packa
 
 1. Builds `dist/LanternKB.exe` with PyInstaller.
 2. Runs `tests/package_integration_smoke.py` against an isolated temporary work directory. This exercises process startup, health, controlled embeddings, PDF/DOCX import, active-request shutdown, SQLite integrity, backup, restore and restart.
-3. Runs `tests/package_ingestion_smoke.py dist/LanternKB.exe`. This checks the frozen executable against PDF, DOCX, HTML, CSV, Markdown, EPUB and image fixtures, including the selectable native PDF layout adapter on a ruled three-column PDF, the legacy aligned-row fallback, row-aware DOCX chunks, persisted source metadata and image occurrences.
+3. Runs `tests/package_ingestion_smoke.py dist/LanternKB.exe`. This checks the frozen executable against PDF, DOCX, HTML, CSV, Markdown, EPUB, XLSX, ODS and image fixtures, including spreadsheet formula/cached-value content, source provenance and restart retention after the original test documents are deleted; the selectable native PDF layout adapter on a ruled three-column PDF; the legacy aligned-row fallback; row-aware DOCX chunks; and persisted image occurrences.
 4. Runs `tests/package_ocr_smoke.py` against synthetic image-only and mixed PDFs. It verifies real OCR, native-text preservation, source-page provenance, no model-file extraction, executable cold start, per-page render/recognition timings, process working-set/private memory, and temporary runtime size.
 5. Runs `tests/package_upgrade_safety_smoke.ps1` to verify that an executable update preserves user configuration, databases, sidecars, backups, source documents and logs.
 

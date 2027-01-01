@@ -372,7 +372,19 @@ Put supported documents in each configured source folder:
 - `.csv` — quoted records, embedded newlines, ragged rows and empty cells are retained positionally
 - `.html`, `.htm` — readable text and semantic tables, including captions, explicit header rows, and row/column spans
 - `.epub` — book metadata and chapter content in publication reading order, with referenced chapter images and figure captions
+- `.xlsx`, `.ods` — workbook and worksheet order, position-preserving cell tables, formula text with any stored cached result, dates, merged-cell relationships and hidden-sheet warnings
 - Standalone `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp` and `.svg` image files
+
+XLSX and ODS readers use Python's standard library only; they add no runtime
+package dependency and run entirely on the local machine. Worksheet rows and
+columns remain positional, so blank cells are not shifted and LanternKB does
+not guess a header row. Formulas are recorded as formula text with the
+workbook's stored cached value when one exists; LanternKB does not calculate
+or refresh formulas. External workbook relationships are ignored, and macros
+are never executed. Legacy binary `.xls` and macro-enabled `.xlsm` files are
+not supported. Spreadsheet ZIP/XML input is bounded and checked for duplicate
+members, unsafe member paths, suspicious compression ratios, oversized
+archives, and DTD/entity declarations before extraction.
 
 CSV has no standard marker that distinguishes a header record from a data record.
 For that reason, LanternKB does **not** guess: the default
