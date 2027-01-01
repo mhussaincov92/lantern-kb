@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/native-pipeline-adapters
     paths-ignore:
       - "*.md"
       - "**/*.md"
