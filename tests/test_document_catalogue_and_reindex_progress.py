@@ -119,8 +119,11 @@ class DocumentCatalogueAndProgressTests(unittest.TestCase):
             ) as client:
                 return await client.request(method, path, **kwargs)
 
+        headers = dict(kwargs.pop("headers", {}) or {})
+        headers.setdefault("Authorization", "Bearer catalogue-test-key")
+        kwargs["headers"] = headers
         with (
-            patch.object(kb, "PROXY_API_KEY", ""),
+            patch.object(kb, "PROXY_API_KEY", "catalogue-test-key"),
             patch.object(kb, "_current_embedding_identity", return_value="test-space"),
         ):
             return asyncio.run(perform())
@@ -234,12 +237,14 @@ class DocumentCatalogueAndProgressTests(unittest.TestCase):
         self.assertEqual(payload["progress"]["sources_processed"], 2)
         self.assertEqual(payload["progress"]["documents_total"], 3)
         self.assertEqual(payload["progress"]["documents_processed"], 1)
-        self.assertEqual(payload["progress"]["current_source"], "secret-report.pdf")
+        self.assertNotIn("current_source", payload)
+        self.assertNotIn("current_document", payload)
         self.assertEqual(payload["last_result"], {
             "status": "partial",
             "failed_sources": 1,
         })
         self.assertNotIn("C:\\Users", response.text)
+        self.assertNotIn("secret-report.pdf", response.text)
         self.assertNotIn("private_path", response.text)
 
     def test_live_reindex_status_tracks_a_source_being_processed(self):
@@ -278,7 +283,8 @@ class DocumentCatalogueAndProgressTests(unittest.TestCase):
                 self.assertEqual(status["phase"], "processing_sources")
                 self.assertEqual(status["progress"]["sources_total"], 1)
                 self.assertEqual(status["progress"]["sources_processed"], 0)
-                self.assertEqual(status["progress"]["current_source"], "live-progress.txt")
+                self.assertNotIn("current_source", status["progress"])
+                self.assertNotIn("live-progress.txt", str(status))
             finally:
                 release.set()
                 worker.join(timeout=5)
@@ -290,6 +296,24 @@ class DocumentCatalogueAndProgressTests(unittest.TestCase):
         self.assertFalse(final_status["in_progress"])
         self.assertEqual(final_status["phase"], "complete")
         self.assertEqual(final_status["progress"]["sources_processed"], 1)
+
+    def test_document_catalogue_is_closed_on_an_unauthenticated_listener(self):
+        async def run():
+            transport = httpx.ASGITransport(app=kb.app)
+            with patch.object(kb, "PROXY_API_KEY", ""):
+                async with httpx.AsyncClient(
+                    transport=transport, base_url="http://proxy.test"
+                ) as client:
+                    catalogue = await client.get("/v1/documents")
+                    status = await client.get("/reindex/status")
+            return catalogue, status
+
+        catalogue, status = asyncio.run(run())
+        self.assertEqual(catalogue.status_code, 404)
+        self.assertIn("LANTERN_KB_API_KEY", catalogue.text)
+        self.assertEqual(status.status_code, 200)
+        self.assertNotIn("current_source", status.json())
+        self.assertNotIn("current_document", status.json())
 
     def test_new_catalogue_and_status_routes_remain_behind_proxy_authentication(self):
         async def run():

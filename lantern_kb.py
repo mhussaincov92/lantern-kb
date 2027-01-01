@@ -2579,14 +2579,6 @@ def _scan_progress_snapshot() -> dict:
             "processed_sources": int(_scan_state.processed_sources),
             "total_documents": int(_scan_state.total_documents),
             "processed_documents": int(_scan_state.processed_documents),
-            "current_source": (
-                _source_display_basename(_scan_state.current_source)
-                if _scan_state.current_source else None
-            ),
-            "current_document": (
-                _source_display_basename(_scan_state.current_document)
-                if _scan_state.current_document else None
-            ),
         }
 
 
@@ -7302,16 +7294,8 @@ def health() -> dict:
             "scan_source_roots_processed": _scan_state.source_roots_processed,
             "scan_sources_total": _scan_state.total_sources,
             "scan_sources_processed": _scan_state.processed_sources,
-            "scan_current_source": (
-                _source_display_basename(_scan_state.current_source)
-                if _scan_state.current_source else None
-            ),
             "scan_documents_total": _scan_state.total_documents,
             "scan_documents_processed": _scan_state.processed_documents,
-            "scan_current_document": (
-                _source_display_basename(_scan_state.current_document)
-                if _scan_state.current_document else None
-            ),
         }
         last_result = dict(_scan_state.last_result or {})
     payload.update(scan_snapshot)
@@ -7971,7 +7955,8 @@ def service_capabilities() -> dict:
         "version": "1.0",
         "core": {
             "documents": {
-                "available": True,
+                "available": bool(PROXY_API_KEY),
+                "requires_proxy_api_key": True,
                 "list_path": "/v1/documents",
                 "detail_path_template": "/v1/documents/{document_id}",
                 "method": "GET",
@@ -8096,6 +8081,15 @@ def service_capabilities() -> dict:
     }
 
 
+def _require_document_catalogue_auth() -> None:
+    """Keep document inventory private on unauthenticated LAN listeners."""
+    if not PROXY_API_KEY:
+        raise HTTPException(
+            status_code=404,
+            detail="Document catalogue requires LANTERN_KB_API_KEY to be configured.",
+        )
+
+
 def _catalogue_json_list(value: str | None) -> list:
     """Decode stored structural metadata defensively without exposing raw JSON."""
     try:
@@ -8118,7 +8112,8 @@ def _catalogue_timestamp_from_ns(value: int | None) -> str | None:
 
 @app.get("/v1/documents")
 def list_documents(limit: int = 50, offset: int = 0, q: str = "") -> dict:
-    """List indexed-document metadata without returning paths or document text."""
+    """List indexed-document metadata; requires a configured proxy API key."""
+    _require_document_catalogue_auth()
     search = str(q or "").strip()
     if not 1 <= limit <= 200 or offset < 0 or len(search) > 128:
         raise HTTPException(
@@ -8191,7 +8186,8 @@ def list_documents(limit: int = 50, offset: int = 0, q: str = "") -> dict:
 
 @app.get("/v1/documents/{document_id}")
 def get_document_metadata(document_id: int) -> dict:
-    """Inspect source and structural metadata without returning document content."""
+    """Inspect source metadata; requires a configured proxy API key."""
+    _require_document_catalogue_auth()
     if document_id < 1:
         raise HTTPException(status_code=404, detail="Document not found.")
 
@@ -8516,8 +8512,6 @@ def reindex_status() -> dict:
             "sources_processed": snapshot["processed_sources"],
             "documents_total": snapshot["total_documents"],
             "documents_processed": snapshot["processed_documents"],
-            "current_source": snapshot["current_source"],
-            "current_document": snapshot["current_document"],
         },
         "last_result": summary,
     }
