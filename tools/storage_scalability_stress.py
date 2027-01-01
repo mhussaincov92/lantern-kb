@@ -342,7 +342,7 @@ def run(
                 """,
                 (str((docs / "book-0000.epub").resolve()),),
             ).fetchone()
-            if source_record is None or source_record["storage_format_version"] != 2:
+            if source_record is None or source_record["storage_format_version"] != 3:
                 raise AssertionError("New EPUB did not use compact structural storage.")
             raw_text_payloads = [
                 json.loads(row["block_json"])
@@ -356,6 +356,28 @@ def run(
             ]
             if not raw_text_payloads or any("text" in item for item in raw_text_payloads):
                 raise AssertionError("A persisted text block still contains duplicate prose.")
+
+            raw_image_payloads = [
+                json.loads(row["block_json"])
+                for row in db.execute(
+                    """
+                    SELECT block_json FROM source_blocks
+                    WHERE source_path = ? AND block_type = 'image'
+                    """,
+                    (str((docs / "book-0000.epub").resolve()),),
+                )
+            ]
+            if len(raw_image_payloads) != 2:
+                raise AssertionError("Both original image occurrence records must remain.")
+            if any(item.get("storage_format") != 3 for item in raw_image_payloads):
+                raise AssertionError("Image source blocks are not using compact format v3.")
+            if text_kib_per_document >= 32 and any(
+                "context_text" in item or "context_text_range" not in item
+                for item in raw_image_payloads
+            ):
+                raise AssertionError(
+                    "Long EPUB image context is still duplicated in structural JSON."
+                )
 
         # Remove every original EPUB. All following checks must rely on SQLite.
         for epub in docs.glob("*.epub"):
@@ -376,6 +398,19 @@ def run(
             for text in retained_text_blocks
         ):
             raise AssertionError("Text block could not be reconstructed after source deletion.")
+
+        retained_image_blocks = [
+            item["data"]
+            for item in retained["blocks"]
+            if item["block_type"] == "image"
+        ]
+        if len(retained_image_blocks) != 2:
+            raise AssertionError("Image block metadata was not retained after source deletion.")
+        if not all(
+            "Book 0000 chapter one paragraph 01" in image.get("context_text", "")
+            for image in retained_image_blocks
+        ):
+            raise AssertionError("Long image context could not be reconstructed from canonical text.")
 
         retained_asset = kb.load_image_asset(digest)
         if retained_asset is None or retained_asset["data"] != PNG_BYTES:
