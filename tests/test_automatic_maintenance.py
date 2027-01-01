@@ -294,6 +294,44 @@ class AutomaticMaintenanceTests(unittest.TestCase):
         self.assertEqual(result["integrity_result"], "ok")
         self.assertLess(after, before)
 
+    def test_sqlite_vacuum_is_skipped_when_filesystem_space_is_insufficient(self):
+        db = sqlite3.connect(kb.DATABASE_FILE)
+        try:
+            db.execute("CREATE TABLE bulk (payload BLOB NOT NULL)")
+            db.execute("INSERT INTO bulk(payload) VALUES (?)", (b"x" * (20 * 1024 * 1024),))
+            db.commit()
+            db.execute("DELETE FROM bulk")
+            db.commit()
+        finally:
+            db.close()
+
+        acquired = kb._ingest_lock.acquire(blocking=False)
+        self.assertTrue(acquired)
+        try:
+            with patch.object(kb, "MAINTENANCE_ENABLED", True), patch.object(
+                kb, "MAINTENANCE_INTERVAL_SECONDS", 60
+            ), patch.object(kb, "INTEGRITY_CHECK_INTERVAL_SECONDS", 60), patch.object(
+                kb, "COMPACT_MIN_FREE_MB", 16
+            ), patch.object(kb, "COMPACT_MIN_FREE_RATIO", 0.05), patch.object(
+                kb.shutil,
+                "disk_usage",
+                return_value=SimpleNamespace(total=100, used=99, free=1),
+            ) as disk_usage:
+                kb._maintenance_state = kb.MaintenanceRuntimeState()
+                result = kb._run_database_maintenance()
+        finally:
+            kb._ingest_lock.release()
+
+        disk_usage.assert_called_once_with(kb.DATABASE_FILE.parent)
+        self.assertEqual(result["status"], "complete")
+        self.assertFalse(result["compacted"])
+        self.assertEqual(
+            result["compaction_reason"],
+            "insufficient_filesystem_space",
+        )
+        self.assertEqual(result["filesystem_free_bytes"], 1)
+        self.assertGreater(result["vacuum_required_free_bytes"], 1)
+
     def test_fully_checkpointed_wal_is_truncated_without_vacuuming_database(self):
         writer = kb.connect_db()
         try:
