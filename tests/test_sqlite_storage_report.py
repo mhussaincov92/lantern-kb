@@ -34,7 +34,7 @@ class SQLiteStorageReportTests(unittest.TestCase):
                 CREATE INDEX idx_documents_text ON documents(extracted_text);
                 INSERT INTO documents(extracted_text) VALUES ('canonical text');
                 INSERT INTO source_blocks VALUES ('book.epub', 0, 'text', '{"kind":"text"}');
-                INSERT INTO source_blocks VALUES ('book.epub', 1, 'image', '{"alt":"cover"}');
+                INSERT INTO source_blocks VALUES ('book.epub', 1, 'image', '{"alt_text":"cover","context_text":"nearby words"}');
                 INSERT INTO image_assets(data, byte_size) VALUES (X'01020304', 4);
                 INSERT INTO image_occurrences(context_text) VALUES ('nearby words');
                 INSERT INTO chunks(embedding, chunk_context) VALUES (X'010203', 'chunk context');
@@ -53,7 +53,7 @@ class SQLiteStorageReportTests(unittest.TestCase):
         self.assertEqual(report["key_payloads"]["canonical_extracted_text_bytes"], len("canonical text"))
         self.assertEqual(
             report["key_payloads"]["source_block_json_bytes"],
-            len('{"kind":"text"}') + len('{"alt":"cover"}'),
+            len('{"kind":"text"}') + len('{"alt_text":"cover","context_text":"nearby words"}'),
         )
         self.assertEqual(report["key_payloads"]["unique_image_asset_blob_bytes"], 4)
         self.assertEqual(report["key_payloads"]["image_occurrence_context_text_bytes"], len("nearby words"))
@@ -63,6 +63,19 @@ class SQLiteStorageReportTests(unittest.TestCase):
             {item["block_type"]: item["row_count"] for item in report["key_payloads"]["source_block_json_by_type"]},
             {"text": 1, "image": 1},
         )
+        image_payload = report["key_payloads"]["image_block_text_payload"]
+        self.assertEqual(image_payload["image_block_rows"], 1)
+        self.assertEqual(image_payload["inline_text_bytes_by_field"]["alt_text"], len("cover"))
+        self.assertEqual(image_payload["inline_text_bytes_by_field"]["context_text"], len("nearby words"))
+        self.assertEqual(
+            image_payload["inline_text_bytes_total"],
+            len("cover") + len("nearby words"),
+        )
+        embedding = report["key_payloads"]["chunk_embedding_storage"]
+        self.assertEqual(embedding["row_count"], 1)
+        self.assertEqual(embedding["total_bytes"], 3)
+        self.assertEqual(embedding["average_bytes"], 3.0)
+
         tables = {item["name"]: item for item in report["tables"]}
         self.assertEqual(tables["source_blocks"]["row_count"], 2)
         self.assertEqual(self.database_path.stat().st_mtime_ns, original_mtime)
