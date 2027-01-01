@@ -2502,6 +2502,15 @@ class ScanRuntimeState:
     total_scans: int = 0
     consecutive_failures: int = 0
     in_progress: bool = False
+    phase: str = "idle"
+    source_roots_total: int = 0
+    source_roots_processed: int = 0
+    total_sources: int = 0
+    processed_sources: int = 0
+    total_documents: int = 0
+    processed_documents: int = 0
+    current_source: str | None = None
+    current_document: str | None = None
 
 
 @dataclass
@@ -2526,6 +2535,53 @@ _maintenance_state_lock = threading.Lock()
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _update_scan_progress(**changes) -> None:
+    """Update in-memory scan progress without touching the durable knowledge store."""
+    counters = {
+        "source_roots_total", "source_roots_processed",
+        "total_sources", "processed_sources",
+        "total_documents", "processed_documents",
+    }
+    displays = {"current_source", "current_document"}
+    allowed = counters | displays | {"phase"}
+    with _scan_state_lock:
+        if not _scan_state.in_progress:
+            return
+        for key, value in changes.items():
+            if key not in allowed:
+                raise ValueError(f"Unsupported scan progress field: {key}")
+            if key in counters:
+                setattr(_scan_state, key, max(0, int(value)))
+            elif key in displays:
+                setattr(_scan_state, key, _source_display_basename(value) if value else None)
+            else:
+                _scan_state.phase = str(value)[:64]
+
+
+def _scan_progress_snapshot() -> dict:
+    """Return a path-safe snapshot for health and the reindex status API."""
+    with _scan_state_lock:
+        return {
+            "in_progress": bool(_scan_state.in_progress),
+            "phase": _scan_state.phase,
+            "trigger": _scan_state.last_trigger,
+            "status": _scan_state.last_status,
+            "started_at": _scan_state.started_at,
+            "completed_at": _scan_state.completed_at,
+            "next_scan_at": _scan_state.next_scan_at,
+            "total_scans": int(_scan_state.total_scans),
+            "consecutive_failures": int(_scan_state.consecutive_failures),
+            "source_roots_total": int(_scan_state.source_roots_total),
+            "source_roots_processed": int(_scan_state.source_roots_processed),
+            "total_sources": int(_scan_state.total_sources),
+            "processed_sources": int(_scan_state.processed_sources),
+            "total_documents": int(_scan_state.total_documents),
+            "processed_documents": int(_scan_state.processed_documents),
+            "current_source": _scan_state.current_source,
+            "current_document": _scan_state.current_document,
+        }
 
 
 def _file_size_or_zero(path: Path) -> int:
@@ -3873,6 +3929,12 @@ def _safe_source_display_name(value: str, maximum_length: int = 180) -> str:
     if len(result) > maximum_length:
         return result[: maximum_length - 3] + "..."
     return result
+
+
+def _source_display_basename(value: str | Path) -> str:
+    """Return a safe basename only; do not expose a source directory."""
+    normalised = str(value).replace("\\", "/")
+    return _safe_source_display_name(normalised.rsplit("/", 1)[-1] or "source")
 
 
 def _source_filename_warnings(filename: str) -> tuple[str, ...]:
@@ -5820,6 +5882,17 @@ def import_documents(
     seen_source_paths: set[str] = set()
     configured_roots = _document_source_roots()
     available_roots = 0
+    _update_scan_progress(
+        phase="discovering_sources",
+        source_roots_total=len(configured_roots),
+        source_roots_processed=0,
+        total_sources=0,
+        processed_sources=0,
+        total_documents=0,
+        processed_documents=0,
+        current_source=None,
+        current_document=None,
+    )
     for source_directory_index, source_root in enumerate(configured_roots, start=1):
         try:
             # Create only LanternKB's conventional default source folder.
@@ -5855,6 +5928,7 @@ def import_documents(
             # A missing removable/network location must not block the other roots.
             skipped += 1
             log.warning("Could not access configured document folder %s (%s)", source_root, type(exc).__name__)
+            _update_scan_progress(source_roots_processed=source_directory_index)
             continue
 
         skipped += root_skipped
@@ -5866,7 +5940,15 @@ def import_documents(
                 continue
             seen_source_paths.add(source_key)
             discovered_sources.append((path, resolved_root))
+        _update_scan_progress(source_roots_processed=source_directory_index)
 
+    _update_scan_progress(
+        phase="checking_source_stability",
+        source_roots_processed=len(configured_roots),
+        total_sources=len(discovered_sources),
+        processed_sources=0,
+        current_source=None,
+    )
     for source_index, relative_name, warning_messages in filename_warning_samples:
         log.warning(
             "Source filename warning (folder %d, %s): %s",
@@ -5905,7 +5987,17 @@ def import_documents(
 
     db = connect_db(read_only=False)
     try:
-        for path, source_root in discovered_sources:
+        _update_scan_progress(
+            phase="processing_sources",
+            total_sources=len(discovered_sources),
+            processed_sources=0,
+            current_source=None,
+        )
+        for source_index, (path, source_root) in enumerate(discovered_sources, start=1):
+            _update_scan_progress(
+                processed_sources=source_index - 1,
+                current_source=path.name,
+            )
             raise_if_shutting_down()
             if str(path) in unstable_source_paths:
                 continue
@@ -6093,6 +6185,21 @@ def import_documents(
                 source_failures += 1
                 log.exception("Could not import %s", path)
 
+        _update_scan_progress(
+            phase="indexing_documents",
+            processed_sources=len(discovered_sources),
+            current_source=None,
+        )
+        document_total = (
+            int(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+            if EMBEDDING_INDEXING_ENABLED
+            else 0
+        )
+        _update_scan_progress(
+            total_documents=document_total,
+            processed_documents=0,
+            current_document=None,
+        )
         # Iterate the documents cursor instead of materialising every
         # extracted_text value in one list. This keeps backfill memory bounded
         # by the current document rather than the total knowledge-base size.
@@ -6105,7 +6212,11 @@ def import_documents(
         )
 
         reference_dim: int | None = None
-        for doc_row in docs_to_check:
+        for document_index, doc_row in enumerate(docs_to_check, start=1):
+            _update_scan_progress(
+                processed_documents=document_index - 1,
+                current_document=doc_row["filename"],
+            )
             raise_if_shutting_down()
             doc_id = int(doc_row["id"])
             try:
@@ -6148,6 +6259,10 @@ def import_documents(
                     doc_row["filename"],
                 )
 
+        _update_scan_progress(
+            processed_documents=document_total,
+            current_document=None,
+        )
         document_count = db.execute(
             "SELECT COUNT(*) AS count FROM documents"
         ).fetchone()["count"]
@@ -7176,6 +7291,15 @@ def health() -> dict:
             "total_scans": _scan_state.total_scans,
             "consecutive_scan_failures": _scan_state.consecutive_failures,
             "scan_in_progress": _scan_state.in_progress,
+            "scan_phase": _scan_state.phase,
+            "scan_source_roots_total": _scan_state.source_roots_total,
+            "scan_source_roots_processed": _scan_state.source_roots_processed,
+            "scan_sources_total": _scan_state.total_sources,
+            "scan_sources_processed": _scan_state.processed_sources,
+            "scan_current_source": _scan_state.current_source,
+            "scan_documents_total": _scan_state.total_documents,
+            "scan_documents_processed": _scan_state.processed_documents,
+            "scan_current_document": _scan_state.current_document,
         }
         last_result = dict(_scan_state.last_result or {})
     payload.update(scan_snapshot)
@@ -7547,9 +7671,19 @@ def _execute_reindex(
     started_at = _utc_now_iso()
     with _scan_state_lock:
         _scan_state.started_at = started_at
+        _scan_state.completed_at = None
         _scan_state.last_trigger = scan_trigger
         _scan_state.last_status = "running"
         _scan_state.in_progress = True
+        _scan_state.phase = "discovering_sources"
+        _scan_state.source_roots_total = 0
+        _scan_state.source_roots_processed = 0
+        _scan_state.total_sources = 0
+        _scan_state.processed_sources = 0
+        _scan_state.total_documents = 0
+        _scan_state.processed_documents = 0
+        _scan_state.current_source = None
+        _scan_state.current_document = None
 
     try:
         if automatic:
@@ -7579,6 +7713,7 @@ def _execute_reindex(
                 or cache_gen.embedding_identity != _current_embedding_identity()
             )
             if needs_rebuild:
+                _update_scan_progress(phase="publishing_cache")
                 try:
                     rebuild_and_publish_cache(_current_embedding_identity())
                     published = True
@@ -7602,6 +7737,7 @@ def _execute_reindex(
         if last_error and "cache_error" not in ingest_result:
             ingest_result["cache_error"] = "Cache is not ready; see local LanternKB logs for details."
 
+        _update_scan_progress(phase="refreshing_retrieval_index")
         if HYBRID_RETRIEVAL_ENABLED and RETRIEVAL_ENABLED:
             try:
                 if indexing_incomplete:
@@ -7631,6 +7767,7 @@ def _execute_reindex(
                     type(exc).__name__,
                 )
 
+        _update_scan_progress(phase="database_maintenance")
         maintenance_result = _run_database_maintenance()
         ingest_result["maintenance"] = maintenance_result
         ingest_result.update(_database_storage_metrics())
@@ -7640,6 +7777,9 @@ def _execute_reindex(
             _scan_state.last_result = dict(ingest_result)
             _scan_state.total_scans += 1
             _scan_state.last_status = str(ingest_result.get("status", "unknown"))
+            _scan_state.phase = "complete"
+            _scan_state.current_source = None
+            _scan_state.current_document = None
             if ingest_result.get("failed_sources", 0) or not cache_ready:
                 _scan_state.consecutive_failures += 1
             else:
@@ -7678,17 +7818,25 @@ def _execute_reindex(
     except ServiceShuttingDown:
         with _scan_state_lock:
             _scan_state.last_status = "stopping"
+            _scan_state.phase = "stopping"
+            _scan_state.current_source = None
+            _scan_state.current_document = None
         raise
     except Exception:
         with _scan_state_lock:
             _scan_state.completed_at = _utc_now_iso()
             _scan_state.total_scans += 1
             _scan_state.last_status = "failed"
+            _scan_state.phase = "failed"
+            _scan_state.current_source = None
+            _scan_state.current_document = None
             _scan_state.consecutive_failures += 1
         raise
     finally:
         with _scan_state_lock:
             _scan_state.in_progress = False
+            _scan_state.current_source = None
+            _scan_state.current_document = None
         _ingest_lock.release()
 
 
@@ -7810,6 +7958,20 @@ def service_capabilities() -> dict:
         "object": "service.capabilities",
         "version": "1.0",
         "core": {
+            "documents": {
+                "available": True,
+                "list_path": "/v1/documents",
+                "detail_path_template": "/v1/documents/{document_id}",
+                "method": "GET",
+                "read_only": True,
+                "pagination": {"default_limit": 50, "max_limit": 200},
+            },
+            "reindex_status": {
+                "available": True,
+                "path": "/reindex/status",
+                "method": "GET",
+                "read_only": True,
+            },
             "chat_completions": {
                 "available": True,
                 "protocol": "openai-chat-completions",
@@ -7919,6 +8081,241 @@ def service_capabilities() -> dict:
                 ),
             },
         },
+    }
+
+
+def _catalogue_json_list(value: str | None) -> list:
+    """Decode stored structural metadata defensively without exposing raw JSON."""
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _catalogue_timestamp_from_ns(value: int | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromtimestamp(
+            int(value) / 1_000_000_000, timezone.utc
+        ).isoformat(timespec="seconds")
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None
+
+
+@app.get("/v1/documents")
+def list_documents(limit: int = 50, offset: int = 0, q: str = "") -> dict:
+    """List indexed-document metadata without returning paths or document text."""
+    search = str(q or "").strip()
+    if not 1 <= limit <= 200 or offset < 0 or len(search) > 128:
+        raise HTTPException(
+            status_code=422,
+            detail="limit must be 1-200, offset must be non-negative, and q must be at most 128 characters.",
+        )
+
+    escaped_search = (
+        "%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        if search else None
+    )
+    identity = _current_embedding_identity()
+    with read_only_database() as db:
+        total = int(db.execute(
+            """
+            SELECT COUNT(*) FROM documents AS d
+            WHERE (? IS NULL OR d.filename LIKE ? ESCAPE '!')
+            """,
+            (escaped_search, escaped_search),
+        ).fetchone()[0])
+        rows = db.execute(
+            """
+            SELECT
+                d.id, d.filename, d.imported_at,
+                length(d.extracted_text) AS character_count,
+                (SELECT COUNT(*) FROM source_files AS sf
+                 WHERE sf.document_id = d.id) AS source_count,
+                (SELECT COUNT(*) FROM chunks AS c
+                 WHERE c.document_id = d.id AND c.embedding_model = ?) AS chunk_count,
+                (SELECT COUNT(*) FROM image_occurrences AS io
+                 WHERE io.document_id = d.id) AS image_count,
+                (SELECT COUNT(*) FROM source_extractions AS se
+                 JOIN source_blocks AS sb ON sb.source_path = se.source_path
+                 WHERE se.document_id = d.id) AS block_count
+            FROM documents AS d
+            WHERE (? IS NULL OR d.filename LIKE ? ESCAPE '!')
+            ORDER BY d.imported_at DESC, d.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (identity, escaped_search, escaped_search, int(limit), int(offset)),
+        ).fetchall()
+
+    data = []
+    for row in rows:
+        chunk_count = int(row["chunk_count"])
+        document_id = int(row["id"])
+        data.append({
+            "id": document_id,
+            "object": "document",
+            "filename": _source_display_basename(row["filename"]),
+            "imported_at": row["imported_at"],
+            "character_count": int(row["character_count"] or 0),
+            "source_count": int(row["source_count"]),
+            "chunk_count": chunk_count,
+            "image_count": int(row["image_count"]),
+            "block_count": int(row["block_count"]),
+            "indexed": chunk_count > 0,
+            "url": f"/v1/documents/{document_id}",
+        })
+
+    return {
+        "object": "list",
+        "data": data,
+        "limit": int(limit),
+        "offset": int(offset),
+        "total": total,
+        "has_more": offset + len(data) < total,
+    }
+
+
+@app.get("/v1/documents/{document_id}")
+def get_document_metadata(document_id: int) -> dict:
+    """Inspect source and structural metadata without returning document content."""
+    if document_id < 1:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    identity = _current_embedding_identity()
+    with read_only_database() as db:
+        row = db.execute(
+            """
+            SELECT
+                d.id, d.filename, d.imported_at,
+                length(d.extracted_text) AS character_count,
+                (SELECT COUNT(*) FROM source_files AS sf
+                 WHERE sf.document_id = d.id) AS source_count,
+                (SELECT COUNT(*) FROM chunks AS c
+                 WHERE c.document_id = d.id AND c.embedding_model = ?) AS chunk_count,
+                (SELECT COUNT(*) FROM image_occurrences AS io
+                 WHERE io.document_id = d.id) AS image_count
+            FROM documents AS d WHERE d.id = ?
+            """,
+            (identity, int(document_id)),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+
+        source_rows = db.execute(
+            """
+            SELECT
+                sf.path, sf.file_size, sf.file_mtime_ns, sf.imported_at,
+                se.block_schema_version, se.serializer_version,
+                se.page_spans_json, se.warnings_json
+            FROM source_files AS sf
+            LEFT JOIN source_extractions AS se ON se.source_path = sf.path
+            WHERE sf.document_id = ?
+            ORDER BY sf.path
+            LIMIT 201
+            """,
+            (int(document_id),),
+        ).fetchall()
+
+        selected_paths = [str(source["path"]) for source in source_rows[:200]]
+        block_rows = []
+        if selected_paths:
+            placeholders = ",".join("?" for _ in selected_paths)
+            block_rows = db.execute(
+                f"""
+                SELECT source_path, block_index, block_type, start_offset,
+                       end_offset, page_number, section_path_json, location
+                FROM source_blocks
+                WHERE source_path IN ({placeholders})
+                ORDER BY source_path, block_index
+                """,
+                tuple(selected_paths),
+            ).fetchall()
+
+    blocks_by_source: dict[str, list[dict]] = {}
+    for block in block_rows:
+        blocks_by_source.setdefault(str(block["source_path"]), []).append({
+            "block_index": int(block["block_index"]),
+            "type": str(block["block_type"]),
+            "start_offset": int(block["start_offset"]),
+            "end_offset": int(block["end_offset"]),
+            "page_number": (
+                int(block["page_number"]) if block["page_number"] is not None else None
+            ),
+            "section_path": _catalogue_json_list(block["section_path_json"]),
+            "location": _safe_source_display_name(block["location"] or "", 120),
+        })
+
+    sources = []
+    for source in source_rows[:200]:
+        source_path = str(source["path"])
+        page_spans = _catalogue_json_list(source["page_spans_json"])
+        pages = []
+        for page in page_spans:
+            if not isinstance(page, dict):
+                continue
+            try:
+                number = int(page.get("page_number"))
+                start = int(page.get("start_offset", 0))
+                end = int(page.get("end_offset", 0))
+            except (TypeError, ValueError):
+                continue
+            if number > 0 and start >= 0 and end >= start:
+                pages.append({
+                    "page_number": number,
+                    "start_offset": start,
+                    "end_offset": end,
+                })
+
+        warnings = _catalogue_json_list(source["warnings_json"])
+        warning_codes = []
+        for warning in warnings:
+            if isinstance(warning, dict):
+                item = {
+                    "code": str(warning.get("code") or "extraction.warning")[:96],
+                    "severity": str(warning.get("severity") or "warning")[:16],
+                }
+                if item not in warning_codes:
+                    warning_codes.append(item)
+
+        basename = _source_display_basename(source_path)
+        sources.append({
+            "filename": basename,
+            "extension": Path(basename).suffix.lower(),
+            "file_size_bytes": int(source["file_size"]),
+            "modified_at": _catalogue_timestamp_from_ns(source["file_mtime_ns"]),
+            "imported_at": source["imported_at"],
+            "block_schema_version": (
+                int(source["block_schema_version"])
+                if source["block_schema_version"] is not None else None
+            ),
+            "serializer_version": (
+                int(source["serializer_version"])
+                if source["serializer_version"] is not None else None
+            ),
+            "page_count": len({page["page_number"] for page in pages}),
+            "pages": pages,
+            "block_count": len(blocks_by_source.get(source_path, [])),
+            "blocks": blocks_by_source.get(source_path, []),
+            "warning_count": len(warnings),
+            "warnings": warning_codes,
+        })
+
+    chunk_count = int(row["chunk_count"])
+    source_count = int(row["source_count"])
+    return {
+        "object": "document",
+        "id": int(row["id"]),
+        "filename": _source_display_basename(row["filename"]),
+        "imported_at": row["imported_at"],
+        "character_count": int(row["character_count"] or 0),
+        "source_count": source_count,
+        "chunk_count": chunk_count,
+        "image_count": int(row["image_count"]),
+        "indexed": chunk_count > 0,
+        "sources": sources,
+        "sources_truncated": source_count > len(sources),
     }
 
 
@@ -8080,6 +8477,38 @@ def get_image_asset(content_hash: str, request: Request):
         media_type=asset["media_type"],
         headers=headers,
     )
+
+
+@app.get("/reindex/status")
+def reindex_status() -> dict:
+    """Return current reindex progress without exposing local paths."""
+    snapshot = _scan_progress_snapshot()
+    with _scan_state_lock:
+        last_result = dict(_scan_state.last_result or {})
+
+    summary_fields = (
+        "status", "new_documents", "backfilled_documents", "backfilled_chunks",
+        "reprocessed_sources", "duplicate_contents", "unchanged_sources",
+        "skipped_sources", "unstable_sources", "failed_sources",
+        "source_failures", "indexing_failures", "documents_in_database",
+        "searchable_chunks",
+    )
+    summary = {key: last_result[key] for key in summary_fields if key in last_result}
+    return {
+        "object": "reindex.status",
+        **snapshot,
+        "progress": {
+            "source_roots_total": snapshot["source_roots_total"],
+            "source_roots_processed": snapshot["source_roots_processed"],
+            "sources_total": snapshot["total_sources"],
+            "sources_processed": snapshot["processed_sources"],
+            "documents_total": snapshot["total_documents"],
+            "documents_processed": snapshot["processed_documents"],
+            "current_source": snapshot["current_source"],
+            "current_document": snapshot["current_document"],
+        },
+        "last_result": summary,
+    }
 
 
 @app.post("/reindex")

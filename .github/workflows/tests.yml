@@ -8,6 +8,7 @@ on:
       - reliability/hard-stop-reindex-recovery
       - release/v2.0.5-preview
       - fix/ollama-thinking-timeout
+      - feature/document-catalogue-reindex-progress
     paths-ignore:
       - "*.md"
       - "**/*.md"
@@ -76,7 +77,7 @@ jobs:
 
 
   provider-combination-matrix:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.ref == 'refs/heads/reliability/hard-stop-reindex-recovery' || github.ref == 'refs/heads/release/v2.0.5-preview' || github.ref == 'refs/heads/fix/ollama-thinking-timeout' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.ref == 'refs/heads/reliability/hard-stop-reindex-recovery' || github.ref == 'refs/heads/release/v2.0.5-preview' || github.ref == 'refs/heads/fix/ollama-thinking-timeout' || github.ref == 'refs/heads/feature/document-catalogue-reindex-progress' || github.event_name == 'workflow_dispatch'
     name: Provider pairwise (${{ matrix.case_id }})
     runs-on: ubuntu-latest
     strategy:
@@ -249,7 +250,7 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.ref == 'refs/heads/reliability/hard-stop-reindex-recovery' || github.ref == 'refs/heads/release/v2.0.5-preview' || github.ref == 'refs/heads/fix/ollama-thinking-timeout' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.ref == 'refs/heads/reliability/hard-stop-reindex-recovery' || github.ref == 'refs/heads/release/v2.0.5-preview' || github.ref == 'refs/heads/fix/ollama-thinking-timeout' || github.ref == 'refs/heads/feature/document-catalogue-reindex-progress' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: [windows-tests, provider-combination-matrix]
     steps:
