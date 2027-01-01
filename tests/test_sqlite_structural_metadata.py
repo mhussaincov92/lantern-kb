@@ -323,12 +323,12 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
     def test_legacy_full_text_blocks_compact_after_source_disappears(self):
         path = self.docs / "legacy-source.md"
         source = (
-            "# Retained chapter\\n\\n"
-            "The chapter prose must remain available after the EPUB or source file disappears.\\n\\n"
-            "| Item | Description |\\n"
-            "| --- | --- |\\n"
-            "| Lantern | A local knowledge store |\\n"
-            "| Archive | Preserved after source removal |\\n"
+            "# Retained chapter\n\n"
+            "The chapter prose must remain available after the EPUB or source file disappears.\n\n"
+            "| Item | Description |\n"
+            "| --- | --- |\n"
+            "| Lantern | A local knowledge store |\n"
+            "| Archive | Preserved after source removal |\n"
         )
         path.write_text(source, encoding="utf-8")
         imported = self.import_documents()
