@@ -398,8 +398,14 @@ def run(
                         f"Batch {batch_number + 1} reported {imported['failed_sources']} "
                         f"failed sources; expected {expected_failures}: {imported}"
                     )
-                if imported["source_failures"] or imported["indexing_failures"]:
-                    raise AssertionError(f"Unexpected source/indexing failure: {imported}")
+                if (
+                    imported["source_failures"] != expected_failures
+                    or imported["indexing_failures"]
+                ):
+                    raise AssertionError(
+                        "Unexpected source/indexing failure count; "
+                        f"expected {expected_failures} isolated malformed files: {imported}"
+                    )
                 limits = _check_resource_limits(
                     root=root,
                     database_path=database_path,
@@ -445,7 +451,11 @@ def run(
                     "Identical files under new paths were not content-deduplicated: "
                     f"{duplicates}"
                 )
-            if duplicates["failed_sources"] or duplicates["source_failures"] or duplicates["indexing_failures"]:
+            if (
+                duplicates["failed_sources"]
+                or duplicates["source_failures"]
+                or duplicates["indexing_failures"]
+            ):
                 raise AssertionError(f"Duplicate-path registration failed: {duplicates}")
             source_roots.append(duplicate_root)
             limits = _check_resource_limits(
@@ -478,8 +488,15 @@ def run(
                     f"Malformed-file retry count was {unchanged['failed_sources']}; "
                     f"expected {BROKEN_SOURCE_COUNT}: {unchanged}"
                 )
-            if unchanged["reprocessed_sources"] or unchanged["source_failures"] or unchanged["indexing_failures"]:
-                raise AssertionError(f"Unchanged scan reprocessed valid sources: {unchanged}")
+            if (
+                unchanged["reprocessed_sources"]
+                or unchanged["source_failures"] != BROKEN_SOURCE_COUNT
+                or unchanged["indexing_failures"]
+            ):
+                raise AssertionError(
+                    "Unchanged scan reprocessed valid sources or failed to isolate "
+                    f"the three malformed files: {unchanged}"
+                )
 
         with kb.database() as db:
             counts = {
