@@ -675,6 +675,11 @@ class StructuredExtractionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside canonical text"):
             extraction.restore_compact_image(canonical, compact)
 
+        compact = extraction.compact_image_metadata(image, canonical)
+        compact["caption_range"] = [0, 4]
+        with self.assertRaisesRegex(ValueError, "does not match its canonical label"):
+            extraction.restore_compact_image(canonical, compact)
+
     def test_result_contract_versions_and_source_hash_are_validated(self):
         with self.assertRaisesRegex(ValueError, "64-character SHA-256"):
             extraction.ExtractionResult(
