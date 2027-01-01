@@ -679,6 +679,13 @@ class DurableImageIngestionTests(unittest.TestCase):
             {int(item["block_index"]): item["context_text"] for item in retained},
             expected_by_block,
         )
+        retained_chunk_rows = kb.list_image_occurrences_for_chunk(
+            document_id, 0, len(canonical_text)
+        )
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in retained_chunk_rows},
+            expected_by_block,
+        )
         self.assertEqual(
             kb.load_image_asset(hashlib.sha256(PNG_BYTES).hexdigest())["data"],
             PNG_BYTES,
