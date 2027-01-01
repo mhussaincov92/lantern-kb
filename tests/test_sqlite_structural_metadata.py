@@ -166,7 +166,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         kb.initialise_database()
 
         with kb.database() as migrated:
-            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 5)
             chunk_columns = {
                 row["name"] for row in migrated.execute("PRAGMA table_info(chunks)")
             }
