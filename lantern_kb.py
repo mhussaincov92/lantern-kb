@@ -2686,6 +2686,7 @@ def load_source_extraction(source_path: str | Path) -> dict | None:
                 payload = {"type": "table", **asdict(table)}
             else:
                 payload.pop("storage_format", None)
+                payload["type"] = "image"
         restored_blocks.append({
             "block_index": int(row["block_index"]),
             "block_type": row["block_type"],
@@ -7411,11 +7412,23 @@ def health() -> dict:
 
 
 def _database_storage_metrics() -> dict:
-    """Return cheap, read-only SQLite file metrics for local diagnostics."""
+    """Return cheap, read-only SQLite file metrics for local diagnostics.
+
+    database_size_bytes remains the historical main-file-only value.
+    database_total_size_bytes includes the main file and SQLite sidecars.
+    """
     wal_path = Path(f"{DATABASE_FILE}-wal")
+    shm_path = Path(f"{DATABASE_FILE}-shm")
+    main_size = _file_size_or_zero(DATABASE_FILE)
+    wal_size = _file_size_or_zero(wal_path)
+    shm_size = _file_size_or_zero(shm_path)
     metrics = {
-        "database_size_bytes": _file_size_or_zero(DATABASE_FILE),
-        "database_wal_size_bytes": _file_size_or_zero(wal_path),
+        "database_size_bytes": main_size,
+        "database_main_file_size_bytes": main_size,
+        "database_wal_size_bytes": wal_size,
+        "database_shm_size_bytes": shm_size,
+        "database_total_size_bytes": main_size + wal_size + shm_size,
+        "database_storage_measured_at": datetime.now(timezone.utc).isoformat(),
         "database_journal_mode": "unknown",
         "database_page_count": None,
         "database_freelist_pages": None,
