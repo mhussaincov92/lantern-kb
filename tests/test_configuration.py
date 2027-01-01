@@ -92,6 +92,13 @@ class RuntimeConfigurationTests(unittest.TestCase):
             self.assertEqual(kb._resolve_chat_model(None), "gemma:4")
             self.assertEqual(kb._resolve_chat_model("other:latest"), "other:latest")
 
+    def test_chat_read_timeout_defaults_to_600_and_preserves_existing_values(self):
+        self.assertEqual(kb.DEFAULT_CONFIG["timeouts"]["chat_read_seconds"], 600)
+        fresh = kb._merge_config_defaults({})
+        self.assertEqual(fresh["timeouts"]["chat_read_seconds"], 600)
+        existing = kb._merge_config_defaults({"timeouts": {"chat_read_seconds": 180}})
+        self.assertEqual(existing["timeouts"]["chat_read_seconds"], 180)
+
     def test_image_ocr_is_disabled_by_default_and_migrates_without_other_settings(self):
         with patch.dict(kb.CONFIG, {"ingestion": {}}, clear=True), patch.dict(
             os.environ, {}, clear=True

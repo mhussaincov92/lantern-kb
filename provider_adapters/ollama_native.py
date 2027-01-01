@@ -233,7 +233,20 @@ class OllamaNativeAdapter(ProviderAdapter):
             raise ValueError(
                 "Native Ollama chat does not support forced OpenAI tool_choice values."
             )
-        for name in ("keep_alive", "think", "raw"):
+        # Default thinking off, but honour explicit native/OpenAI controls.
+        if "think" in payload:
+            think_value = payload["think"]
+        elif isinstance(payload.get("reasoning"), Mapping):
+            think_value = payload["reasoning"].get("effort", False)
+        elif "reasoning_effort" in payload:
+            think_value = payload["reasoning_effort"]
+        else:
+            think_value = False
+        if isinstance(think_value, str) and think_value.strip().casefold() == "none":
+            think_value = False
+        native["think"] = copy.deepcopy(think_value)
+
+        for name in ("keep_alive", "raw"):
             if name in payload:
                 native[name] = copy.deepcopy(payload[name])
         return native

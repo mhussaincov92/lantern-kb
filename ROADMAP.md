@@ -1761,3 +1761,13 @@ The x64 packaged integration log explicitly records PASS for: forcibly stopping 
 **LAN/security handoff:** fresh installs bind to all IPv4 interfaces on port 8080 without client authentication, so this preview is for a trusted private LAN only; Windows Firewall must be Private-profile-only, and the public internet/guest networks must not be exposed. Existing configurations set to `127.0.0.1` stay loopback-only after an executable replacement. HTTP traffic is unencrypted by default. The optional Qwen/Ollama thinking-mode control remains on `next/lan-defaults-and-thinking-control` and is not part of this 2.0.5 build.
 
 **Not yet published:** the repository Releases page was empty at this verification. The isolated Acer/local-Ollama host acceptance remains outstanding. When approved, create the preview tag/release against exact tested commit `023fbc75389f079b86a940d749e3e27d859270e6`; do not point the tag at a later documentation-only branch tip or substitute artifacts from earlier runs.
+
+
+## 2027-01-01 — Ollama thinking and chat-timeout follow-up
+
+- Fix branch: `fix/ollama-thinking-timeout`, based on the verified 2.0.5 preview branch.
+- The OpenAI-compatible Ollama adapter now defaults to `reasoning_effort: "none"` only when the request omits both reasoning controls. Explicit request-level reasoning remains available.
+- The native Ollama adapter now defaults to `think: false`, accepts explicit native `think` values, and maps the common `reasoning_effort` / `reasoning.effort` controls.
+- The fresh-install upstream chat read timeout is increased from 180 to 600 seconds. Existing saved values remain preserved and must be changed deliberately by users who want the new timeout.
+- Added focused regression coverage for both Ollama adapters, generic-provider isolation, timeout defaults, and preservation of existing configuration.
+- The fix branch is configured to run the normal Windows, provider-matrix, and packaged x64/ARM64 CI gates automatically. Validation status: pending CI.

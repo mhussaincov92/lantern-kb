@@ -125,10 +125,70 @@ class ProviderAdapterTests(unittest.TestCase):
     def test_chat_request_response_and_stream_hooks_are_provider_scoped(self):
         adapter = provider_adapters.get_adapter("ollama")
         payload = {"model": "model-a", "messages": [{"role": "user", "content": "Hi"}]}
-        self.assertEqual(adapter.prepare_chat_payload(payload), payload)
+        self.assertEqual(
+            adapter.prepare_chat_payload(payload),
+            {**payload, "reasoning_effort": "none"},
+        )
         self.assertEqual(adapter.normalise_chat_response({"choices": []}), {"choices": []})
         event = ["data: {\"choices\":[]}"]
         self.assertEqual(adapter.translate_stream_event(event), event)
+
+    def test_ollama_defaults_thinking_off_but_honours_explicit_reasoning(self):
+        adapter = provider_adapters.get_adapter("ollama")
+        payload = {
+            "model": "model-a",
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+        prepared = adapter.prepare_chat_payload(payload)
+        self.assertEqual(prepared["reasoning_effort"], "none")
+        self.assertNotIn("reasoning_effort", payload)
+
+        for effort in ("low", "medium", "high", "none"):
+            with self.subTest(effort=effort):
+                request = {**payload, "reasoning_effort": effort}
+                self.assertEqual(
+                    adapter.prepare_chat_payload(request)["reasoning_effort"],
+                    effort,
+                )
+
+        request = {**payload, "reasoning": {"effort": "high"}}
+        prepared = adapter.prepare_chat_payload(request)
+        self.assertEqual(prepared["reasoning"], {"effort": "high"})
+        self.assertNotIn("reasoning_effort", prepared)
+
+    def test_generic_openai_adapter_does_not_inject_ollama_reasoning_defaults(self):
+        adapter = provider_adapters.get_adapter("openai_compatible")
+        payload = {
+            "model": "model-a",
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+        self.assertNotIn("reasoning_effort", adapter.prepare_chat_payload(payload))
+
+    def test_native_ollama_defaults_thinking_off_and_honours_explicit_controls(self):
+        adapter = provider_adapters.get_adapter("ollama_native")
+        payload = {
+            "model": "model-a",
+            "messages": [{"role": "user", "content": "Hi"}],
+        }
+        self.assertIs(adapter.prepare_chat_payload(payload)["think"], False)
+        self.assertIs(
+            adapter.prepare_chat_payload({**payload, "think": True})["think"],
+            True,
+        )
+        self.assertEqual(
+            adapter.prepare_chat_payload({**payload, "reasoning_effort": "high"})["think"],
+            "high",
+        )
+        self.assertIs(
+            adapter.prepare_chat_payload({**payload, "reasoning_effort": "none"})["think"],
+            False,
+        )
+        self.assertEqual(
+            adapter.prepare_chat_payload({
+                **payload, "reasoning": {"effort": "medium"}
+            })["think"],
+            "medium",
+        )
 
 
     def test_streaming_sse_events_are_delegated_to_selected_adapter(self):

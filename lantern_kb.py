@@ -215,7 +215,7 @@ DEFAULT_CONFIG = {
     },
     "timeouts": {
         "connect_seconds": 10,
-        "chat_read_seconds": 180,
+        "chat_read_seconds": 600,
         "model_list_cache_seconds": 10,
         "model_list_seconds": 10,
         "query_embedding_seconds": 60,
@@ -1623,7 +1623,7 @@ OLLAMA_CONNECT_TIMEOUT = max(
     0.1, _setting("timeouts", "connect_seconds", "OLLAMA_CONNECT_TIMEOUT", 10, float)
 )
 OLLAMA_READ_TIMEOUT = max(
-    1.0, _setting("timeouts", "chat_read_seconds", "OLLAMA_READ_TIMEOUT", 180, float)
+    1.0, _setting("timeouts", "chat_read_seconds", "OLLAMA_READ_TIMEOUT", 600, float)
 )
 MODEL_LIST_CACHE_TTL = max(
     0.0,

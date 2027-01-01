@@ -15,6 +15,14 @@ LanternKB is a local-first, OpenAI-compatible proxy that imports documents into 
 - An OpenAI-compatible /v1/models and /v1/chat/completions API.
 - Optional hybrid lexical retrieval (SQLite FTS5) alongside semantic retrieval; hybrid retrieval is not enabled in the default configuration.
 - A Windows one-file executable for x64 and a separate native ARM64 build. The preview is portable; it does not include an installer.
+- Ollama chat thinking is disabled by default for ordinary requests, with explicit per-request opt-in.
+- The default upstream chat read timeout is 600 seconds (10 minutes).
+
+## Chat reasoning and timeout behaviour
+
+The `ollama` OpenAI-compatible adapter supplies `reasoning_effort: "none"` only when the client has not supplied `reasoning_effort` or `reasoning`. Clients may explicitly request a supported reasoning level per request. The `ollama_native` adapter defaults to `think: false`, while preserving explicit native `think` controls and mapping the common `reasoning_effort` fields. Generic OpenAI-compatible providers are not given Ollama-specific defaults.
+
+The upstream chat read timeout defaults to 600 seconds. Configure `timeouts.chat_read_seconds` in `lantern_kb.json` or override it with `OLLAMA_READ_TIMEOUT`. Existing configurations are preserved: an installation with a saved value of 180 seconds remains at 180 until the user changes it to 600.
 
 ## Required local embedding model
 

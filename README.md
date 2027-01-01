@@ -53,6 +53,14 @@ The primary client contract is the ordinary OpenAI-compatible API:
 
 A client can use those routes without knowing that Lantern-KB performs retrieval. It does not need to call a Lantern-specific search endpoint, send a proprietary knowledge header, or choose a special model name. Retrieved text is added inside the proxy before the upstream request. Clients that do not understand the optional extensions continue using the same core API.
 
+### Ollama reasoning and chat timeout defaults
+
+For the `ollama` chat adapter, LanternKB sends `reasoning_effort: "none"` when a request does not provide either `reasoning_effort` or `reasoning`. This keeps thinking-capable local models from automatically spending time on a reasoning phase for ordinary questions. A client can opt in per request with a supported value such as `"low"`, `"medium"`, or `"high"`, or by supplying `reasoning.effort`. Ollama decides which named levels each model supports.
+
+The `ollama_native` adapter uses the native `think: false` control by default. It honours an explicit `think` value and maps `reasoning_effort` or `reasoning.effort` to the native thinking control. The generic `openai_compatible` adapter does not inject Ollama-specific defaults.
+
+The default upstream chat read timeout is **600 seconds**. Configure `timeouts.chat_read_seconds` in `lantern_kb.json`, or use the legacy-compatible `OLLAMA_READ_TIMEOUT` environment override. Existing configuration is preserved during upgrades: an existing `chat_read_seconds: 180` remains 180 until the user changes it to 600.
+
 ### Capability discovery
 
 `GET /v1/capabilities` returns a small service-specific capability document. It describes the core API and reports which optional extensions are enabled. This endpoint is safe to query even when optional image features are disabled. Clients should treat unknown extension names as unsupported and ignore extensions they do not need.

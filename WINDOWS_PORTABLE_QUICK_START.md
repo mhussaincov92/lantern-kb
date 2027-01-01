@@ -51,6 +51,16 @@ The default configuration expects a local Ollama service at http://127.0.0.1:114
 
 A fresh configuration does not assume a chat model. Either set upstream.default_model in lantern_kb.json to a chat model already installed in Ollama, or let your OpenAI-compatible client select a model from /v1/models and send that model ID with each chat request. If neither supplies a model, /v1/chat/completions returns a clear HTTP 400 error rather than guessing. Restart LanternKB after changing settings that require a restart.
 
+### Thinking and long-running chat requests
+
+With the `ollama` chat adapter, LanternKB now defaults to thinking off by sending `reasoning_effort: "none"` when the client does not supply a reasoning control. To enable thinking for one request, the client can send a supported `reasoning_effort` value such as `"low"`, `"medium"`, or `"high"`, or provide `reasoning.effort`. The model and Ollama version determine which effort levels are supported.
+
+With the `ollama_native` adapter, thinking defaults to `think: false`; a client can explicitly send `think: true` or a supported thinking level. The generic `openai_compatible` adapter is not given Ollama-specific thinking defaults.
+
+The default upstream chat read timeout is 600 seconds (10 minutes). It can be changed with `timeouts.chat_read_seconds` in `lantern_kb.json`; the `OLLAMA_READ_TIMEOUT` environment variable remains available as an override.
+
+**Existing configuration is preserved.** An installation created by the earlier 2.0.5 preview may still contain `"chat_read_seconds": 180`. Replacing the EXE does not overwrite that saved value. To use the new ten-minute timeout on an existing installation, change it to `600` in the existing `timeouts` section and restart LanternKB.
+
 The OpenAI-compatible API is available at:
 
 - On the Acer itself: `http://127.0.0.1:8080/v1`
