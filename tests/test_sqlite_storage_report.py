@@ -29,14 +29,28 @@ class SQLiteStorageReportTests(unittest.TestCase):
                     block_type TEXT NOT NULL, block_json TEXT NOT NULL
                 );
                 CREATE TABLE image_assets (id INTEGER PRIMARY KEY, data BLOB NOT NULL, byte_size INTEGER NOT NULL);
-                CREATE TABLE image_occurrences (id INTEGER PRIMARY KEY, context_text TEXT NOT NULL);
+                CREATE TABLE image_occurrences (
+                    id INTEGER PRIMARY KEY,
+                    context_text TEXT NOT NULL,
+                    context_start_offset INTEGER,
+                    context_end_offset INTEGER,
+                    context_leading_whitespace TEXT NOT NULL DEFAULT '',
+                    context_trailing_whitespace TEXT NOT NULL DEFAULT '',
+                    context_compaction_attempted INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE chunks (id INTEGER PRIMARY KEY, embedding BLOB NOT NULL, chunk_context TEXT NOT NULL);
                 CREATE INDEX idx_documents_text ON documents(extracted_text);
                 INSERT INTO documents(extracted_text) VALUES ('canonical text');
                 INSERT INTO source_blocks VALUES ('book.epub', 0, 'text', '{"kind":"text"}');
                 INSERT INTO source_blocks VALUES ('book.epub', 1, 'image', '{"alt_text":"cover","context_text":"nearby words"}');
                 INSERT INTO image_assets(data, byte_size) VALUES (X'01020304', 4);
-                INSERT INTO image_occurrences(context_text) VALUES ('nearby words');
+                INSERT INTO image_occurrences(context_text, context_compaction_attempted)
+                    VALUES ('nearby words', 1);
+                INSERT INTO image_occurrences(
+                    context_text, context_start_offset, context_end_offset,
+                    context_leading_whitespace, context_trailing_whitespace,
+                    context_compaction_attempted
+                ) VALUES ('', 5, 17, ' ', ' ', 1);
                 INSERT INTO chunks(embedding, chunk_context) VALUES (X'010203', 'chunk context');
                 """
             )
@@ -57,6 +71,16 @@ class SQLiteStorageReportTests(unittest.TestCase):
         )
         self.assertEqual(report["key_payloads"]["unique_image_asset_blob_bytes"], 4)
         self.assertEqual(report["key_payloads"]["image_occurrence_context_text_bytes"], len("nearby words"))
+        occurrence_context = report["key_payloads"]["image_occurrence_context_storage"]
+        self.assertTrue(occurrence_context["schema_available"])
+        self.assertEqual(occurrence_context["row_count"], 2)
+        self.assertEqual(occurrence_context["compacted_rows"], 1)
+        self.assertEqual(
+            occurrence_context["canonical_range_characters"], len("nearby words")
+        )
+        self.assertEqual(occurrence_context["inline_rows"], 1)
+        self.assertEqual(occurrence_context["pending_rows"], 0)
+        self.assertEqual(occurrence_context["range_whitespace_bytes"], 2)
         self.assertEqual(report["key_payloads"]["chunk_embedding_blob_bytes"], 3)
         self.assertEqual(report["key_payloads"]["chunk_context_text_bytes"], len("chunk context"))
         self.assertEqual(

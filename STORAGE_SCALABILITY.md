@@ -11,6 +11,8 @@
 - A disposable Windows run with 1,000 distinct synthetic EPUBs passed on commit `38ef87e5d844cadaa20ea5506471c04d6565b107`: 1,000 documents, 10,000 source blocks, one deduplicated PNG asset, 2,000 image occurrences, and 5,000 chunks rebuilt from SQLite after all 1,000 EPUB files were deleted. SQLite integrity_check returned `ok`; foreign-key errors were zero.
 - For that same lightweight corpus, compact structural JSON measured 2,805,000 bytes versus 5,103,000 bytes for the equivalent old expanded JSON: an estimated 2,298,000-byte / 45.03% reduction in the structural JSON component. This is not a 45% total-database reduction or a forecast for the user's library. The generated EPUBs totalled about 1.90 MB, so a separate byte-heavy test is still needed to model a roughly 500 MB source corpus.
 - Health output now distinguishes main database bytes from WAL/SHM sidecars and reports their combined live-file footprint with a measurement timestamp.
+- Long image-occurrence context now uses validated character ranges into canonical SQLite text when the exact labelled value is present. Existing occurrence and asset-metadata APIs reconstruct the original context; unmatched native-PDF page context stays inline. Historical rows migrate per source/document transaction and defer safely when free space is too low.
+- Regression tests cover Unicode offsets, source deletion, low-space deferral and preservation of unmatched context. The 1,000-EPUB stress test now verifies occurrence-context recovery after all source EPUBs are deleted.
 
 **Windows validation achieved:** focused SQLite structural tests (including migration with missing sources and low-free-space deferral), focused row-aware chunking, document extraction, OCR extraction/runtime tests, and the complete 524/524 offline regression suite passed in run #581. The 1,000-EPUB stress step passed as detailed above. The ARM64 build completed, but the first final bundled-OCR smoke failed because the compact text JSON omitted a short location provenance field that the package smoke reads directly. That field is now retained without copying the text body, and the follow-up run must pass before ARM64 package validation is considered complete. The x64 PyInstaller package job was skipped by the current pull-request workflow condition, so this is not yet packaged x64 acceptance.
 
@@ -24,7 +26,7 @@ The disposable stress runner now has three measured dimensions:
 
 - The default 1,000-book run exercises source-independent persistence, image deduplication, SQLite integrity, deletion of every generated EPUB, and rebuilding chunks from SQLite.
 - The 32 KiB/book workload provides a quick byte-volume baseline and records first-import and unchanged-scan throughput.
-- The larger workflow workload requests 640 KiB of high-entropy chapter text per book and asserts that 1,000 generated EPUB archives exceed 450 MiB (target approximately 500 MiB).
+- The larger workflow workload requests 960 KiB of high-entropy chapter text per book and asserts that 1,000 generated EPUB archives exceed 650 MiB (target approximately 700 MiB).
 
 The stress runner reports the source archive bytes, main/WAL/SHM sizes, import and unchanged-scan timings, and a read-only table/index storage breakdown. It uses a disposable temporary directory and SQLite database, never the configured knowledge store. The large CI stage has a 25-minute timeout. These are measurements, not evidence of a speed improvement; do not change import concurrency, transaction boundaries or commit batching until a reproducible bottleneck is measured and preservation/failure-path tests cover the proposed change.
 
@@ -33,7 +35,7 @@ Commands:
 ```powershell
 uv run python tools/storage_scalability_stress.py --documents 1000
 uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
-uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 640 --skip-chunk-recovery --minimum-source-mib 450
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 960 --skip-chunk-recovery --minimum-source-mib 650
 ```
 
 ## High-count mixed-format ingestion stress

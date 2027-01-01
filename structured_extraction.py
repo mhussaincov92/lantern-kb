@@ -764,6 +764,39 @@ def _image_field_span(
     return value_start, value_end
 
 
+def image_text_field_span(
+    canonical_block: str,
+    field: str,
+    original_value: str,
+    *,
+    minimum_field_bytes: int = 128,
+) -> tuple[tuple[int, int], str, str] | None:
+    """Return a verified range for a labelled image-text field.
+
+    The exact trimmed value must appear after the serializer's own label.
+    Callers retain the original string inline whenever no range is proven.
+    """
+    if field not in _IMAGE_CANONICAL_TEXT_FIELDS:
+        raise ValueError(f"Unsupported canonical image text field: {field}")
+    if (
+        isinstance(minimum_field_bytes, bool)
+        or not isinstance(minimum_field_bytes, int)
+        or minimum_field_bytes < 0
+    ):
+        raise ValueError("minimum_field_bytes must be a non-negative integer")
+    value = str(original_value or "")
+    if not value or len(value.encode("utf-8")) < minimum_field_bytes:
+        return None
+    span = _image_field_span(
+        canonical_block, _IMAGE_CANONICAL_TEXT_FIELDS[field], value
+    )
+    if span is None:
+        return None
+    leading = value[:len(value) - len(value.lstrip())]
+    trailing = value[len(value.rstrip()):]
+    return span, leading, trailing
+
+
 def compact_image_metadata(
     block: ImageBlock,
     canonical_block: str,
@@ -790,11 +823,15 @@ def compact_image_metadata(
         original_value = str(getattr(block, field) or "")
         if len(original_value.encode("utf-8")) < minimum_field_bytes:
             continue
-        span = _image_field_span(canonical_block, prefix, original_value)
-        if span is None:
+        compacted_field = image_text_field_span(
+            canonical_block,
+            field,
+            original_value,
+            minimum_field_bytes=minimum_field_bytes,
+        )
+        if compacted_field is None:
             continue
-        leading = original_value[:len(original_value) - len(original_value.lstrip())]
-        trailing = original_value[len(original_value.rstrip()):]
+        span, leading, trailing = compacted_field
         payload.pop(field, None)
         payload[f"{field}_range"] = [span[0], span[1]]
         if leading:
@@ -3044,6 +3081,7 @@ __all__ = [
     "extract_markdown",
     "extract_pdf",
     "extract_standalone_image",
+    "image_text_field_span",
     "make_image_asset",
     "serialize_extraction",
     "serialize_extraction_with_block_spans",

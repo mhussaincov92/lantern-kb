@@ -328,12 +328,33 @@ def run(
                 raise AssertionError("Canonical EPUB text is incomplete.")
             image_asset_count = db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
             image_occurrence_count = db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0]
+            occurrence_context_stats = db.execute(
+                """
+                SELECT
+                    COUNT(*) AS row_count,
+                    SUM(CASE WHEN context_compaction_attempted = 1 THEN 1 ELSE 0 END)
+                        AS attempted_rows,
+                    SUM(CASE WHEN context_start_offset IS NOT NULL
+                              AND context_end_offset IS NOT NULL
+                        THEN 1 ELSE 0 END) AS compacted_rows
+                FROM image_occurrences WHERE document_id = ?
+                """,
+                (document_id,),
+            ).fetchone()
             if image_asset_count != 1:
                 raise AssertionError(f"Expected one SHA-256-deduplicated image asset, got {image_asset_count}.")
             if image_occurrence_count != document_count * 2:
                 raise AssertionError(
                     f"Expected {document_count * 2} image occurrences, got {image_occurrence_count}."
                 )
+            if int(occurrence_context_stats["row_count"] or 0) != 2:
+                raise AssertionError("Image occurrence context row count is inconsistent.")
+            if int(occurrence_context_stats["attempted_rows"] or 0) != 2:
+                raise AssertionError("New EPUB occurrence contexts were not processed.")
+            if text_kib_per_document >= 32 and int(
+                occurrence_context_stats["compacted_rows"] or 0
+            ) < 1:
+                raise AssertionError("Long EPUB occurrence context was not compacted.")
             source_record = db.execute(
                 """
                 SELECT storage_format_version
@@ -424,6 +445,14 @@ def run(
         retained_asset = kb.load_image_asset(digest)
         if retained_asset is None or retained_asset["data"] != PNG_BYTES:
             raise AssertionError("Original embedded image bytes did not survive source deletion.")
+        retained_occurrences = kb.list_document_image_occurrences(document_id)
+        if len(retained_occurrences) != 2:
+            raise AssertionError("Image occurrence metadata did not survive source deletion.")
+        retained_contexts = [str(item["context_text"]) for item in retained_occurrences]
+        if not any("Book 0000 chapter one paragraph 01" in value for value in retained_contexts):
+            raise AssertionError("Chapter-one occurrence context could not be rebuilt from SQLite.")
+        if not any("Book 0000 chapter two paragraph 01" in value for value in retained_contexts):
+            raise AssertionError("Chapter-two occurrence context could not be rebuilt from SQLite.")
         with kb.database() as db:
             if db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0] != document_count * 2:
                 raise AssertionError("Image occurrence provenance was lost after source deletion.")
@@ -486,6 +515,7 @@ def run(
         ) if legacy_structural_json_bytes else 0.0
         report["source_files_remaining"] = len(list(docs.glob("*.epub")))
         report["source_deleted_text_and_images_retained"] = True
+        report["source_deleted_image_occurrence_contexts_retained"] = True
         report["chunks_rebuilt_without_original_sources"] = chunk_count if recover_chunks else None
         report["chunk_recovery_exercised"] = recover_chunks
         report["stress_embedding_dimensions"] = 768 if recover_chunks else None

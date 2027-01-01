@@ -2761,18 +2761,39 @@ def load_image_asset(content_hash: str) -> dict | None:
     }
 
 
+IMAGE_OCCURRENCE_CONTEXT_SELECT = """
+    CASE
+        WHEN io.context_start_offset IS NOT NULL
+         AND io.context_end_offset IS NOT NULL
+         AND io.context_start_offset >= 0
+         AND io.context_end_offset > io.context_start_offset
+         AND io.context_end_offset <= length(d.extracted_text)
+        THEN COALESCE(io.context_leading_whitespace, '')
+             || substr(
+                    d.extracted_text,
+                    io.context_start_offset + 1,
+                    io.context_end_offset - io.context_start_offset
+                )
+             || COALESCE(io.context_trailing_whitespace, '')
+        ELSE io.context_text
+    END AS context_text
+"""
+
+
 def list_document_image_occurrences(document_id: int) -> list[dict]:
-    """Return occurrence metadata without loading image BLOBs into memory."""
+    """Return occurrence metadata and reconstruct canonical-range context."""
     with read_only_database() as db:
         rows = db.execute(
-            """
+            f"""
             SELECT
                 io.id, io.document_id, ia.content_hash, ia.media_type,
                 ia.byte_size, io.source_path, io.source_member, io.block_index,
                 io.text_start_offset, io.text_end_offset, io.location,
-                io.section, io.alt_text, io.caption, io.context_text,
+                io.section, io.alt_text, io.caption,
+                {IMAGE_OCCURRENCE_CONTEXT_SELECT},
                 io.association_method, io.imported_at
             FROM image_occurrences AS io
+            JOIN documents AS d ON d.id = io.document_id
             JOIN image_assets AS ia ON ia.id = io.asset_id
             WHERE io.document_id = ?
             ORDER BY io.block_index, io.id
@@ -2792,13 +2813,14 @@ def list_image_occurrences_for_chunk(
         raise ValueError("Chunk offsets must be non-negative and ordered.")
     with read_only_database() as db:
         rows = db.execute(
-            """
+            f"""
             SELECT
                 io.id, io.document_id, ia.content_hash, ia.media_type,
                 ia.byte_size, io.location, io.section, io.alt_text,
-                io.caption, io.context_text, io.source_member,
+                io.caption, {IMAGE_OCCURRENCE_CONTEXT_SELECT}, io.source_member,
                 io.text_start_offset, io.text_end_offset, io.association_method
             FROM image_occurrences AS io
+            JOIN documents AS d ON d.id = io.document_id
             JOIN image_assets AS ia ON ia.id = io.asset_id
             WHERE io.document_id = ?
               AND io.text_start_offset < ?
@@ -2870,6 +2892,11 @@ def initialise_database() -> None:
                 alt_text          TEXT NOT NULL DEFAULT '',
                 caption           TEXT NOT NULL DEFAULT '',
                 context_text      TEXT NOT NULL DEFAULT '',
+                context_start_offset INTEGER,
+                context_end_offset   INTEGER,
+                context_leading_whitespace TEXT NOT NULL DEFAULT '',
+                context_trailing_whitespace TEXT NOT NULL DEFAULT '',
+                context_compaction_attempted INTEGER NOT NULL DEFAULT 0,
                 association_method TEXT NOT NULL DEFAULT 'source-order',
                 imported_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE,
@@ -2907,6 +2934,25 @@ def initialise_database() -> None:
                     "ALTER TABLE source_files ADD COLUMN "
                     "extraction_profile TEXT NOT NULL DEFAULT ''"
                 )
+
+            occurrence_columns = {
+                row["name"] for row in db.execute(
+                    "PRAGMA table_info(image_occurrences)"
+                )
+            }
+            occurrence_migrations = (
+                ("context_start_offset", "INTEGER"),
+                ("context_end_offset", "INTEGER"),
+                ("context_leading_whitespace", "TEXT NOT NULL DEFAULT ''"),
+                ("context_trailing_whitespace", "TEXT NOT NULL DEFAULT ''"),
+                ("context_compaction_attempted", "INTEGER NOT NULL DEFAULT 0"),
+            )
+            for column_name, definition in occurrence_migrations:
+                if column_name not in occurrence_columns:
+                    db.execute(
+                        f"ALTER TABLE image_occurrences ADD COLUMN "
+                        f"{column_name} {definition}"
+                    )
 
             db.execute(
                 """
@@ -3014,8 +3060,8 @@ def initialise_database() -> None:
 
             retrieval_index.initialise_schema(db)
             schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
-            if schema_version < 5:
-                db.execute("PRAGMA user_version = 5")
+            if schema_version < 6:
+                db.execute("PRAGMA user_version = 6")
             db.commit()
         except Exception:
             db.rollback()
@@ -3593,6 +3639,10 @@ IMAGE_OCR_EXTS = frozenset({
 MAX_IMAGE_ASSET_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT = 64 * 1024 * 1024
 MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
+IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES = 128
+IMAGE_OCCURRENCE_CONTEXT_BATCH_SIZE = 256
+IMAGE_OCCURRENCE_CONTEXT_COMPACTION_MIN_FREE_BYTES = 64 * 1024 * 1024
+IMAGE_OCCURRENCE_CONTEXT_COMPACTION_FREE_SPACE_MULTIPLIER = 2
 
 # Increase this when parser behaviour changes in a way not already represented
 # by the structured block/serializer versions or dependency/configuration data.
@@ -3930,6 +3980,158 @@ def _run_startup_structural_compaction() -> tuple[int, int]:
         return _compact_legacy_structural_records(db)
     finally:
         db.close()
+
+
+def _compact_legacy_image_occurrence_contexts(
+    db: sqlite3.Connection,
+) -> tuple[int, int, int]:
+    """Compact exact duplicate context and retain all unmatched source text.
+
+    The migration reads only canonical SQLite text, never source files. It
+    commits one source/document group at a time and defers safely if the disk
+    free-space guard is not met. Returns compacted, inline and skipped counts.
+    """
+    sources = db.execute(
+        """
+        SELECT DISTINCT source_path, document_id
+        FROM image_occurrences
+        WHERE context_compaction_attempted = 0
+        ORDER BY source_path, document_id
+        """
+    ).fetchall()
+    compacted_rows = 0
+    retained_inline_rows = 0
+    skipped_groups = 0
+
+    for source in sources:
+        raise_if_shutting_down()
+        source_path = str(source["source_path"])
+        document_id = int(source["document_id"])
+        canonical_row = db.execute(
+            "SELECT extracted_text FROM documents WHERE id = ?",
+            (document_id,),
+        ).fetchone()
+        if canonical_row is None:
+            skipped_groups += 1
+            continue
+        canonical_text = str(canonical_row["extracted_text"])
+        context_bytes_row = db.execute(
+            """
+            SELECT COALESCE(SUM(length(CAST(context_text AS BLOB))), 0)
+            FROM image_occurrences
+            WHERE source_path = ? AND document_id = ?
+              AND context_compaction_attempted = 0
+            """,
+            (source_path, document_id),
+        ).fetchone()
+        legacy_context_bytes = int(context_bytes_row[0] or 0)
+        if legacy_context_bytes:
+            required_free_bytes = max(
+                IMAGE_OCCURRENCE_CONTEXT_COMPACTION_MIN_FREE_BYTES,
+                legacy_context_bytes
+                * IMAGE_OCCURRENCE_CONTEXT_COMPACTION_FREE_SPACE_MULTIPLIER
+                + IMAGE_OCCURRENCE_CONTEXT_COMPACTION_MIN_FREE_BYTES,
+            )
+            try:
+                free_bytes = int(shutil.disk_usage(DATABASE_FILE.parent).free)
+            except OSError as exc:
+                skipped_groups += 1
+                log.warning(
+                    "Image occurrence context compaction deferred for %s; "
+                    "filesystem free space could not be checked (%s).",
+                    Path(source_path).name,
+                    type(exc).__name__,
+                )
+                continue
+            if free_bytes < required_free_bytes:
+                skipped_groups += 1
+                log.warning(
+                    "Image occurrence context compaction deferred for %s: "
+                    "free space %.1f MiB is below %.1f MiB required.",
+                    Path(source_path).name,
+                    free_bytes / (1024 * 1024),
+                    required_free_bytes / (1024 * 1024),
+                )
+                continue
+
+        db.execute("BEGIN IMMEDIATE")
+        last_id = 0
+        try:
+            while True:
+                batch = db.execute(
+                    """
+                    SELECT id, text_start_offset, text_end_offset, context_text
+                    FROM image_occurrences
+                    WHERE source_path = ? AND document_id = ?
+                      AND context_compaction_attempted = 0 AND id > ?
+                    ORDER BY id LIMIT ?
+                    """,
+                    (source_path, document_id, last_id,
+                     IMAGE_OCCURRENCE_CONTEXT_BATCH_SIZE),
+                ).fetchall()
+                if not batch:
+                    break
+                updates = []
+                for row in batch:
+                    context = str(row["context_text"] or "")
+                    stored_context = context
+                    context_start = None
+                    context_end = None
+                    leading = ""
+                    trailing = ""
+                    if context:
+                        source_start = int(row["text_start_offset"])
+                        source_end = int(row["text_end_offset"])
+                        if (
+                            0 <= source_start < source_end
+                            and source_end <= len(canonical_text)
+                            and len(context.encode("utf-8"))
+                            >= IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES
+                        ):
+                            canonical_block = canonical_text[source_start:source_end]
+                            field_span = structured_extraction.image_text_field_span(
+                                canonical_block,
+                                "context_text",
+                                context,
+                                minimum_field_bytes=IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES,
+                            )
+                            if field_span is not None:
+                                (relative_start, relative_end), leading, trailing = field_span
+                                context_start = source_start + relative_start
+                                context_end = source_start + relative_end
+                                stored_context = ""
+                        if stored_context:
+                            retained_inline_rows += 1
+                    updates.append((
+                        stored_context, context_start, context_end,
+                        leading, trailing, 1, int(row["id"])
+                    ))
+                db.executemany(
+                    """
+                    UPDATE image_occurrences
+                    SET context_text = ?, context_start_offset = ?,
+                        context_end_offset = ?, context_leading_whitespace = ?,
+                        context_trailing_whitespace = ?, context_compaction_attempted = ?
+                    WHERE id = ?
+                    """,
+                    updates,
+                )
+                last_id = int(batch[-1]["id"])
+                compacted_rows += sum(1 for item in updates if item[1] is not None)
+                if len(batch) < IMAGE_OCCURRENCE_CONTEXT_BATCH_SIZE:
+                    break
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    if compacted_rows or retained_inline_rows or skipped_groups:
+        log.info(
+            "Image occurrence context migration: %d compacted, %d retained inline, "
+            "%d source/document groups deferred.",
+            compacted_rows, retained_inline_rows, skipped_groups,
+        )
+    return compacted_rows, retained_inline_rows, skipped_groups
 
 
 def _store_structural_extraction(
@@ -6087,8 +6289,9 @@ def _store_image_extraction(
     source_path: str,
     assets: tuple[structured_extraction.ImageAsset, ...],
     occurrences: tuple[structured_extraction.SerializedImageOccurrence, ...],
+    canonical_text: str,
 ) -> tuple[int, int]:
-    """Atomically persist unique image bytes and every source-specific occurrence."""
+    """Persist image bytes and occurrence provenance without duplicate long context."""
     asset_ids: dict[str, int] = {}
     new_assets = 0
     new_occurrences = 0
@@ -6132,14 +6335,33 @@ def _store_image_extraction(
         if asset_id is None:
             continue
         if not (
-            0 <= occurrence.start_offset <= occurrence.end_offset
+            0 <= occurrence.start_offset < occurrence.end_offset
             and occurrence.end_offset <= 256 * 1024 * 1024
+            and occurrence.end_offset <= len(canonical_text)
         ):
             raise ValueError("Image occurrence has invalid serialized text offsets.")
 
         location = block.location[:2000]
         section = block.section[:1000]
         context = block.context_text[:8000]
+        context_start = None
+        context_end = None
+        context_leading = ""
+        context_trailing = ""
+        canonical_block = canonical_text[
+            occurrence.start_offset:occurrence.end_offset
+        ]
+        compacted_context = structured_extraction.image_text_field_span(
+            canonical_block,
+            "context_text",
+            context,
+            minimum_field_bytes=IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES,
+        )
+        if compacted_context is not None:
+            (relative_start, relative_end), context_leading, context_trailing = compacted_context
+            context_start = occurrence.start_offset + relative_start
+            context_end = occurrence.start_offset + relative_end
+            context = ""
         alt_text = block.alt_text[:2000]
         caption = block.caption[:4000]
         method = (
@@ -6154,9 +6376,12 @@ def _store_image_extraction(
             INSERT OR IGNORE INTO image_occurrences (
                 document_id, asset_id, source_path, source_member, block_index,
                 text_start_offset, text_end_offset, location, section,
-                alt_text, caption, context_text, association_method
+                alt_text, caption, context_text, context_start_offset,
+                context_end_offset, context_leading_whitespace,
+                context_trailing_whitespace, context_compaction_attempted,
+                association_method
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 document_id,
@@ -6171,6 +6396,11 @@ def _store_image_extraction(
                 alt_text,
                 caption,
                 context,
+                context_start,
+                context_end,
+                context_leading,
+                context_trailing,
+                1,
                 method,
             ),
         )
@@ -6303,6 +6533,7 @@ def import_documents(
         # Compact legacy structural JSON from canonical SQLite text. This works
         # even when original EPUB/PDF/DOCX source files have disappeared.
         _compact_legacy_structural_records(db)
+        _compact_legacy_image_occurrence_contexts(db)
         for path, source_root in discovered_sources:
             raise_if_shutting_down()
             if str(path) in unstable_source_paths:
@@ -6471,6 +6702,7 @@ def import_documents(
                         source_path=source_path,
                         assets=extraction.assets,
                         occurrences=image_spans,
+                        canonical_text=extracted,
                     )
                     if document_created:
                         commit_database_change(db)
@@ -8425,12 +8657,12 @@ def get_image_asset_metadata(content_hash: str) -> dict:
         if asset is None:
             raise HTTPException(status_code=404, detail="Asset not found.")
         rows = db.execute(
-            """
+            f"""
             SELECT
                 io.id, io.document_id, d.filename, io.source_member,
                 io.block_index, io.text_start_offset, io.text_end_offset,
                 io.location, io.section, io.alt_text, io.caption,
-                io.context_text, io.association_method
+                {IMAGE_OCCURRENCE_CONTEXT_SELECT}, io.association_method
             FROM image_occurrences AS io
             JOIN documents AS d ON d.id = io.document_id
             JOIN image_assets AS ia ON ia.id = io.asset_id

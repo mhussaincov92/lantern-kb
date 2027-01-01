@@ -225,6 +225,81 @@ def inspect_database(database_path: Path, *, top: int = 20) -> dict[str, Any]:
                     "largest_inline_context_text_bytes": largest_context_bytes,
                 }
 
+        image_occurrence_context_storage: dict[str, Any] | None = None
+        if "image_occurrences" in tables_by_name:
+            occurrence_columns = {
+                str(column["name"])
+                for column in connection.execute(
+                    'PRAGMA table_info("image_occurrences")'
+                ).fetchall()
+            }
+            inline_bytes = _column_total(
+                tables_by_name, "image_occurrences", "context_text"
+            ) or 0
+            required_context_columns = {
+                "context_start_offset",
+                "context_end_offset",
+                "context_compaction_attempted",
+            }
+            if required_context_columns.issubset(occurrence_columns):
+                context_stats = connection.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS row_count,
+                        SUM(CASE
+                            WHEN context_start_offset IS NOT NULL
+                             AND context_end_offset IS NOT NULL
+                             AND context_end_offset > context_start_offset
+                            THEN 1 ELSE 0 END
+                        ) AS compacted_rows,
+                        COALESCE(SUM(CASE
+                            WHEN context_start_offset IS NOT NULL
+                             AND context_end_offset IS NOT NULL
+                             AND context_end_offset > context_start_offset
+                            THEN context_end_offset - context_start_offset
+                            ELSE 0 END
+                        ), 0) AS canonical_range_characters,
+                        SUM(CASE WHEN context_text <> '' THEN 1 ELSE 0 END)
+                            AS inline_rows,
+                        SUM(CASE WHEN context_compaction_attempted = 0 THEN 1 ELSE 0 END)
+                            AS pending_rows
+                    FROM image_occurrences
+                    """
+                ).fetchone()
+                whitespace_bytes = 0
+                for column_name in (
+                    "context_leading_whitespace",
+                    "context_trailing_whitespace",
+                ):
+                    if column_name in occurrence_columns:
+                        whitespace_bytes += int(connection.execute(
+                            f"SELECT COALESCE(SUM(length(CAST({column_name} AS BLOB))), 0) "
+                            "FROM image_occurrences"
+                        ).fetchone()[0] or 0)
+                image_occurrence_context_storage = {
+                    "schema_available": True,
+                    "row_count": int(context_stats["row_count"] or 0),
+                    "compacted_rows": int(context_stats["compacted_rows"] or 0),
+                    "canonical_range_characters": int(
+                        context_stats["canonical_range_characters"] or 0
+                    ),
+                    "inline_rows": int(context_stats["inline_rows"] or 0),
+                    "inline_context_text_bytes": int(inline_bytes),
+                    "pending_rows": int(context_stats["pending_rows"] or 0),
+                    "range_whitespace_bytes": whitespace_bytes,
+                }
+            else:
+                image_occurrence_context_storage = {
+                    "schema_available": False,
+                    "row_count": int(tables_by_name["image_occurrences"]["row_count"] or 0),
+                    "compacted_rows": 0,
+                    "canonical_range_characters": 0,
+                    "inline_rows": None,
+                    "inline_context_text_bytes": int(inline_bytes),
+                    "pending_rows": None,
+                    "range_whitespace_bytes": None,
+                }
+
         chunk_embedding_storage: dict[str, Any] | None = None
         if "chunks" in tables_by_name:
             chunk_columns = {
@@ -328,6 +403,7 @@ def inspect_database(database_path: Path, *, top: int = 20) -> dict[str, Any]:
                 "chunk_embedding_storage": chunk_embedding_storage,
                 "unique_image_asset_blob_bytes": _column_total(tables_by_name, "image_assets", "data"),
                 "image_occurrence_context_text_bytes": _column_total(tables_by_name, "image_occurrences", "context_text"),
+                "image_occurrence_context_storage": image_occurrence_context_storage,
                 "chunk_embedding_blob_bytes": _column_total(tables_by_name, "chunks", "embedding"),
                 "chunk_context_text_bytes": _column_total(tables_by_name, "chunks", "chunk_context"),
                 "staged_embedding_blob_bytes": _column_total(tables_by_name, "chunk_rebuild_staging", "embedding"),
@@ -382,7 +458,7 @@ def format_report(report: dict[str, Any], *, top: int = 20) -> str:
         ("Canonical extracted text", "canonical_extracted_text_bytes"),
         ("Structural block JSON", "source_block_json_bytes"),
         ("Unique image BLOBs", "unique_image_asset_blob_bytes"),
-        ("Image occurrence context", "image_occurrence_context_text_bytes"),
+        ("Image occurrence context still inline", "image_occurrence_context_text_bytes"),
         ("Chunk embedding BLOBs", "chunk_embedding_blob_bytes"),
         ("Chunk context text", "chunk_context_text_bytes"),
         ("Staged embedding BLOBs", "staged_embedding_blob_bytes"),
@@ -419,6 +495,27 @@ def format_report(report: dict[str, Any], *, top: int = 20) -> str:
             lines.append(
                 f"  Invalid image JSON rows: {image_text['invalid_image_json_rows']:,}"
             )
+
+    occurrence_context = report["key_payloads"].get("image_occurrence_context_storage")
+    if occurrence_context is not None:
+        lines.extend(["", "Image occurrence context storage:"])
+        if occurrence_context["schema_available"]:
+            lines.append(f"  Total occurrence rows: {occurrence_context['row_count']:,}")
+            lines.append(
+                f"  Context stored by canonical range: {occurrence_context['compacted_rows']:,} rows"
+            )
+            lines.append(
+                "  Canonical range characters: "
+                f"{occurrence_context['canonical_range_characters']:,}"
+            )
+            lines.append(f"  Context still inline: {occurrence_context['inline_rows']:,} rows")
+            lines.append(f"  Pending migration rows: {occurrence_context['pending_rows']:,}")
+            lines.append(
+                "  Whitespace retained alongside ranges: "
+                + _format_bytes(occurrence_context["range_whitespace_bytes"])
+            )
+        else:
+            lines.append("  Range-compaction columns are not present in this database.")
 
     embedding_text = report["key_payloads"].get("chunk_embedding_storage")
     if embedding_text is not None:

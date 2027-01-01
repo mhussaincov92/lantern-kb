@@ -31,7 +31,7 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | SQLite structural metadata and source provenance | `test_sqlite_structural_metadata.py`, `test_image_ingestion.py` |
 | PDF OCR selection, fallback, duplicate suppression and local runtime safety | `test_pdf_ocr.py`, `test_pdf_ocr_runtime.py`, `test_ocr_model_bundle.py` |
 | DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_pdf_adapters.py` (includes benchmark-shaped 7x5 vector table), `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
-| Original image assets and occurrence provenance | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
+| Original image assets and occurrence provenance, including canonical-range context recovery | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
 | Configuration, migrations and process locking | `test_configuration.py`, `test_cache_generation.py` |
 | Scheduled scans, integrity checks and compaction | `test_automatic_maintenance.py` |
 | HTTP authentication, request bounds and stream lifecycle | `test_authentication.py`, `test_request_size_limit.py`, `test_http_streaming.py` |
@@ -68,10 +68,10 @@ The byte-volume runs add deterministic, high-entropy chapter text so ZIP compres
 
 ```powershell
 uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
-uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 640 --skip-chunk-recovery --minimum-source-mib 450
+uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 960 --skip-chunk-recovery --minimum-source-mib 650
 ```
 
-The large-corpus workload creates roughly 500 MiB of EPUB archives in a disposable temporary folder and checks that the actual generated source bytes exceed 450 MiB. It can use several gigabytes of temporary disk space. The runner measures first-import and unchanged-scan time separately and includes a read-only table/index storage breakdown. It does not claim a speed improvement by itself.
+The large-corpus workload creates roughly 700 MiB of EPUB archives in a disposable temporary folder and checks that the actual generated source bytes exceed 650 MiB. It can use several gigabytes of temporary disk space. The runner measures first-import and unchanged-scan time separately and includes a read-only table/index storage breakdown. It does not claim a speed improvement by itself.
 
 ## High-count mixed-format ingestion stress
 

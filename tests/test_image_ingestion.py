@@ -594,6 +594,205 @@ class DurableImageIngestionTests(unittest.TestCase):
                 2,
             )
 
+    def test_epub_occurrence_context_uses_canonical_ranges_and_survives_source_loss(self):
+        path = self.docs / "long-occurrence-context.epub"
+        long_context = (
+            "This chapter context keeps Unicode, café, Māori words and 🫀 intact. "
+            * 40
+        )
+        write_epub(path, context_text=long_context)
+        extraction = kb.extract_file_result(path)
+        _canonical, _block_spans, image_spans = (
+            structured_extraction.serialize_extraction_with_block_spans(extraction)
+        )
+        expected_by_block = {
+            item.block_index: item.block.context_text[:8000]
+            for item in image_spans
+        }
+        self.assertTrue(any(
+            len(value.encode("utf-8")) >= 128
+            for value in expected_by_block.values()
+        ))
+
+        with self.import_offline():
+            imported = kb.import_documents()
+        self.assertEqual(imported["failed_sources"], 0)
+        self.assertEqual(imported["new_image_occurrences"], 2)
+
+        with kb.database() as db:
+            document = db.execute(
+                "SELECT id, extracted_text FROM documents WHERE filename = ?",
+                (path.name,),
+            ).fetchone()
+            document_id = int(document["id"])
+            canonical_text = str(document["extracted_text"])
+            raw_rows = db.execute(
+                """
+                SELECT block_index, context_text, context_start_offset,
+                       context_end_offset, context_leading_whitespace,
+                       context_trailing_whitespace, context_compaction_attempted
+                FROM image_occurrences WHERE document_id = ? ORDER BY block_index
+                """,
+                (document_id,),
+            ).fetchall()
+
+        self.assertEqual(len(raw_rows), 2)
+        for row in raw_rows:
+            expected = expected_by_block[int(row["block_index"])]
+            self.assertEqual(row["context_compaction_attempted"], 1)
+            if len(expected.encode("utf-8")) >= 128:
+                self.assertEqual(row["context_text"], "")
+                self.assertIsNotNone(row["context_start_offset"])
+                self.assertIsNotNone(row["context_end_offset"])
+                start = int(row["context_start_offset"])
+                end = int(row["context_end_offset"])
+                self.assertEqual(canonical_text[start:end], expected.strip())
+                self.assertEqual(
+                    row["context_leading_whitespace"]
+                    + canonical_text[start:end]
+                    + row["context_trailing_whitespace"],
+                    expected,
+                )
+            else:
+                self.assertEqual(row["context_text"], expected)
+                self.assertIsNone(row["context_start_offset"])
+                self.assertIsNone(row["context_end_offset"])
+
+        public_rows = kb.list_document_image_occurrences(document_id)
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in public_rows},
+            expected_by_block,
+        )
+        chunk_rows = kb.list_image_occurrences_for_chunk(
+            document_id, 0, len(canonical_text)
+        )
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in chunk_rows},
+            expected_by_block,
+        )
+
+        # Source deletion must not affect the occurrence context or image BLOB.
+        path.unlink()
+        kb.initialise_database()
+        retained = kb.list_document_image_occurrences(document_id)
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in retained},
+            expected_by_block,
+        )
+        self.assertEqual(
+            kb.load_image_asset(hashlib.sha256(PNG_BYTES).hexdigest())["data"],
+            PNG_BYTES,
+        )
+
+    def test_legacy_occurrence_context_migration_defers_on_low_space_and_keeps_unmappable_text(self):
+        path = self.docs / "legacy-occurrence-context.epub"
+        write_epub(
+            path,
+            context_text=("A long chapter paragraph requiring exact context recovery. " * 35),
+        )
+        source_path = str(path.resolve())
+        with self.import_offline():
+            imported = kb.import_documents()
+        self.assertEqual(imported["failed_sources"], 0)
+
+        with kb.database() as db:
+            document_id = int(db.execute(
+                "SELECT id FROM documents WHERE filename = ?",
+                (path.name,),
+            ).fetchone()["id"])
+            rows = db.execute(
+                "SELECT id FROM image_occurrences WHERE source_path = ? ORDER BY block_index",
+                (source_path,),
+            ).fetchall()
+        expected_rows = kb.list_document_image_occurrences(document_id)
+        expected_by_id = {int(item["id"]): item["context_text"] for item in expected_rows}
+        self.assertEqual(len(rows), 2)
+
+        # Simulate an old inline value and a long context not represented inside
+        # the canonical image block (as with a native PDF page resource).
+        unmatched = (
+            "Native page context retained inline because no canonical label exists. " * 5
+        )
+        with kb.database() as db:
+            db.execute(
+                """
+                UPDATE image_occurrences
+                SET context_text = ?, context_start_offset = NULL,
+                    context_end_offset = NULL, context_leading_whitespace = '',
+                    context_trailing_whitespace = '', context_compaction_attempted = 0
+                WHERE id = ?
+                """,
+                (expected_by_id[int(rows[0]["id"])], int(rows[0]["id"])),
+            )
+            db.execute(
+                """
+                UPDATE image_occurrences
+                SET context_text = ?, context_start_offset = NULL,
+                    context_end_offset = NULL, context_leading_whitespace = '',
+                    context_trailing_whitespace = '', context_compaction_attempted = 0
+                WHERE id = ?
+                """,
+                (unmatched, int(rows[1]["id"])),
+            )
+
+        # Delete the source before migration. Low free space must defer the
+        # complete source/document group without altering either context value.
+        path.unlink()
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=1_000_000_000, used=999_000_000, free=1_000_000
+            ),
+        ):
+            with kb.database() as db:
+                deferred = kb._compact_legacy_image_occurrence_contexts(db)
+        self.assertEqual(deferred, (0, 0, 1))
+        with kb.database() as db:
+            untouched = db.execute(
+                "SELECT context_text, context_compaction_attempted "
+                "FROM image_occurrences WHERE source_path = ? ORDER BY block_index",
+                (source_path,),
+            ).fetchall()
+        self.assertEqual([row["context_compaction_attempted"] for row in untouched], [0, 0])
+        self.assertEqual(untouched[0]["context_text"], expected_by_id[int(rows[0]["id"])])
+        self.assertEqual(untouched[1]["context_text"], unmatched)
+
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=2_000_000_000, used=0, free=2_000_000_000
+            ),
+        ):
+            with kb.database() as db:
+                migrated = kb._compact_legacy_image_occurrence_contexts(db)
+        self.assertEqual(migrated, (1, 1, 0))
+
+        with kb.database() as db:
+            migrated_rows = db.execute(
+                """
+                SELECT id, context_text, context_start_offset, context_end_offset,
+                       context_compaction_attempted
+                FROM image_occurrences WHERE source_path = ? ORDER BY block_index
+                """,
+                (source_path,),
+            ).fetchall()
+        self.assertEqual(migrated_rows[0]["context_text"], "")
+        self.assertIsNotNone(migrated_rows[0]["context_start_offset"])
+        self.assertEqual(migrated_rows[1]["context_text"], unmatched)
+        self.assertIsNone(migrated_rows[1]["context_start_offset"])
+        self.assertEqual([row["context_compaction_attempted"] for row in migrated_rows], [1, 1])
+        migrated_contexts = {
+            int(item["id"]): item["context_text"]
+            for item in kb.list_document_image_occurrences(document_id)
+        }
+        self.assertEqual(
+            migrated_contexts[int(rows[0]["id"])],
+            expected_by_id[int(rows[0]["id"])],
+        )
+        self.assertEqual(migrated_contexts[int(rows[1]["id"])], unmatched)
+
     def test_reimport_without_embedded_image_preserves_previous_version_asset_links(self):
         path = self.docs / "changing-book.epub"
         write_epub(path)

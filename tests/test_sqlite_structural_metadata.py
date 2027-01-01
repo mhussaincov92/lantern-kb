@@ -167,7 +167,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         kb.initialise_database()
 
         with kb.database() as migrated:
-            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
             chunk_columns = {
                 row["name"] for row in migrated.execute("PRAGMA table_info(chunks)")
             }
@@ -255,7 +255,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 "SELECT block_type, block_json FROM source_blocks WHERE source_path = ? ORDER BY block_index",
                 (str(path.resolve()),),
             ).fetchall()
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(
                 db.execute(
                     "SELECT storage_format_version FROM source_extractions WHERE source_path = ?",
