@@ -35,6 +35,12 @@ The current implementation on `feature/native-pipeline-adapters` has more than o
 
 6. **There is no configured aggregate corpus/database-size ceiling in the inspected ingestion settings.** Per-file, per-document text, archive and image limits exist, but a library containing many individually valid documents can still grow without an overall budget.
 
+## Physical database shrink after compaction
+
+The legacy migration replaces large JSON payloads with compact records, but ordinary SQLite `UPDATE` operations make the freed pages reusable; they do not automatically reduce the operating-system file size. SQLite documents that deleted content is placed on its freelist for reuse, and a `VACUUM` rebuild is needed to return that space to the filesystem. A normal `VACUUM` may need free disk space approaching twice the current database size while it runs ([SQLite VACUUM documentation](https://www.sqlite.org/lang_vacuum.html)). With an 11 GB database, that can mean roughly 22 GB of temporary free space, plus a safety margin.
+
+The maintenance path now checks free space on the database volume before `VACUUM`. It requires at least twice the main database-file size plus 64 MiB. If the check fails or cannot be read, it skips physical compaction and leaves the freed SQLite pages available for reuse. It does not delete or replace the database to try to force a shrink. The compacted records remain valid even when physical shrinking is deferred.
+
 ## What is and is not implicated
 
 - **Confirmed design inefficiency:** full text-bearing block payloads are persisted in `source_blocks.block_json` as well as canonical document text. This is a real implementation-level duplication problem and should be fixed.
