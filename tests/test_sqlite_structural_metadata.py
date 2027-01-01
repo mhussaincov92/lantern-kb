@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -378,7 +379,30 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         path.unlink()
         # The source directory is now empty. Compaction must work exclusively
         # from the durable canonical SQLite text, not by reopening the source.
-        result = self.import_documents()
+        # First simulate a nearly full drive: the legacy block rows must remain
+        # untouched and can be retried once free space is available.
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(total=100, used=99, free=1),
+        ):
+            deferred = self.import_documents()
+        self.assertEqual(deferred["failed_sources"], 0)
+        self.assertEqual(
+            self.source_record(path)["storage_format_version"],
+            1,
+        )
+
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=1_000_000_000,
+                used=0,
+                free=1_000_000_000,
+            ),
+        ):
+            result = self.import_documents()
         self.assertEqual(result["failed_sources"], 0)
         restored = self.source_record(path)
         self.assertEqual(restored["storage_format_version"], 2)
