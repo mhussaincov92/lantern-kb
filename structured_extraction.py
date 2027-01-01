@@ -825,7 +825,16 @@ def restore_compact_image(
         start, end = raw_span
         if start < 0 or end <= start or end > len(canonical_block):
             raise ValueError(f"Compact image {field} range is outside canonical text.")
-        restored[field] = str(leading) + canonical_block[start:end] + str(trailing)
+        if not isinstance(leading, str) or not isinstance(trailing, str):
+            raise ValueError(f"Compact image {field} whitespace metadata is malformed.")
+        canonical_value = canonical_block[start:end]
+        if _image_field_span(
+            canonical_block,
+            _IMAGE_CANONICAL_TEXT_FIELDS[field],
+            canonical_value,
+        ) != (start, end):
+            raise ValueError(f"Compact image {field} range does not match its canonical label.")
+        restored[field] = leading + canonical_value + trailing
 
     restored.pop("type", None)
     restored.pop("storage_format", None)
