@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Disposable 1,000-EPUB storage and source-loss stress check.
+
+Creates a synthetic corpus, imports it into a temporary SQLite database,
+removes every source EPUB, then rebuilds chunks and verifies that extracted
+text, structure, image occurrences and original image bytes remain available.
+No network, Ollama service, user database or original document is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import sqlite3
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+import lantern_kb as kb
+import structured_extraction
+
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmN8AAAAASUVORK5CYII="
+)
+
+
+def write_epub(path: Path, number: int) -> None:
+    """Create a small valid EPUB with two chapters and a shared embedded image."""
+    title = f"Storage Stress Book {number:04d}"
+    chapter_one = " ".join(
+        f"Book {number:04d} chapter one paragraph {paragraph:02d} "
+        "retains its original words in the durable local knowledge database."
+        for paragraph in range(1, 7)
+    )
+    chapter_two = " ".join(
+        f"Book {number:04d} chapter two paragraph {paragraph:02d} "
+        "remains searchable after the original EPUB source is removed."
+        for paragraph in range(1, 7)
+    )
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as book:
+        book.writestr(
+            "mimetype",
+            "application/epub+zip",
+            compress_type=zipfile.ZIP_STORED,
+        )
+        book.writestr(
+            "META-INF/container.xml",
+            """<?xml version="1.0"?>
+            <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles><rootfile full-path="OPS/package.opf"
+                media-type="application/oebps-package+xml"/></rootfiles>
+            </container>""",
+        )
+        book.writestr(
+            "OPS/package.opf",
+            f"""<?xml version="1.0"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>{title}</dc:title>
+                <dc:creator>LanternKB synthetic stress fixture</dc:creator>
+              </metadata>
+              <manifest>
+                <item id="chapter1" href="text/chapter1.xhtml"
+                  media-type="application/xhtml+xml"/>
+                <item id="chapter2" href="text/chapter2.xhtml"
+                  media-type="application/xhtml+xml"/>
+                <item id="shared-image" href="images/shared.png"
+                  media-type="image/png"/>
+              </manifest>
+              <spine>
+                <itemref idref="chapter1"/>
+                <itemref idref="chapter2"/>
+              </spine>
+            </package>""",
+        )
+        book.writestr(
+            "OPS/text/chapter1.xhtml",
+            f"""<?xml version="1.0"?>
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+              <h1>Chapter One of {title}</h1>
+              <p>{chapter_one}</p>
+              <figure><img src="../images/shared.png" alt="Shared stress-test illustration"/>
+                <figcaption>One shared original image, retained independently of the source.</figcaption>
+              </figure>
+            </body></html>""",
+        )
+        book.writestr(
+            "OPS/text/chapter2.xhtml",
+            f"""<?xml version="1.0"?>
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+              <h1>Chapter Two of {title}</h1>
+              <p>{chapter_two}</p>
+              <figure><img src="../images/shared.png" alt="Shared stress-test illustration"/>
+                <figcaption>The same binary asset appears in another chapter.</figcaption>
+              </figure>
+            </body></html>""",
+        )
+        book.writestr("OPS/images/shared.png", PNG_BYTES)
+
+
+def storage_report(database_path: Path, source_bytes: int, elapsed_seconds: float) -> dict:
+    with sqlite3.connect(database_path) as connection:
+        connection.row_factory = sqlite3.Row
+        counts = {
+            "documents": connection.execute("SELECT COUNT(*) FROM documents").fetchone()[0],
+            "source_files": connection.execute("SELECT COUNT(*) FROM source_files").fetchone()[0],
+            "source_extractions": connection.execute("SELECT COUNT(*) FROM source_extractions").fetchone()[0],
+            "source_blocks": connection.execute("SELECT COUNT(*) FROM source_blocks").fetchone()[0],
+            "chunks": connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
+            "image_assets": connection.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0],
+            "image_occurrences": connection.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0],
+        }
+        byte_totals = {
+            "canonical_text_bytes": connection.execute(
+                "SELECT COALESCE(SUM(length(CAST(extracted_text AS BLOB))), 0) FROM documents"
+            ).fetchone()[0],
+            "structural_json_bytes": connection.execute(
+                "SELECT COALESCE(SUM(length(CAST(block_json AS BLOB))), 0) FROM source_blocks"
+            ).fetchone()[0],
+            "image_asset_bytes": connection.execute(
+                "SELECT COALESCE(SUM(byte_size), 0) FROM image_assets"
+            ).fetchone()[0],
+            "image_occurrence_context_bytes": connection.execute(
+                "SELECT COALESCE(SUM(length(CAST(context_text AS BLOB))), 0) FROM image_occurrences"
+            ).fetchone()[0],
+        }
+        try:
+            table_pages = [
+                dict(row)
+                for row in connection.execute(
+                    """
+                    SELECT name, SUM(pgsize) AS bytes
+                    FROM dbstat
+                    GROUP BY name
+                    ORDER BY bytes DESC
+                    """
+                )
+            ]
+        except sqlite3.OperationalError:
+            table_pages = None
+        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+        page_count = connection.execute("PRAGMA page_count").fetchone()[0]
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+        foreign_key_errors = connection.execute("PRAGMA foreign_key_check").fetchall()
+
+    main_bytes = database_path.stat().st_size if database_path.exists() else 0
+    wal_path = Path(f"{database_path}-wal")
+    shm_path = Path(f"{database_path}-shm")
+    wal_bytes = wal_path.stat().st_size if wal_path.exists() else 0
+    shm_bytes = shm_path.stat().st_size if shm_path.exists() else 0
+    return {
+        "source_epub_bytes": source_bytes,
+        "database_main_file_bytes": main_bytes,
+        "database_wal_bytes": wal_bytes,
+        "database_shm_bytes": shm_bytes,
+        "database_total_live_file_bytes": main_bytes + wal_bytes + shm_bytes,
+        "sqlite_page_size": page_size,
+        "sqlite_page_count": page_count,
+        "sqlite_integrity": integrity,
+        "foreign_key_errors": len(foreign_key_errors),
+        "import_and_recovery_elapsed_seconds": round(elapsed_seconds, 2),
+        **counts,
+        **byte_totals,
+        "largest_sqlite_objects_by_dbstat": table_pages[:12] if table_pages is not None else "dbstat unavailable",
+    }
+
+
+def run(document_count: int, work_dir: Path | None = None) -> dict:
+    if document_count < 1 or document_count > 5000:
+        raise ValueError("--documents must be between 1 and 5000")
+
+    temporary = None
+    if work_dir is None:
+        temporary = tempfile.TemporaryDirectory(prefix="lanternkb-storage-stress-")
+        root = Path(temporary.name)
+    else:
+        root = work_dir.resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        if any(root.iterdir()):
+            raise ValueError("--work-dir must be empty; refusing to reuse an existing directory.")
+
+    docs = root / "epubs"
+    docs.mkdir()
+    database_path = root / "storage-stress.sqlite3"
+    if database_path.exists():
+        raise FileExistsError(database_path)
+
+    old_database = kb.DATABASE_FILE
+    old_docs = kb.DOCS_DIR
+    old_cache = kb._cache_state
+    source_bytes = 0
+    started = time.monotonic()
+    try:
+        kb.DATABASE_FILE = database_path
+        kb.DOCS_DIR = docs
+        kb._cache_state = kb.CacheRuntimeState()
+        kb._shutdown_event.clear()
+        kb.initialise_database()
+
+        for number in range(document_count):
+            epub = docs / f"book-{number:04d}.epub"
+            write_epub(epub, number)
+            source_bytes += epub.stat().st_size
+
+        # First pass isolates extraction/storage from vector size and model speed.
+        with (
+            patch.object(kb, "_document_source_roots", return_value=(docs,)),
+            patch.object(kb, "EMBEDDING_INDEXING_ENABLED", False),
+            patch.object(kb, "FILE_STABILITY_CHECK_SECONDS", 0),
+        ):
+            imported = kb.import_documents()
+        if imported["failed_sources"] or imported["new_documents"] != document_count:
+            raise AssertionError(f"EPUB import did not complete cleanly: {imported}")
+
+        digest = structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest()
+        with kb.database() as db:
+            document_row = db.execute(
+                "SELECT id, extracted_text FROM documents WHERE filename = ?",
+                ("book-0000.epub",),
+            ).fetchone()
+            if document_row is None:
+                raise AssertionError("First synthetic EPUB was not persisted.")
+            document_id = int(document_row["id"])
+            if "Book 0000 chapter two paragraph 06" not in document_row["extracted_text"]:
+                raise AssertionError("Canonical EPUB text is incomplete.")
+            image_asset_count = db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0]
+            image_occurrence_count = db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0]
+            if image_asset_count != 1:
+                raise AssertionError(f"Expected one SHA-256-deduplicated image asset, got {image_asset_count}.")
+            if image_occurrence_count != document_count * 2:
+                raise AssertionError(
+                    f"Expected {document_count * 2} image occurrences, got {image_occurrence_count}."
+                )
+            source_record = db.execute(
+                """
+                SELECT storage_format_version
+                FROM source_extractions
+                WHERE source_path = ?
+                """,
+                (str((docs / "book-0000.epub").resolve()),),
+            ).fetchone()
+            if source_record is None or source_record["storage_format_version"] != 2:
+                raise AssertionError("New EPUB did not use compact structural storage.")
+            raw_text_payloads = [
+                json.loads(row["block_json"])
+                for row in db.execute(
+                    """
+                    SELECT block_json FROM source_blocks
+                    WHERE source_path = ? AND block_type = 'text'
+                    """,
+                    (str((docs / "book-0000.epub").resolve()),),
+                )
+            ]
+            if not raw_text_payloads or any("text" in item for item in raw_text_payloads):
+                raise AssertionError("A persisted text block still contains duplicate prose.")
+
+        # Remove every original EPUB. All following checks must rely on SQLite.
+        for epub in docs.glob("*.epub"):
+            epub.unlink()
+        if any(docs.iterdir()):
+            raise AssertionError("Synthetic source EPUBs were not fully removed.")
+
+        retained = kb.load_source_extraction(str((docs / "book-0000.epub").resolve()))
+        if retained is None:
+            raise AssertionError("Structural provenance disappeared with its EPUB source.")
+        retained_text = next(
+            item for item in retained["blocks"] if item["block_type"] == "text"
+        )["data"]["text"]
+        if "Book 0000 chapter one paragraph 01" not in retained_text:
+            raise AssertionError("Text block could not be reconstructed after source deletion.")
+
+        retained_asset = kb.load_image_asset(digest)
+        if retained_asset is None or retained_asset["data"] != PNG_BYTES:
+            raise AssertionError("Original embedded image bytes did not survive source deletion.")
+        with kb.database() as db:
+            if db.execute("SELECT COUNT(*) FROM image_occurrences").fetchone()[0] != document_count * 2:
+                raise AssertionError("Image occurrence provenance was lost after source deletion.")
+
+        # Second pass proves chunking can be rebuilt from canonical SQLite text,
+        # with every original EPUB absent. Embeddings are deterministic/fake.
+        test_vector = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+        with (
+            patch.object(kb, "_document_source_roots", return_value=(docs,)),
+            patch.object(kb, "EMBEDDING_INDEXING_ENABLED", True),
+            patch.object(kb, "EMBED_MODEL", "storage-stress-deterministic"),
+            patch.object(kb, "embed_text", return_value=test_vector),
+            patch.object(kb, "FILE_STABILITY_CHECK_SECONDS", 0),
+        ):
+            recovered = kb.import_documents()
+        if recovered["failed_sources"] or recovered["indexing_failures"]:
+            raise AssertionError(f"Chunk recovery failed after source deletion: {recovered}")
+        if recovered["backfilled_docs"] != document_count:
+            raise AssertionError(
+                f"Expected {document_count} documents to be indexed from SQLite, "
+                f"got {recovered['backfilled_docs']}."
+            )
+        with kb.database() as db:
+            chunk_count = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            if chunk_count < document_count:
+                raise AssertionError(f"Expected chunks for every document, got {chunk_count}.")
+
+        elapsed = time.monotonic() - started
+        report = storage_report(database_path, source_bytes, elapsed)
+        report["source_files_remaining"] = len(list(docs.glob("*.epub")))
+        report["source_deleted_text_and_images_retained"] = True
+        report["chunks_rebuilt_without_original_sources"] = chunk_count
+        report["test_result"] = "PASS"
+        return report
+    finally:
+        kb.DATABASE_FILE = old_database
+        kb.DOCS_DIR = old_docs
+        kb._cache_state = old_cache
+        kb._shutdown_event.clear()
+        if temporary is not None:
+            temporary.cleanup()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--documents", type=int, default=1000)
+    parser.add_argument("--work-dir", type=Path, default=None)
+    args = parser.parse_args()
+    print(json.dumps(run(args.documents, args.work_dir), indent=2))
+
+
+if __name__ == "__main__":
+    main()
