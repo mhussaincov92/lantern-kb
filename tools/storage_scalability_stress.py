@@ -224,6 +224,36 @@ def run(document_count: int, work_dir: Path | None = None) -> dict:
         if imported["failed_sources"] or imported["new_documents"] != document_count:
             raise AssertionError(f"EPUB import did not complete cleanly: {imported}")
 
+        # Estimate the old full-JSON structural representation from the
+        # compatibility loader before deleting sources. This is the equivalent
+        # legacy payload size for the same imported corpus, not a second DB.
+        legacy_structural_json_bytes = 0
+        with kb.database() as db:
+            source_paths = [
+                str(row["path"])
+                for row in db.execute("SELECT path FROM source_files ORDER BY path")
+            ]
+        for source_path in source_paths:
+            source_record = kb.load_source_extraction(source_path)
+            if source_record is None:
+                raise AssertionError("A source extraction vanished during storage comparison.")
+            for block in source_record["blocks"]:
+                legacy_payload = json.dumps(
+                    block["data"],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                legacy_structural_json_bytes += len(legacy_payload)
+
+        compact_structural_json_bytes = 0
+        with kb.database() as db:
+            compact_structural_json_bytes = int(
+                db.execute(
+                    "SELECT COALESCE(SUM(length(CAST(block_json AS BLOB))), 0) FROM source_blocks"
+                ).fetchone()[0]
+            )
+
         digest = structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest()
         with kb.database() as db:
             document_row = db.execute(
@@ -318,6 +348,16 @@ def run(document_count: int, work_dir: Path | None = None) -> dict:
 
         elapsed = time.monotonic() - started
         report = storage_report(database_path, source_bytes, elapsed)
+        report["legacy_equivalent_structural_json_bytes"] = legacy_structural_json_bytes
+        report["compact_structural_json_bytes_before_source_deletion"] = compact_structural_json_bytes
+        report["estimated_structural_json_bytes_saved"] = max(
+            0, legacy_structural_json_bytes - compact_structural_json_bytes
+        )
+        report["estimated_structural_json_reduction_percent"] = round(
+            max(0, legacy_structural_json_bytes - compact_structural_json_bytes)
+            * 100 / legacy_structural_json_bytes,
+            2,
+        ) if legacy_structural_json_bytes else 0.0
         report["source_files_remaining"] = len(list(docs.glob("*.epub")))
         report["source_deleted_text_and_images_retained"] = True
         report["chunks_rebuilt_without_original_sources"] = chunk_count
