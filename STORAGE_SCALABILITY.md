@@ -1,6 +1,6 @@
 # Storage efficiency and large-corpus scalability
 
-**Status:** Compact structural persistence and startup migration are implemented on branch `fix/storage-deduplicated-structure`, draft PR #4. CI run [#586](https://github.com/mhussaincov92/lantern-kb/actions/runs/53127813017) passed 532 Windows offline tests and the native Windows ARM64 one-file executable with bundled OCR smoke. The pull-request workflow skipped its provider pairwise matrix and x64 package job by design. This follow-up adds a read-only SQLite allocation/content report and a roughly 500 MiB source-corpus stress gate; validation of those additions is pending. The PR remains draft and unmerged. No implementation or diagnostic has touched the user's live database.
+**Status:** Compact structural persistence formats v2/v3, startup migration, and a read-only SQLite allocation/content report are implemented on branch `fix/storage-deduplicated-structure`, draft PR #4. The latest branch iteration adds canonical-range recovery for long image context text. CI run [#609](https://github.com/mhussaincov92/lantern-kb/actions/runs/53181188699) has passed the 1,000-EPUB source-loss/recovery test, the 32 MiB EPUB test with 768-dimensional vector and FTS recovery, all 9 provider pairwise cases, and the native Windows ARM64 one-file executable with bundled OCR smoke; its roughly 500 MiB EPUB run and final Windows regression suite were still in progress when the 20,000-document count test was added. An earlier large-byte run on the first reporter iteration generated 475.42 MiB of EPUB archives, used a 2,000,539,648-byte main SQLite file, and returned integrity `ok` with zero foreign-key errors, but the full suite then exposed four Windows cleanup errors in the reporter tests. Those tests have since been changed to close their SQLite connections. The new count workload has explicit file/database/disk ceilings and will be validated in the next automatic CI run. The PR remains draft and unmerged. No implementation or diagnostic has touched the user's live database.
 
 ## Implementation started
 
@@ -35,6 +35,20 @@ uv run python tools/storage_scalability_stress.py --documents 1000
 uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32 --skip-chunk-recovery
 uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 640 --skip-chunk-recovery --minimum-source-mib 450
 ```
+
+## High-count mixed-format ingestion stress
+
+The separate `tools/document_count_stress.py` workload exercises file-count pressure rather than large individual books. CI creates **20,000 unique documents** split evenly across TXT, Markdown, HTML, CSV, JSON, DOCX, PDF and EPUB. It then adds **1,000 byte-identical copies under different source paths** to check that duplicate source paths reuse canonical documents without losing source provenance. Three deliberately malformed EPUB/DOCX/PDF files are placed before a final valid document; the test checks that all three failures are isolated and that the later valid document still imports.
+
+The test imports in 1,000-file batches and checks resource limits after each batch. Its hard ceilings are 384 MiB of generated source files and 2,048 MiB for the SQLite main/WAL/SHM files combined. It also requires at least 4 GiB of free disk space to remain throughout the workload. The input count is hard-limited to 20,000 unique documents, duplicate paths to 4,000, and each generated text body to 64 KiB. No embeddings or OCR services are invoked in this count test; those are exercised separately by the 768-dimensional chunk/FTS recovery and OCR package tests.
+
+Run the CI workload manually only on a machine with ample disk space:
+
+```powershell
+uv run python tools/document_count_stress.py --documents 20000 --text-kib-per-document 8 --duplicate-sources 1000 --batch-size 1000 --max-source-mib 384 --max-database-mib 2048 --minimum-free-gib 4
+```
+
+The three stress dimensions are deliberately separate: 20,000 files for directory/import bookkeeping, about 500 MiB of EPUB archives for byte-volume and storage growth, and the smaller 1,000-book run for source deletion and SQLite-only recovery. This avoids multiplying document count and file size until the runner's disk is at risk.
 
 ## Read-only database storage report
 

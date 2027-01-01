@@ -73,6 +73,17 @@ uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-pe
 
 The large-corpus workload creates roughly 500 MiB of EPUB archives in a disposable temporary folder and checks that the actual generated source bytes exceed 450 MiB. It can use several gigabytes of temporary disk space. The runner measures first-import and unchanged-scan time separately and includes a read-only table/index storage breakdown. It does not claim a speed improvement by itself.
 
+## High-count mixed-format ingestion stress
+
+The Windows CI workload creates 20,000 unique small documents across TXT, Markdown, HTML, CSV, JSON, DOCX, PDF and EPUB, then registers 1,000 exact duplicate files under different paths. It also attempts three malformed archive/PDF inputs and confirms that a valid document after them still imports.
+
+```powershell
+uv run python -m unittest discover -s tests -p "test_document_count_stress.py" -v
+uv run python tools/document_count_stress.py --documents 20000 --text-kib-per-document 8 --duplicate-sources 1000 --batch-size 1000 --max-source-mib 384 --max-database-mib 2048 --minimum-free-gib 4
+```
+
+The runner imports in batches and checks the generated-source cap (384 MiB), combined SQLite main/WAL/SHM cap (2,048 MiB), and 4 GiB free-disk reserve after each batch. It hard-limits the workload to 20,000 unique documents and 4,000 duplicate paths. It uses a disposable database, does not create embeddings, and never touches the configured knowledge store. The high-count workload is intentionally separate from the roughly 500 MiB EPUB byte-volume run.
+
 ## Read-only SQLite storage report
 
 For a stopped database or a verified consistent copy, inspect storage without opening the database for writing:

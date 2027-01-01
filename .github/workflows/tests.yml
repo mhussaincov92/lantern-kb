@@ -55,6 +55,13 @@ jobs:
       - name: Stress-test 32 MiB of EPUBs through 768-D chunk and FTS recovery
         run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32
 
+      - name: Validate the 20,000-document stress harness limits
+        run: uv run python -m unittest discover -s tests -p "test_document_count_stress.py" -v
+
+      - name: Stress-test 20,000 mixed-format documents and duplicate source paths
+        timeout-minutes: 30
+        run: uv run python tools/document_count_stress.py --documents 20000 --text-kib-per-document 8 --duplicate-sources 1000 --batch-size 1000 --max-source-mib 384 --max-database-mib 2048 --minimum-free-gib 4
+
       - name: Stress-test a roughly 500 MiB EPUB source corpus
         timeout-minutes: 25
         run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 640 --skip-chunk-recovery --minimum-source-mib 450
