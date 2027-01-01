@@ -231,7 +231,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(stored["source_identity"], path.resolve().as_posix())
         self.assertEqual(stored["block_schema_version"], 1)
         self.assertEqual(stored["serializer_version"], 3)
-        self.assertEqual(stored["storage_format_version"], 2)
+        self.assertEqual(stored["storage_format_version"], 3)
         self.assertEqual([item["block_index"] for item in stored["blocks"]],
                          list(range(len(stored["blocks"]))))
         block_types = [item["block_type"] for item in stored["blocks"]]
@@ -409,7 +409,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             result = kb._run_startup_structural_compaction()
         self.assertEqual(result, (1, 0))
         restored = self.source_record(path)
-        self.assertEqual(restored["storage_format_version"], 2)
+        self.assertEqual(restored["storage_format_version"], 3)
         self.assertEqual(restored["document_id"], document_id)
         self.assertEqual(
             restored["blocks"],
