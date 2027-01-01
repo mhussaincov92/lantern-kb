@@ -243,6 +243,13 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 (stored["document_id"],),
             ).fetchone()
             canonical_text = document["extracted_text"]
+            initial_specs = kb.build_document_chunk_specs(
+                db, stored["document_id"], canonical_text
+            )
+            self.assertTrue(any(
+                spec.chunk_layout_version == kb.ROW_AWARE_CHUNK_LAYOUT_VERSION
+                for spec in initial_specs
+            ))
             raw_blocks = db.execute(
                 "SELECT block_type, block_json FROM source_blocks WHERE source_path = ? ORDER BY block_index",
                 (str(path.resolve()),),
@@ -291,6 +298,14 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(restored["warnings"], stored["warnings"])
         with kb.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+            rebuilt_specs = kb.build_document_chunk_specs(
+                db, stored["document_id"], canonical_text
+            )
+        self.assertTrue(any(
+            spec.chunk_layout_version == kb.ROW_AWARE_CHUNK_LAYOUT_VERSION
+            and "Animal" in spec.chunk_context
+            for spec in rebuilt_specs
+        ))
 
 
 
