@@ -40,6 +40,16 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 
 The nine-case provider pairwise matrix is run together by the full Python suite. GitHub Actions also executes each selected matrix case as a separate job before the packaged Windows job.
 
+## Storage scalability stress test
+
+Run the synthetic 1,000-EPUB storage/source-loss test on Windows:
+
+```powershell
+uv run python tools/storage_scalability_stress.py --documents 1000
+```
+
+The test creates a disposable SQLite database and 1,000 distinct EPUBs. Every EPUB references the same embedded PNG, so it checks SHA-256 image-asset deduplication while retaining each chapter occurrence. It imports with embeddings disabled to isolate extraction storage, deletes all generated EPUB files, then re-enables deterministic fake embeddings and checks that chunks can be built from canonical SQLite text alone. It reports source bytes, main/WAL/SHM bytes, page/table size where SQLite `dbstat` is available, structural JSON bytes, image bytes, integrity and foreign-key results. It uses no Ollama server and never touches a configured user database.
+
 ## Windows executable gates
 
 Source-mode unit tests do not certify the one-file executable. The Windows package workflow separately:
