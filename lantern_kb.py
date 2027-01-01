@@ -7587,17 +7587,51 @@ def _run_database_maintenance() -> dict:
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 db.commit()
             before_size = _file_size_or_zero(DATABASE_FILE)
-            db.execute("VACUUM")
-            after_size = _file_size_or_zero(DATABASE_FILE)
-            reclaimed = max(0, before_size - after_size)
-            result.update({"compacted": True, "reclaimed_bytes": reclaimed})
-            with _maintenance_state_lock:
-                _maintenance_state.last_compaction_at = _utc_now_iso()
-                _maintenance_state.last_compaction_reclaimed_bytes = reclaimed
-            log.info(
-                "SQLite compaction completed; reclaimed %.1f MiB.",
-                reclaimed / (1024 * 1024),
-            )
+            try:
+                filesystem_free_bytes = int(
+                    shutil.disk_usage(DATABASE_FILE.parent).free
+                )
+            except OSError as exc:
+                # If the filesystem free-space probe fails, keep the reusable
+                # SQLite pages and defer VACUUM rather than guess that there is
+                # enough room for its temporary database.
+                result.update({
+                    "compaction_reason": "filesystem_free_space_unavailable",
+                    "vacuum_required_free_bytes": (
+                        before_size * 2 + 64 * 1024 * 1024
+                    ),
+                })
+                log.warning(
+                    "SQLite VACUUM skipped because filesystem free space could not be checked (%s).",
+                    type(exc).__name__,
+                )
+            else:
+                # SQLite VACUUM may need temporary space approaching twice the
+                # current database size. Keep an additional 64 MiB safety margin.
+                required_free_bytes = before_size * 2 + 64 * 1024 * 1024
+                result.update({
+                    "filesystem_free_bytes": filesystem_free_bytes,
+                    "vacuum_required_free_bytes": required_free_bytes,
+                })
+                if filesystem_free_bytes < required_free_bytes:
+                    result["compaction_reason"] = "insufficient_filesystem_space"
+                    log.warning(
+                        "SQLite VACUUM skipped: free space %.1f MiB is below the %.1f MiB safety requirement.",
+                        filesystem_free_bytes / (1024 * 1024),
+                        required_free_bytes / (1024 * 1024),
+                    )
+                else:
+                    db.execute("VACUUM")
+                    after_size = _file_size_or_zero(DATABASE_FILE)
+                    reclaimed = max(0, before_size - after_size)
+                    result.update({"compacted": True, "reclaimed_bytes": reclaimed})
+                    with _maintenance_state_lock:
+                        _maintenance_state.last_compaction_at = _utc_now_iso()
+                        _maintenance_state.last_compaction_reclaimed_bytes = reclaimed
+                    log.info(
+                        "SQLite compaction completed; reclaimed %.1f MiB.",
+                        reclaimed / (1024 * 1024),
+                    )
         else:
             result["compaction_reason"] = "below_configured_free_space_threshold"
             log.debug(
