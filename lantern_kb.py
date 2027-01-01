@@ -2677,7 +2677,7 @@ def load_source_extraction(source_path: str | Path) -> dict | None:
         start = int(row["start_offset"])
         end = int(row["end_offset"])
         payload = json.loads(row["block_json"])
-        if payload.get("storage_format") == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+        if payload.get("storage_format") in SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS:
             if start < 0 or end <= start or end > len(canonical_text):
                 raise ValueError("Stored structural block offsets are outside canonical text.")
             canonical_range = canonical_text[start:end]
@@ -2708,8 +2708,14 @@ def load_source_extraction(source_path: str | Path) -> dict | None:
                     ensure_ascii=False,
                 ))
             else:
-                payload.pop("storage_format", None)
-                payload["type"] = "image"
+                image = structured_extraction.restore_compact_image(
+                    canonical_range,
+                    payload,
+                )
+                payload = json.loads(json.dumps(
+                    {"type": "image", **asdict(image)},
+                    ensure_ascii=False,
+                ))
         restored_blocks.append({
             "block_index": int(row["block_index"]),
             "block_type": row["block_type"],
@@ -3658,14 +3664,18 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
 
 
 
-STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION = 2
+STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION = 3
+SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS = frozenset({2, 3})
 STRUCTURAL_COMPACTION_MIN_FREE_BYTES = 64 * 1024 * 1024
 STRUCTURAL_COMPACTION_FREE_SPACE_MULTIPLIER = 2
 
 
 
-def _compact_structural_block_payload(block: structured_extraction.ExtractionBlock) -> dict:
-    """Build a source-block payload that does not duplicate canonical text."""
+def _compact_structural_block_payload(
+    block: structured_extraction.ExtractionBlock,
+    canonical_block: str = "",
+) -> dict:
+    """Build source-block metadata without repeating large canonical text."""
     if isinstance(block, structured_extraction.TextBlock):
         leading = block.text[:len(block.text) - len(block.text.lstrip())]
         trailing = block.text[len(block.text.rstrip()):]
@@ -3674,8 +3684,6 @@ def _compact_structural_block_payload(block: structured_extraction.ExtractionBlo
             "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
             "kind": block.kind,
             # Location is short provenance metadata, not the canonical prose.
-            # Keep it in JSON as well as the indexed column for consumers that
-            # inspect the raw durable block record (including OCR diagnostics).
             "location": block.location,
         }
         if leading:
@@ -3688,12 +3696,13 @@ def _compact_structural_block_payload(block: structured_extraction.ExtractionBlo
         payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
         return payload
     if isinstance(block, structured_extraction.ImageBlock):
-        # Image metadata stays self-contained for now. The binary is stored
-        # separately in image_assets and is not copied into this JSON payload.
+        # Long textual image metadata is stored once in canonical extracted
+        # text and restored from validated offsets. Fields which are not
+        # represented in the canonical block remain inline for full fidelity.
         return {
             "type": "image",
             "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
-            **asdict(block),
+            **structured_extraction.compact_image_metadata(block, canonical_block),
         }
     raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
 
@@ -3780,7 +3789,7 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
                 payload = json.loads(row["block_json"])
                 if not isinstance(payload, dict):
                     raise ValueError("block JSON is not an object")
-                if payload.get("storage_format") == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+                if payload.get("storage_format") in SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS:
                     continue
                 block_type = str(row["block_type"])
                 if block_type == "text":
@@ -3909,6 +3918,7 @@ def _store_structural_extraction(
     document_id: int,
     extraction: structured_extraction.ExtractionResult,
     block_spans: tuple[structured_extraction.SerializedBlockSpan, ...],
+    canonical_text: str,
     profile_fingerprint: str,
 ) -> None:
     """Replace one source's structural record atomically inside the import transaction."""
@@ -3959,7 +3969,8 @@ def _store_structural_extraction(
         else:  # pragma: no cover - ExtractionResult validates this union
             raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
 
-        payload = _compact_structural_block_payload(block)
+        canonical_block = canonical_text[int(span.start_offset):int(span.end_offset)]
+        payload = _compact_structural_block_payload(block, canonical_block)
         db.execute(
             """
             INSERT INTO source_blocks (
@@ -6419,6 +6430,7 @@ def import_documents(
                         document_id=document_id,
                         extraction=extraction,
                         block_spans=block_spans,
+                        canonical_text=extracted,
                         profile_fingerprint=profile_fingerprint,
                     )
                     # Replace occurrences for this canonical document
