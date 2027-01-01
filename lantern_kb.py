@@ -3571,9 +3571,8 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
     """
     sources = db.execute(
         """
-        SELECT se.source_path, se.document_id, d.extracted_text
+        SELECT se.source_path, se.document_id
         FROM source_extractions AS se
-        JOIN documents AS d ON d.id = se.document_id
         WHERE se.storage_format_version < ?
         ORDER BY se.source_path
         """,
@@ -3584,7 +3583,14 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
     for source in sources:
         raise_if_shutting_down()
         source_path = str(source["source_path"])
-        canonical_text = str(source["extracted_text"])
+        document_text = db.execute(
+            "SELECT extracted_text FROM documents WHERE id = ?",
+            (int(source["document_id"]),),
+        ).fetchone()
+        if document_text is None:
+            skipped += 1
+            continue
+        canonical_text = str(document_text["extracted_text"])
         rows = db.execute(
             """
             SELECT block_index, block_type, start_offset, end_offset,
