@@ -475,6 +475,10 @@ Invoke-RestMethod http://127.0.0.1:8080/health
 
 ## Important storage behaviour
 
+> **Large-database compaction:** SQLite may need temporary free disk space approaching twice the current database file size for `VACUUM`. LanternKB checks the database volume before starting this operation and defers it when the space requirement is not met. Compacting structural records can therefore make space reusable inside SQLite before the main file visibly shrinks.
+>
+
+
 - Health storage counters: `database_size_bytes` (also named `database_main_file_size_bytes`) is the main `.sqlite3` file only. `database_wal_size_bytes` and `database_shm_size_bytes` are separate sidecars; `database_total_size_bytes` sums all three and `database_storage_measured_at` timestamps the measurement.
 - Extracted text, embeddings and original image bytes are stored in SQLite. Chunk records use offsets into the canonical text, avoiding duplicated overlapping chunk text. **There is a separate known storage-efficiency issue:** current structural persistence also serializes full text/table block payloads into per-source `source_blocks.block_json`, duplicating content already present in canonical text. See [STORAGE_SCALABILITY.md](STORAGE_SCALABILITY.md) for the verified finding, image-storage caveat, measurement plan and proposed fix.
 - Row-aware table chunking is implemented and verified on `feature/native-pipeline-adapters` (Windows run #454). For table passages, `chunks.start_offset` and `end_offset` still identify one real, contiguous slice of the canonical `documents.extracted_text`; repeated table headers, captions, section/page provenance and merged-cell context are stored separately in `chunks.chunk_context`. The combined passage used by embeddings and keyword search is the context, followed by two newline characters, followed by that canonical source slice. Plain prose retains character-window chunking.
