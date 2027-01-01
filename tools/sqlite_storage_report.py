@@ -182,6 +182,85 @@ def inspect_database(database_path: Path, *, top: int = 20) -> dict[str, Any]:
                 ).fetchone()
                 largest_block_json = int(largest["largest"] or 0)
 
+        image_block_text_payload: dict[str, Any] | None = None
+        if "source_blocks" in tables_by_name:
+            block_columns = {
+                str(column["name"])
+                for column in connection.execute(
+                    'PRAGMA table_info("source_blocks")'
+                ).fetchall()
+            }
+            if {"block_type", "block_json"}.issubset(block_columns):
+                field_totals = {
+                    field: 0
+                    for field in ("alt_text", "caption", "ocr_text", "section", "context_text")
+                }
+                image_rows = 0
+                invalid_image_json_rows = 0
+                largest_context_bytes = 0
+                for image_row in connection.execute(
+                    "SELECT block_json FROM source_blocks WHERE block_type = 'image'"
+                ):
+                    image_rows += 1
+                    try:
+                        image_payload = json.loads(str(image_row["block_json"]))
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        invalid_image_json_rows += 1
+                        continue
+                    if not isinstance(image_payload, dict):
+                        invalid_image_json_rows += 1
+                        continue
+                    for field in field_totals:
+                        value = image_payload.get(field)
+                        if isinstance(value, str):
+                            value_bytes = len(value.encode("utf-8"))
+                            field_totals[field] += value_bytes
+                            if field == "context_text":
+                                largest_context_bytes = max(largest_context_bytes, value_bytes)
+                image_block_text_payload = {
+                    "image_block_rows": image_rows,
+                    "invalid_image_json_rows": invalid_image_json_rows,
+                    "inline_text_bytes_by_field": field_totals,
+                    "inline_text_bytes_total": sum(field_totals.values()),
+                    "largest_inline_context_text_bytes": largest_context_bytes,
+                }
+
+        chunk_embedding_storage: dict[str, Any] | None = None
+        if "chunks" in tables_by_name:
+            chunk_columns = {
+                str(column["name"])
+                for column in connection.execute(
+                    'PRAGMA table_info("chunks")'
+                ).fetchall()
+            }
+            if "embedding" in chunk_columns:
+                embedding_stats = connection.execute(
+                    """
+                    SELECT COUNT(*) AS row_count,
+                           COALESCE(SUM(length(embedding)), 0) AS total_bytes,
+                           MIN(length(embedding)) AS smallest_bytes,
+                           MAX(length(embedding)) AS largest_bytes,
+                           AVG(length(embedding)) AS average_bytes
+                    FROM chunks
+                    """
+                ).fetchone()
+                chunk_embedding_storage = {
+                    "row_count": int(embedding_stats["row_count"]),
+                    "total_bytes": int(embedding_stats["total_bytes"]),
+                    "smallest_bytes": (
+                        int(embedding_stats["smallest_bytes"])
+                        if embedding_stats["smallest_bytes"] is not None else None
+                    ),
+                    "largest_bytes": (
+                        int(embedding_stats["largest_bytes"])
+                        if embedding_stats["largest_bytes"] is not None else None
+                    ),
+                    "average_bytes": (
+                        float(embedding_stats["average_bytes"])
+                        if embedding_stats["average_bytes"] is not None else None
+                    ),
+                }
+
         page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
         page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
         freelist_count = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
@@ -245,6 +324,8 @@ def inspect_database(database_path: Path, *, top: int = 20) -> dict[str, Any]:
                 "source_block_json_bytes": _column_total(tables_by_name, "source_blocks", "block_json"),
                 "source_block_json_by_type": block_breakdown,
                 "largest_source_block_json_bytes": largest_block_json,
+                "image_block_text_payload": image_block_text_payload,
+                "chunk_embedding_storage": chunk_embedding_storage,
                 "unique_image_asset_blob_bytes": _column_total(tables_by_name, "image_assets", "data"),
                 "image_occurrence_context_text_bytes": _column_total(tables_by_name, "image_occurrences", "context_text"),
                 "chunk_embedding_blob_bytes": _column_total(tables_by_name, "chunks", "embedding"),
@@ -321,6 +402,32 @@ def format_report(report: dict[str, Any], *, top: int = 20) -> str:
             "  Largest individual block JSON: "
             + _format_bytes(report["key_payloads"]["largest_source_block_json_bytes"])
         )
+    image_text = report["key_payloads"].get("image_block_text_payload")
+    if image_text is not None:
+        lines.extend(["", "Inline text still stored in image-block JSON:"])
+        for field, byte_count in image_text["inline_text_bytes_by_field"].items():
+            lines.append(f"  {field}: {_format_bytes(int(byte_count))}")
+        lines.append(
+            "  Total inline image-block text: "
+            + _format_bytes(int(image_text["inline_text_bytes_total"]))
+        )
+        lines.append(
+            "  Largest inline image context: "
+            + _format_bytes(int(image_text["largest_inline_context_text_bytes"]))
+        )
+        if image_text["invalid_image_json_rows"]:
+            lines.append(
+                f"  Invalid image JSON rows: {image_text['invalid_image_json_rows']:,}"
+            )
+
+    embedding_text = report["key_payloads"].get("chunk_embedding_storage")
+    if embedding_text is not None:
+        lines.extend(["", "Stored chunk embeddings:"])
+        lines.append(f"  Rows: {embedding_text['row_count']:,}")
+        lines.append(f"  Total bytes: {_format_bytes(embedding_text['total_bytes'])}")
+        if embedding_text["average_bytes"] is not None:
+            lines.append(f"  Average bytes per vector: {_format_bytes(int(embedding_text['average_bytes']))}")
+
     lines.extend(["", "Largest SQLite objects:"])
     if report["dbstat_available"]:
         for item in report["largest_sqlite_objects"][:top]:
