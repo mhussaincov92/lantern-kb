@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+from contextlib import closing
 import sqlite3
 import sys
 import tempfile
@@ -111,7 +112,7 @@ def write_epub(path: Path, number: int) -> None:
 
 
 def storage_report(database_path: Path, source_bytes: int, elapsed_seconds: float) -> dict:
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection:
         connection.row_factory = sqlite3.Row
         counts = {
             "documents": connection.execute("SELECT COUNT(*) FROM documents").fetchone()[0],
