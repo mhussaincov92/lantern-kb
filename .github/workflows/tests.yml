@@ -19,10 +19,10 @@ on:
 
 # Native pipeline changes run the complete Windows, provider-matrix and
 # packaged-document gates on push so extraction work is verified in the
-# required one-file executable. Newer runs cancel superseded work.
+# required one-file executable. New runs do not cancel active work in this group.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
