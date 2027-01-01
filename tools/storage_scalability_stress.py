@@ -13,6 +13,7 @@ import argparse
 import base64
 import json
 import sqlite3
+import sys
 import tempfile
 import time
 import zipfile
@@ -20,6 +21,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 import lantern_kb as kb
 import structured_extraction
