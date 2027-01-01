@@ -65,6 +65,24 @@ The default upstream chat read timeout is **600 seconds**. Configure `timeouts.c
 
 `GET /v1/capabilities` returns a small service-specific capability document. It describes the core API and reports which optional extensions are enabled. This endpoint is safe to query even when optional image features are disabled. Clients should treat unknown extension names as unsupported and ignore extensions they do not need.
 
+### Authenticated document catalogue and reindex status
+
+The read-only document inventory is available through two generic endpoints when the proxy has client authentication configured:
+
+- `GET /v1/documents?limit=50&offset=0&q=report` — a bounded, paginated catalogue. The optional `q` filter searches the stored filename; `limit` is capped at 200 and the query is capped at 128 characters.
+- `GET /v1/documents/{document_id}` — source-level inspection, including source filename, format, size and timestamps, page spans, block types/locations, and extraction warning codes/severities.
+
+The catalogue reads from SQLite, not the original source folders. It therefore continues to describe indexed knowledge if a source file is moved, disconnected, or deleted. It is deliberately read-only: it does not delete, rename, repair, or re-import anything. It does not return absolute paths, document text, content hashes, raw extraction payloads, or warning message text.
+
+**Security:** the document catalogue is closed unless `LANTERN_KB_API_KEY` is configured. Without a configured key, the routes return 404. Once configured, the existing proxy middleware requires `Authorization: Bearer <key>`. This is intentional because a LAN listener without client authentication must not disclose document filenames or inventory. `GET /v1/capabilities` reports the catalogue as unavailable until the key is configured.
+
+### Live reindex progress
+
+- `GET /reindex/status` — reports the active phase, trigger, timestamps, scan totals, and source/document counters, plus a safe summary of the previous completed scan.
+- `/health` also reports the phase and numeric counters.
+
+The status response never includes source or document names, local paths, or document contents. It is safe to poll on an unauthenticated listener because it only exposes service-level progress counters. When a proxy key is configured, normal proxy authentication protects it as well. The existing `POST /reindex` route and its response remain unchanged.
+
 ### Optional content-addressed image API
 
 The generic asset extension provides three generic routes:

@@ -32,6 +32,7 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | PDF OCR selection, fallback, duplicate suppression and local runtime safety | `test_pdf_ocr.py`, `test_pdf_ocr_runtime.py`, `test_ocr_model_bundle.py` |
 | DOCX, HTML, EPUB, CSV, Markdown and PDF extraction | `test_structured_extraction.py`, `test_pdf_adapters.py` (includes benchmark-shaped 7x5 vector table), `test_document_ingestion.py`, `test_html_epub_ingestion.py`, `test_docx_archive_safety.py`, `test_pdf_safety.py`, `test_ingestion_baseline_characterization.py` |
 | Original image assets and occurrence provenance | `test_image_ingestion.py`, `test_generic_client_extensions.py` |
+| Authenticated document catalogue, metadata privacy and live reindex progress | `test_document_catalogue_and_reindex_progress.py` |
 | Configuration, migrations, process locking, safe listener defaults and startup warnings | `test_configuration.py`, `test_cache_generation.py` |
 | Scheduled scans, integrity checks and compaction | `test_automatic_maintenance.py` |
 | HTTP authentication, request bounds and stream lifecycle | `test_authentication.py`, `test_request_size_limit.py`, `test_http_streaming.py` |
@@ -39,6 +40,8 @@ uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 | Acer host acceptance probe | `test_acer_acceptance_probe.py` |
 
 The nine-case provider pairwise matrix is run together by the full Python suite. GitHub Actions also executes each selected matrix case as a separate job before the packaged Windows job.
+
+The document catalogue/progress suite uses a temporary SQLite database and a disposable source file. It verifies pagination/search bounds, source and extraction metadata, missing-document handling, private-path/content redaction, closure without a configured proxy key, Bearer authentication, and a live progress read while a reindex is paused inside source extraction. The tests do not access the Acer knowledge store.
 
 ## Windows executable gates
 

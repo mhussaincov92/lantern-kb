@@ -30,6 +30,12 @@ Actions run [#565](https://github.com/mhussaincov92/lantern-kb/actions/runs/5306
 
 The x64 and ARM64 executables passed their hosted package checks. Their SHA-256 values are recorded in the project roadmap. The generated files are CI smoke artifacts, not a published release. A fresh Acer/local-Ollama acceptance test remains required before replacing the earlier preview executable or publishing a release.
 
+## Development-branch addition — authenticated document catalogue and reindex progress
+
+The separate `feature/document-catalogue-reindex-progress` branch adds a read-only SQLite-backed document catalogue (`GET /v1/documents` and `GET /v1/documents/{document_id}`) and live reindex counters (`GET /reindex/status`). The catalogue exposes filenames and structural metadata only to clients that configure and present `LANTERN_KB_API_KEY`; it is closed with 404 when no proxy key is configured. The status endpoint reports phase and numeric counters only, never active filenames or local paths. The feature has no delete/rename API and does not alter the source-preservation rule.
+
+This is development-branch functionality, not an assertion that the existing 2.0.5 preview archives contain these endpoints. Its validation record will be added after the full source and Windows package gates pass.
+
 ## Required local embedding model
 
 With the default local Ollama embedding configuration, users must install `nomic-embed-text` into Ollama themselves before indexing documents or using semantic retrieval:
