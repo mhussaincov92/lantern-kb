@@ -2616,16 +2616,24 @@ def read_only_database() -> Iterator[sqlite3.Connection]:
 
 
 def load_source_extraction(source_path: str | Path) -> dict | None:
-    """Load a source's durable extraction record without reopening its file."""
+    """Load a source's durable extraction record without reopening its file.
+
+    Compact structural rows are rehydrated from the canonical document text.
+    This preserves the existing API shape while the database stores each text
+    value only once.
+    """
     path = str(source_path)
     with read_only_database() as db:
         metadata = db.execute(
             """
-            SELECT source_path, document_id, source_identity, source_sha256,
-                   extraction_profile, block_schema_version, serializer_version,
-                   page_spans_json, warnings_json, imported_at
-            FROM source_extractions
-            WHERE source_path = ?
+            SELECT se.source_path, se.document_id, se.source_identity,
+                   se.source_sha256, se.extraction_profile,
+                   se.block_schema_version, se.serializer_version,
+                   se.storage_format_version, se.page_spans_json,
+                   se.warnings_json, se.imported_at, d.extracted_text AS canonical_text
+            FROM source_extractions AS se
+            JOIN documents AS d ON d.id = se.document_id
+            WHERE se.source_path = ?
             """,
             (path,),
         ).fetchone()
@@ -2643,21 +2651,52 @@ def load_source_extraction(source_path: str | Path) -> dict | None:
         ).fetchall()
 
     result = dict(metadata)
+    canonical_text = result.pop("canonical_text")
     result["page_spans"] = json.loads(result.pop("page_spans_json"))
     result["warnings"] = json.loads(result.pop("warnings_json"))
-    result["blocks"] = [
-        {
+    restored_blocks = []
+    for row in blocks:
+        start = int(row["start_offset"])
+        end = int(row["end_offset"])
+        payload = json.loads(row["block_json"])
+        if payload.get("storage_format") == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+            if start < 0 or end <= start or end > len(canonical_text):
+                raise ValueError("Stored structural block offsets are outside canonical text.")
+            canonical_range = canonical_text[start:end]
+            section_path = json.loads(row["section_path_json"])
+            if row["block_type"] == "text":
+                leading = str(payload.pop("leading_whitespace", ""))
+                trailing = str(payload.pop("trailing_whitespace", ""))
+                payload.pop("storage_format", None)
+                payload.update({
+                    "type": "text",
+                    "text": leading + canonical_range + trailing,
+                    "page_number": row["page_number"],
+                    "location": row["location"],
+                    "section_path": section_path,
+                })
+            elif row["block_type"] == "table":
+                table = structured_extraction.restore_compact_table(
+                    canonical_range,
+                    payload,
+                    page_number=row["page_number"],
+                    section_path=tuple(section_path),
+                    location=str(row["location"] or ""),
+                )
+                payload = {"type": "table", **asdict(table)}
+            else:
+                payload.pop("storage_format", None)
+        restored_blocks.append({
             "block_index": int(row["block_index"]),
             "block_type": row["block_type"],
-            "start_offset": int(row["start_offset"]),
-            "end_offset": int(row["end_offset"]),
+            "start_offset": start,
+            "end_offset": end,
             "page_number": row["page_number"],
             "section_path": json.loads(row["section_path_json"]),
             "location": row["location"],
-            "data": json.loads(row["block_json"]),
-        }
-        for row in blocks
-    ]
+            "data": payload,
+        })
+    result["blocks"] = restored_blocks
     return result
 
 
@@ -2849,6 +2888,7 @@ def initialise_database() -> None:
                     extraction_profile   TEXT NOT NULL,
                     block_schema_version INTEGER NOT NULL,
                     serializer_version   INTEGER NOT NULL,
+                    storage_format_version INTEGER NOT NULL DEFAULT 1,
                     page_spans_json      TEXT NOT NULL DEFAULT '[]',
                     warnings_json        TEXT NOT NULL DEFAULT '[]',
                     imported_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2859,6 +2899,14 @@ def initialise_database() -> None:
                 )
                 """
             )
+            extraction_columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(source_extractions)")
+            }
+            if "storage_format_version" not in extraction_columns:
+                db.execute(
+                    "ALTER TABLE source_extractions ADD COLUMN "
+                    "storage_format_version INTEGER NOT NULL DEFAULT 1"
+                )
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS source_blocks (
@@ -2936,8 +2984,8 @@ def initialise_database() -> None:
 
             retrieval_index.initialise_schema(db)
             schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
-            if schema_version < 4:
-                db.execute("PRAGMA user_version = 4")
+            if schema_version < 5:
+                db.execute("PRAGMA user_version = 5")
             db.commit()
         except Exception:
             db.rollback()
@@ -3480,6 +3528,197 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+
+STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION = 2
+
+
+def _compact_structural_block_payload(block: structured_extraction.ExtractionBlock) -> dict:
+    """Build a source-block payload that does not duplicate canonical text."""
+    if isinstance(block, structured_extraction.TextBlock):
+        leading = block.text[:len(block.text) - len(block.text.lstrip())]
+        trailing = block.text[len(block.text.rstrip()):]
+        payload: dict[str, object] = {
+            "type": "text",
+            "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+            "kind": block.kind,
+        }
+        if leading:
+            payload["leading_whitespace"] = leading
+        if trailing:
+            payload["trailing_whitespace"] = trailing
+        return payload
+    if isinstance(block, structured_extraction.TableBlock):
+        payload = structured_extraction.compact_table_metadata(block)
+        payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
+        return payload
+    if isinstance(block, structured_extraction.ImageBlock):
+        # Image metadata stays self-contained for now. The binary is stored
+        # separately in image_assets and is not copied into this JSON payload.
+        return {
+            "type": "image",
+            "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+            **asdict(block),
+        }
+    raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
+
+
+def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int]:
+    """Compact old block JSON from canonical text, one source per transaction.
+
+    This migration never reopens source files. A source's canonical document
+    text and image BLOBs remain untouched. If any block cannot be validated
+    against its canonical range, that source is left entirely in legacy form.
+    """
+    sources = db.execute(
+        """
+        SELECT se.source_path, se.document_id, d.extracted_text
+        FROM source_extractions AS se
+        JOIN documents AS d ON d.id = se.document_id
+        WHERE se.storage_format_version < ?
+        ORDER BY se.source_path
+        """,
+        (STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,),
+    ).fetchall()
+    compacted = 0
+    skipped = 0
+    for source in sources:
+        raise_if_shutting_down()
+        source_path = str(source["source_path"])
+        canonical_text = str(source["extracted_text"])
+        rows = db.execute(
+            """
+            SELECT block_index, block_type, start_offset, end_offset,
+                   page_number, section_path_json, location, block_json
+            FROM source_blocks
+            WHERE source_path = ?
+            ORDER BY block_index
+            """,
+            (source_path,),
+        ).fetchall()
+        updates: list[tuple[str, str, int]] = []
+        valid = True
+        try:
+            for row in rows:
+                start = int(row["start_offset"])
+                end = int(row["end_offset"])
+                if start < 0 or end <= start or end > len(canonical_text):
+                    raise ValueError("block offsets are outside canonical text")
+                canonical_range = canonical_text[start:end]
+                payload = json.loads(row["block_json"])
+                if not isinstance(payload, dict):
+                    raise ValueError("block JSON is not an object")
+                if payload.get("storage_format") == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+                    continue
+                block_type = str(row["block_type"])
+                if block_type == "text":
+                    original_text = payload.get("text")
+                    if not isinstance(original_text, str) or original_text.strip() != canonical_range:
+                        raise ValueError("legacy text block does not match its canonical range")
+                    compacted_payload = {
+                        "type": "text",
+                        "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+                        "kind": str(payload.get("kind", "paragraph")),
+                    }
+                    leading = original_text[:len(original_text) - len(original_text.lstrip())]
+                    trailing = original_text[len(original_text.rstrip()):]
+                    if leading:
+                        compacted_payload["leading_whitespace"] = leading
+                    if trailing:
+                        compacted_payload["trailing_whitespace"] = trailing
+                elif block_type == "table":
+                    original = dict(payload)
+                    original.pop("type", None)
+                    original.pop("storage_format", None)
+                    table = structured_extraction.TableBlock(**original)
+                    table_match = re.match(r"^\[TABLE\s+(\d+):", canonical_range)
+                    if table_match is None:
+                        raise ValueError("legacy table marker is missing")
+                    serialized = structured_extraction.serialize_table_for_chunking(
+                        table, int(table_match.group(1))
+                    )[0]
+                    if serialized != canonical_range:
+                        raise ValueError("legacy table does not match its canonical range")
+                    compacted_payload = structured_extraction.compact_table_metadata(table)
+                    compacted_payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
+                    compacted_payload["type"] = "table"
+                    restored = structured_extraction.restore_compact_table(
+                        canonical_range,
+                        compacted_payload,
+                        page_number=row["page_number"],
+                        section_path=tuple(json.loads(row["section_path_json"] or "[]")),
+                        location=str(row["location"] or ""),
+                    )
+                    if structured_extraction.serialize_table_for_chunking(
+                        restored, int(table_match.group(1))
+                    )[0] != canonical_range:
+                        raise ValueError("compacted table did not round-trip to canonical text")
+                elif block_type == "image":
+                    compacted_payload = {
+                        "type": "image",
+                        "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+                        **payload,
+                    }
+                else:
+                    raise ValueError("unknown structural block type")
+                updates.append((
+                    json.dumps(
+                        compacted_payload,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    source_path,
+                    int(row["block_index"]),
+                ))
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError, OverflowError) as exc:
+            valid = False
+            log.warning(
+                "Kept legacy structural metadata for source %s; compaction validation failed (%s).",
+                Path(source_path).name,
+                type(exc).__name__,
+            )
+
+        if not valid:
+            skipped += 1
+            continue
+
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.executemany(
+                """
+                UPDATE source_blocks SET block_json = ?
+                WHERE source_path = ? AND block_index = ?
+                """,
+                updates,
+            )
+            db.execute(
+                """
+                UPDATE source_extractions SET storage_format_version = ?
+                WHERE source_path = ?
+                """,
+                (STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION, source_path),
+            )
+            db.commit()
+            compacted += 1
+        except Exception:
+            db.rollback()
+            raise
+
+        if compacted % 25 == 0:
+            try:
+                db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.DatabaseError:
+                log.debug("WAL checkpoint deferred during structural compaction.", exc_info=True)
+
+    if compacted or skipped:
+        log.info(
+            "Structural storage compaction finished: %d source records compacted, %d left unchanged.",
+            compacted,
+            skipped,
+        )
+    return compacted, skipped
+
+
 def _store_structural_extraction(
     db: sqlite3.Connection,
     *,
@@ -3502,9 +3741,9 @@ def _store_structural_extraction(
         INSERT INTO source_extractions (
             source_path, document_id, source_identity, source_sha256,
             extraction_profile, block_schema_version, serializer_version,
-            page_spans_json, warnings_json
+            storage_format_version, page_spans_json, warnings_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             source_path,
@@ -3514,6 +3753,7 @@ def _store_structural_extraction(
             profile_fingerprint,
             int(extraction.block_schema_version),
             int(extraction.serializer_version),
+            STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
             json.dumps(
                 [asdict(span) for span in extraction.page_spans],
                 ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -3536,7 +3776,7 @@ def _store_structural_extraction(
         else:  # pragma: no cover - ExtractionResult validates this union
             raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
 
-        payload = {"type": block_type, **asdict(block)}
+        payload = _compact_structural_block_payload(block)
         db.execute(
             """
             INSERT INTO source_blocks (
@@ -4162,9 +4402,20 @@ def _source_table_chunk_descriptors(
             payload = json.loads(row["block_json"])
             if not isinstance(payload, dict):
                 raise ValueError("Stored table block must be a JSON object.")
-            payload.pop("type", None)
-            table = structured_extraction.TableBlock(**payload)
             table_number_match = re.match(r"^\[TABLE\s+(\d+):", canonical_block)
+            if payload.get("storage_format") == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+                if table_number_match is None:
+                    raise ValueError("Canonical table marker is missing.")
+                table = structured_extraction.restore_compact_table(
+                    canonical_block,
+                    payload,
+                    page_number=row["page_number"],
+                    section_path=tuple(section_path),
+                    location=location,
+                )
+            else:
+                payload.pop("type", None)
+                table = structured_extraction.TableBlock(**payload)
             if table_number_match is None:
                 raise ValueError("Canonical table marker is missing.")
             serialized, prefix, row_spans, suffix = (
@@ -5834,6 +6085,9 @@ def import_documents(
 
     db = connect_db(read_only=False)
     try:
+        # Compact legacy structural JSON from canonical SQLite text. This works
+        # even when original EPUB/PDF/DOCX source files have disappeared.
+        _compact_legacy_structural_records(db)
         for path, source_root in discovered_sources:
             raise_if_shutting_down()
             if str(path) in unstable_source_paths:
