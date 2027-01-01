@@ -293,6 +293,33 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
 
 
+
+    def test_database_health_metrics_distinguish_main_file_from_sidecars(self):
+        main_path = kb.DATABASE_FILE
+        wal_path = Path(f"{main_path}-wal")
+        shm_path = Path(f"{main_path}-shm")
+        sizes = {
+            main_path: 11_000_000_000,
+            wal_path: 250_000_000,
+            shm_path: 65_536,
+        }
+
+        def fake_size(path):
+            return sizes.get(Path(path), 0)
+
+        with patch.object(kb, "_file_size_or_zero", side_effect=fake_size):
+            metrics = kb._database_storage_metrics()
+
+        self.assertEqual(metrics["database_size_bytes"], 11_000_000_000)
+        self.assertEqual(metrics["database_main_file_size_bytes"], 11_000_000_000)
+        self.assertEqual(metrics["database_wal_size_bytes"], 250_000_000)
+        self.assertEqual(metrics["database_shm_size_bytes"], 65_536)
+        self.assertEqual(
+            metrics["database_total_size_bytes"],
+            11_250_065_536,
+        )
+        self.assertTrue(metrics["database_storage_measured_at"].endswith("+00:00"))
+
     def test_legacy_full_text_blocks_compact_after_source_disappears(self):
         path = self.docs / "legacy-source.md"
         source = (
