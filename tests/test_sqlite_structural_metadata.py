@@ -261,7 +261,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                     "SELECT storage_format_version FROM source_extractions WHERE source_path = ?",
                     (str(path.resolve()),),
                 ).fetchone()[0],
-                2,
+                3,
             )
 
         # Stored structure must not carry another copy of full prose or table
@@ -269,7 +269,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         # documents.extracted_text below.
         for raw_block in raw_blocks:
             payload = json.loads(raw_block["block_json"])
-            self.assertEqual(payload["storage_format"], 2)
+            self.assertEqual(payload["storage_format"], 3)
             if raw_block["block_type"] == "text":
                 self.assertNotIn("text", payload)
             elif raw_block["block_type"] == "table":
@@ -444,7 +444,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 )
             ]
         self.assertTrue(stored_payloads)
-        self.assertTrue(all(item["storage_format"] == 2 for item in stored_payloads))
+        self.assertTrue(all(item["storage_format"] == 3 for item in stored_payloads))
         self.assertFalse(any("text" in item for item in stored_payloads if item["type"] == "text"))
         self.assertFalse(any("rows" in item for item in stored_payloads if item["type"] == "table"))
 
