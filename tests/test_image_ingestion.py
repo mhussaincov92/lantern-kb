@@ -24,7 +24,7 @@ PNG_BYTES = base64.b64decode(
 )
 
 
-def write_epub(path: Path, *, include_images: bool = True) -> None:
+def write_epub(path: Path, *, include_images: bool = True, context_text: str = "") -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as book:
         book.writestr(
             "META-INF/container.xml",
@@ -59,7 +59,7 @@ def write_epub(path: Path, *, include_images: bool = True) -> None:
             "OPS/text/chapter1.xhtml",
             f"""<html xmlns="http://www.w3.org/1999/xhtml"><body>
             <h1>The Heart</h1>
-            <p>The heart moves blood through the circulatory system.</p>
+            <p>The heart moves blood through the circulatory system. {context_text}</p>
             {chapter_one_image}
             </body></html>""",
         )
@@ -463,6 +463,120 @@ class DurableImageIngestionTests(unittest.TestCase):
             if item["block_type"] == "image"
         ]
         self.assertEqual(len(retained_image_blocks), 2)
+
+    def test_epub_image_context_is_compacted_and_migrates_from_v2_after_source_loss(self):
+        path = self.docs / "long-context.epub"
+        long_context = "The surrounding source paragraph remains complete. " * 40
+        write_epub(path, context_text=long_context)
+        source_path = str(path.resolve())
+
+        with self.import_offline():
+            imported = kb.import_documents()
+
+        self.assertEqual(imported["failed_sources"], 0)
+        self.assertEqual(imported["new_image_occurrences"], 2)
+        original = kb.load_source_extraction(source_path)
+        self.assertIsNotNone(original)
+        image_blocks = [
+            item for item in original["blocks"]
+            if item["block_type"] == "image"
+        ]
+        self.assertEqual(len(image_blocks), 2)
+        self.assertIn(long_context[:120], image_blocks[0]["data"]["context_text"])
+
+        # New v3 records must not repeat long context in source_blocks JSON.
+        with kb.database() as db:
+            raw_rows = db.execute(
+                """
+                SELECT block_index, block_json FROM source_blocks
+                WHERE source_path = ? AND block_type = 'image'
+                ORDER BY block_index
+                """,
+                (source_path,),
+            ).fetchall()
+            self.assertEqual(len(raw_rows), 2)
+            for row in raw_rows:
+                payload = json.loads(row["block_json"])
+                self.assertEqual(payload["storage_format"], 3)
+                self.assertNotIn("context_text", payload)
+                self.assertIn("context_text_range", payload)
+
+                # Recreate a v2 on-disk image record for the migration test.
+                expanded = next(
+                    item["data"] for item in image_blocks
+                    if item["block_index"] == row["block_index"]
+                )
+                v2_payload = {
+                    key: value for key, value in expanded.items()
+                    if key != "type"
+                }
+                v2_payload.update({"type": "image", "storage_format": 2})
+                db.execute(
+                    """
+                    UPDATE source_blocks SET block_json = ?
+                    WHERE source_path = ? AND block_index = ?
+                    """,
+                    (
+                        json.dumps(v2_payload, ensure_ascii=False),
+                        source_path,
+                        row["block_index"],
+                    ),
+                )
+            db.execute(
+                "UPDATE source_extractions SET storage_format_version = 2 WHERE source_path = ?",
+                (source_path,),
+            )
+
+        path.unlink()
+        # Upgrade must use only canonical SQLite text; it may not reopen EPUBs.
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=2_000_000_000,
+                used=0,
+                free=2_000_000_000,
+            ),
+        ):
+            compacted = kb._run_startup_structural_compaction()
+
+        self.assertEqual(compacted, (1, 0))
+        restored = kb.load_source_extraction(source_path)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored["storage_format_version"], 3)
+        restored_images = [
+            item for item in restored["blocks"]
+            if item["block_type"] == "image"
+        ]
+        self.assertEqual(
+            [item["data"] for item in restored_images],
+            [item["data"] for item in image_blocks],
+        )
+        for item in restored_images:
+            self.assertIn(long_context[:120], item["data"]["context_text"])
+
+        with kb.database() as db:
+            stored = db.execute(
+                """
+                SELECT block_json FROM source_blocks
+                WHERE source_path = ? AND block_type = 'image'
+                ORDER BY block_index
+                """,
+                (source_path,),
+            ).fetchall()
+            for row in stored:
+                payload = json.loads(row["block_json"])
+                self.assertEqual(payload["storage_format"], 3)
+                self.assertNotIn("context_text", payload)
+                self.assertIn("context_text_range", payload)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 1)
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM image_occurrences WHERE source_path = ?",
+                    (source_path,),
+                ).fetchone()[0],
+                2,
+            )
 
     def test_reimport_without_embedded_image_preserves_previous_version_asset_links(self):
         path = self.docs / "changing-book.epub"
