@@ -6250,9 +6250,16 @@ def import_documents(
                         block_spans=block_spans,
                         profile_fingerprint=profile_fingerprint,
                     )
+                    # Replace occurrences for this canonical document
+                    # version only. If a source file changes, its previous
+                    # document and image references remain available as
+                    # historical imported knowledge.
                     db.execute(
-                        "DELETE FROM image_occurrences WHERE source_path = ?",
-                        (source_path,),
+                        """
+                        DELETE FROM image_occurrences
+                        WHERE source_path = ? AND document_id = ?
+                        """,
+                        (source_path, document_id),
                     )
                     stored_assets, stored_occurrences = _store_image_extraction(
                         db,
