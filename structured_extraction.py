@@ -557,9 +557,9 @@ def compact_table_metadata(table: TableBlock) -> dict[str, object]:
             list(table.layout_page_size) if table.layout_page_size is not None else None
         ),
     }
-    if not headers_use_serialized_row:
+    if not headers_use_serialized_row and table.headers:
         payload["headers"] = list(table.headers)
-    if not header_rows_use_serialized:
+    if not header_rows_use_serialized and table.header_rows:
         payload["header_rows"] = [list(row) for row in table.header_rows]
     # Captions are already in canonical text. Preserve an unusual original
     # leading/trailing whitespace form only when stripping would change it.
