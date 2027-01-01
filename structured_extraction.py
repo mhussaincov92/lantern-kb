@@ -750,7 +750,7 @@ def _image_field_span(
     trimmed = value.strip()
     if not trimmed:
         return None
-    marker = "\\n" + prefix
+    marker = "\n" + prefix
     marker_start = canonical_block.find(marker)
     if marker_start < 0:
         if not canonical_block.startswith(prefix):
