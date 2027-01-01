@@ -24,7 +24,7 @@ PNG_BYTES = base64.b64decode(
 )
 
 
-def write_epub(path: Path) -> None:
+def write_epub(path: Path, *, include_images: bool = True) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as book:
         book.writestr(
             "META-INF/container.xml",
@@ -45,25 +45,34 @@ def write_epub(path: Path) -> None:
             <spine><itemref idref="chapter1"/><itemref idref="chapter2"/></spine>
             </package>""",
         )
+        chapter_one_image = (
+            """<figure><img src="../images/heart.png" alt="Heart diagram"/>
+            <figcaption>Four chambers of the human heart.</figcaption></figure>"""
+            if include_images else ""
+        )
+        chapter_two_image = (
+            """<figure><img src="../images/heart.png" alt="Heart diagram"/>
+            <figcaption>The same heart illustration is reused here.</figcaption></figure>"""
+            if include_images else ""
+        )
         book.writestr(
             "OPS/text/chapter1.xhtml",
-            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            f"""<html xmlns="http://www.w3.org/1999/xhtml"><body>
             <h1>The Heart</h1>
             <p>The heart moves blood through the circulatory system.</p>
-            <figure><img src="../images/heart.png" alt="Heart diagram"/>
-            <figcaption>Four chambers of the human heart.</figcaption></figure>
+            {chapter_one_image}
             </body></html>""",
         )
         book.writestr(
             "OPS/text/chapter2.xhtml",
-            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            f"""<html xmlns="http://www.w3.org/1999/xhtml"><body>
             <h1>Blood Flow</h1>
             <p>Blood enters the right atrium before reaching the ventricle.</p>
-            <figure><img src="../images/heart.png" alt="Heart diagram"/>
-            <figcaption>The same heart illustration is reused here.</figcaption></figure>
+            {chapter_two_image}
             </body></html>""",
         )
-        book.writestr("OPS/images/heart.png", PNG_BYTES)
+        if include_images:
+            book.writestr("OPS/images/heart.png", PNG_BYTES)
 
 
 class DurableImageIngestionTests(unittest.TestCase):
@@ -454,6 +463,51 @@ class DurableImageIngestionTests(unittest.TestCase):
             if item["block_type"] == "image"
         ]
         self.assertEqual(len(retained_image_blocks), 2)
+
+    def test_reimport_without_embedded_image_preserves_previous_version_asset_links(self):
+        path = self.docs / "changing-book.epub"
+        write_epub(path)
+        asset_hash = hashlib.sha256(PNG_BYTES).hexdigest()
+
+        with self.import_offline():
+            first_import = kb.import_documents()
+        self.assertEqual(first_import["new_documents"], 1)
+
+        with kb.database() as db:
+            original_document_id = int(
+                db.execute(
+                    "SELECT document_id FROM source_files WHERE path = ?",
+                    (str(path.resolve()),),
+                ).fetchone()["document_id"]
+            )
+        original_occurrences = kb.list_document_image_occurrences(original_document_id)
+        self.assertEqual(len(original_occurrences), 2)
+        self.assertEqual({item["content_hash"] for item in original_occurrences}, {asset_hash})
+
+        # The same path is replaced by a revised EPUB which no longer embeds
+        # the illustration. Its previous imported document remains historical
+        # knowledge, including the original image BLOB and occurrence links.
+        write_epub(path, include_images=False)
+        with self.import_offline():
+            second_import = kb.import_documents(force=True)
+        self.assertEqual(second_import["failed_sources"], 0)
+
+        with kb.database() as db:
+            revised_document_id = int(
+                db.execute(
+                    "SELECT document_id FROM source_files WHERE path = ?",
+                    (str(path.resolve()),),
+                ).fetchone()["document_id"]
+            )
+        self.assertNotEqual(original_document_id, revised_document_id)
+        self.assertEqual(
+            kb.list_document_image_occurrences(original_document_id),
+            original_occurrences,
+        )
+        self.assertEqual(kb.list_document_image_occurrences(revised_document_id), [])
+        retained_asset = kb.load_image_asset(asset_hash)
+        self.assertIsNotNone(retained_asset)
+        self.assertEqual(retained_asset["data"], PNG_BYTES)
 
     def test_online_sqlite_backup_preserves_image_blobs_and_occurrence_links(self):
         path = self.docs / "backup-book.epub"
