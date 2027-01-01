@@ -1,27 +1,14 @@
 name: LanternKB tests
 
 on:
-  push:
-    branches:
-      - main
-      - feature/native-pipeline-adapters
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - "*.md"
-      - "**/*.md"
   workflow_dispatch:
 
-# Native pipeline changes run the complete Windows, provider-matrix and
-# packaged-document gates on push so extraction work is verified in the
-# required one-file executable. Newer runs cancel superseded work.
+# Full validation is deliberately manual. Use this workflow for deliberate
+# release-candidate and major integration checks, not for every commit.
+# New runs do not cancel active work in this group.
 concurrency:
   group: lanternkb-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -48,6 +35,23 @@ jobs:
       - name: Run focused SQLite structural metadata tests
         run: uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v
 
+      - name: Stress-test 1,000 EPUB imports and source-loss recovery
+        run: uv run python tools/storage_scalability_stress.py --documents 1000
+
+      - name: Stress-test 32 MiB of EPUBs through 768-D chunk and FTS recovery
+        run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 32
+
+      - name: Validate the 20,000-document stress harness limits
+        run: uv run python -m unittest discover -s tests -p "test_document_count_stress.py" -v
+
+      - name: Stress-test 20,000 mixed-format documents and duplicate source paths
+        timeout-minutes: 30
+        run: uv run python tools/document_count_stress.py --documents 20000 --text-kib-per-document 8 --duplicate-sources 1000 --batch-size 1000 --max-source-mib 384 --max-database-mib 2048 --minimum-free-gib 4
+
+      - name: Stress-test a roughly 700 MiB EPUB source corpus
+        timeout-minutes: 40
+        run: uv run python tools/storage_scalability_stress.py --documents 1000 --text-kib-per-document 960 --skip-chunk-recovery --minimum-source-mib 650
+
       - name: Run focused row-aware chunking tests
         run: uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 
@@ -72,7 +76,7 @@ jobs:
 
 
   provider-combination-matrix:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || (github.event_name == 'pull_request' && github.base_ref == 'feature/native-pipeline-adapters') || github.event_name == 'workflow_dispatch'
     name: Provider pairwise (${{ matrix.case_id }})
     runs-on: ubuntu-latest
     strategy:
@@ -171,7 +175,7 @@ jobs:
 
   windows-package-build:
     name: Windows PyInstaller package smoke build
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-pipeline-adapters' || (github.event_name == 'pull_request' && github.base_ref == 'feature/native-pipeline-adapters') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     needs: [windows-tests, provider-combination-matrix]
     steps:

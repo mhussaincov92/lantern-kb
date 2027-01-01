@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import io
+import json
 import sqlite3
 from contextlib import closing
 import tempfile
@@ -24,7 +25,7 @@ PNG_BYTES = base64.b64decode(
 )
 
 
-def write_epub(path: Path) -> None:
+def write_epub(path: Path, *, include_images: bool = True, context_text: str = "") -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as book:
         book.writestr(
             "META-INF/container.xml",
@@ -45,25 +46,34 @@ def write_epub(path: Path) -> None:
             <spine><itemref idref="chapter1"/><itemref idref="chapter2"/></spine>
             </package>""",
         )
+        chapter_one_image = (
+            """<figure><img src="../images/heart.png" alt="Heart diagram"/>
+            <figcaption>Four chambers of the human heart.</figcaption></figure>"""
+            if include_images else ""
+        )
+        chapter_two_image = (
+            """<figure><img src="../images/heart.png" alt="Heart diagram"/>
+            <figcaption>The same heart illustration is reused here.</figcaption></figure>"""
+            if include_images else ""
+        )
         book.writestr(
             "OPS/text/chapter1.xhtml",
-            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            f"""<html xmlns="http://www.w3.org/1999/xhtml"><body>
             <h1>The Heart</h1>
-            <p>The heart moves blood through the circulatory system.</p>
-            <figure><img src="../images/heart.png" alt="Heart diagram"/>
-            <figcaption>Four chambers of the human heart.</figcaption></figure>
+            <p>The heart moves blood through the circulatory system. {context_text}</p>
+            {chapter_one_image}
             </body></html>""",
         )
         book.writestr(
             "OPS/text/chapter2.xhtml",
-            """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+            f"""<html xmlns="http://www.w3.org/1999/xhtml"><body>
             <h1>Blood Flow</h1>
             <p>Blood enters the right atrium before reaching the ventricle.</p>
-            <figure><img src="../images/heart.png" alt="Heart diagram"/>
-            <figcaption>The same heart illustration is reused here.</figcaption></figure>
+            {chapter_two_image}
             </body></html>""",
         )
-        book.writestr("OPS/images/heart.png", PNG_BYTES)
+        if include_images:
+            book.writestr("OPS/images/heart.png", PNG_BYTES)
 
 
 class DurableImageIngestionTests(unittest.TestCase):
@@ -441,6 +451,399 @@ class DurableImageIngestionTests(unittest.TestCase):
             kb.load_image_asset(structured_extraction.hashlib.sha256(PNG_BYTES).hexdigest())["data"],
             PNG_BYTES,
         )
+        retained_structure = kb.load_source_extraction(str(path.resolve()))
+        self.assertIsNotNone(retained_structure)
+        retained_prose = [
+            item["data"]["text"]
+            for item in retained_structure["blocks"]
+            if item["block_type"] == "text"
+        ]
+        self.assertTrue(any("heart moves blood" in text for text in retained_prose))
+        retained_image_blocks = [
+            item for item in retained_structure["blocks"]
+            if item["block_type"] == "image"
+        ]
+        self.assertEqual(len(retained_image_blocks), 2)
+
+    def test_epub_image_context_is_compacted_and_migrates_from_v2_after_source_loss(self):
+        path = self.docs / "long-context.epub"
+        long_context = "The surrounding source paragraph remains complete. " * 40
+        write_epub(path, context_text=long_context)
+        source_path = str(path.resolve())
+
+        with self.import_offline():
+            imported = kb.import_documents()
+
+        self.assertEqual(imported["failed_sources"], 0)
+        self.assertEqual(imported["new_image_occurrences"], 2)
+        original = kb.load_source_extraction(source_path)
+        self.assertIsNotNone(original)
+        image_blocks = [
+            item for item in original["blocks"]
+            if item["block_type"] == "image"
+        ]
+        self.assertEqual(len(image_blocks), 2)
+        self.assertIn(long_context[:120], image_blocks[0]["data"]["context_text"])
+
+        # New v3 records must not repeat long context in source_blocks JSON.
+        with kb.database() as db:
+            raw_rows = db.execute(
+                """
+                SELECT block_index, block_json FROM source_blocks
+                WHERE source_path = ? AND block_type = 'image'
+                ORDER BY block_index
+                """,
+                (source_path,),
+            ).fetchall()
+            self.assertEqual(len(raw_rows), 2)
+            for row in raw_rows:
+                payload = json.loads(row["block_json"])
+                self.assertEqual(payload["storage_format"], 3)
+
+                # Long context is stored by canonical offsets; short context
+                # stays inline because a range would cost more than the text.
+                expanded = next(
+                    item["data"] for item in image_blocks
+                    if item["block_index"] == row["block_index"]
+                )
+                context_value = expanded["context_text"]
+                if len(context_value.encode("utf-8")) >= 128:
+                    self.assertNotIn("context_text", payload)
+                    self.assertIn("context_text_range", payload)
+                else:
+                    self.assertEqual(payload.get("context_text"), context_value)
+                    self.assertNotIn("context_text_range", payload)
+
+                # Recreate a v2 on-disk image record for the migration test.
+                v2_payload = {
+                    key: value for key, value in expanded.items()
+                    if key != "type"
+                }
+                v2_payload.update({"type": "image", "storage_format": 2})
+                db.execute(
+                    """
+                    UPDATE source_blocks SET block_json = ?
+                    WHERE source_path = ? AND block_index = ?
+                    """,
+                    (
+                        json.dumps(v2_payload, ensure_ascii=False),
+                        source_path,
+                        row["block_index"],
+                    ),
+                )
+            db.execute(
+                "UPDATE source_extractions SET storage_format_version = 2 WHERE source_path = ?",
+                (source_path,),
+            )
+
+        path.unlink()
+        # Upgrade must use only canonical SQLite text; it may not reopen EPUBs.
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=2_000_000_000,
+                used=0,
+                free=2_000_000_000,
+            ),
+        ):
+            compacted = kb._run_startup_structural_compaction()
+
+        self.assertEqual(compacted, (1, 0))
+        restored = kb.load_source_extraction(source_path)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored["storage_format_version"], 3)
+        restored_images = [
+            item for item in restored["blocks"]
+            if item["block_type"] == "image"
+        ]
+        self.assertEqual(
+            [item["data"] for item in restored_images],
+            [item["data"] for item in image_blocks],
+        )
+        self.assertTrue(any(
+            long_context[:120] in item["data"]["context_text"]
+            for item in restored_images
+        ))
+
+        with kb.database() as db:
+            stored = db.execute(
+                """
+                SELECT block_json FROM source_blocks
+                WHERE source_path = ? AND block_type = 'image'
+                ORDER BY block_index
+                """,
+                (source_path,),
+            ).fetchall()
+            for row, image_item in zip(stored, restored_images, strict=True):
+                payload = json.loads(row["block_json"])
+                context_value = image_item["data"]["context_text"]
+                self.assertEqual(payload["storage_format"], 3)
+                if len(context_value.encode("utf-8")) >= 128:
+                    self.assertNotIn("context_text", payload)
+                    self.assertIn("context_text_range", payload)
+                else:
+                    self.assertEqual(payload.get("context_text"), context_value)
+                    self.assertNotIn("context_text_range", payload)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM image_assets").fetchone()[0], 1)
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM image_occurrences WHERE source_path = ?",
+                    (source_path,),
+                ).fetchone()[0],
+                2,
+            )
+
+    def test_epub_occurrence_context_uses_canonical_ranges_and_survives_source_loss(self):
+        path = self.docs / "long-occurrence-context.epub"
+        long_context = (
+            "This chapter context keeps Unicode, café, Māori words and 🫀 intact. "
+            * 40
+        )
+        write_epub(path, context_text=long_context)
+        extraction = kb.extract_file_result(path)
+        _canonical, _block_spans, image_spans = (
+            structured_extraction.serialize_extraction_with_block_spans(extraction)
+        )
+        expected_by_block = {
+            item.block_index: item.block.context_text[:8000]
+            for item in image_spans
+        }
+        self.assertTrue(any(
+            len(value.encode("utf-8")) >= 128
+            for value in expected_by_block.values()
+        ))
+
+        with self.import_offline():
+            imported = kb.import_documents()
+        self.assertEqual(imported["failed_sources"], 0)
+        self.assertEqual(imported["new_image_occurrences"], 2)
+
+        with kb.database() as db:
+            document = db.execute(
+                "SELECT id, extracted_text FROM documents WHERE filename = ?",
+                (path.name,),
+            ).fetchone()
+            document_id = int(document["id"])
+            canonical_text = str(document["extracted_text"])
+            raw_rows = db.execute(
+                """
+                SELECT block_index, context_text, context_start_offset,
+                       context_end_offset, context_leading_whitespace,
+                       context_trailing_whitespace, context_compaction_attempted
+                FROM image_occurrences WHERE document_id = ? ORDER BY block_index
+                """,
+                (document_id,),
+            ).fetchall()
+
+        self.assertEqual(len(raw_rows), 2)
+        for row in raw_rows:
+            expected = expected_by_block[int(row["block_index"])]
+            self.assertEqual(row["context_compaction_attempted"], 1)
+            if len(expected.encode("utf-8")) >= 128:
+                self.assertEqual(row["context_text"], "")
+                self.assertIsNotNone(row["context_start_offset"])
+                self.assertIsNotNone(row["context_end_offset"])
+                start = int(row["context_start_offset"])
+                end = int(row["context_end_offset"])
+                self.assertEqual(canonical_text[start:end], expected.strip())
+                self.assertEqual(
+                    row["context_leading_whitespace"]
+                    + canonical_text[start:end]
+                    + row["context_trailing_whitespace"],
+                    expected,
+                )
+            else:
+                self.assertEqual(row["context_text"], expected)
+                self.assertIsNone(row["context_start_offset"])
+                self.assertIsNone(row["context_end_offset"])
+
+        public_rows = kb.list_document_image_occurrences(document_id)
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in public_rows},
+            expected_by_block,
+        )
+        chunk_rows = kb.list_image_occurrences_for_chunk(
+            document_id, 0, len(canonical_text)
+        )
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in chunk_rows},
+            expected_by_block,
+        )
+
+        # Source deletion must not affect the occurrence context or image BLOB.
+        path.unlink()
+        kb.initialise_database()
+        retained = kb.list_document_image_occurrences(document_id)
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in retained},
+            expected_by_block,
+        )
+        retained_chunk_rows = kb.list_image_occurrences_for_chunk(
+            document_id, 0, len(canonical_text)
+        )
+        self.assertEqual(
+            {int(item["block_index"]): item["context_text"] for item in retained_chunk_rows},
+            expected_by_block,
+        )
+        self.assertEqual(
+            kb.load_image_asset(hashlib.sha256(PNG_BYTES).hexdigest())["data"],
+            PNG_BYTES,
+        )
+
+    def test_legacy_occurrence_context_migration_defers_on_low_space_and_keeps_unmappable_text(self):
+        path = self.docs / "legacy-occurrence-context.epub"
+        write_epub(
+            path,
+            context_text=("A long chapter paragraph requiring exact context recovery. " * 35),
+        )
+        source_path = str(path.resolve())
+        with self.import_offline():
+            imported = kb.import_documents()
+        self.assertEqual(imported["failed_sources"], 0)
+
+        with kb.database() as db:
+            document_id = int(db.execute(
+                "SELECT id FROM documents WHERE filename = ?",
+                (path.name,),
+            ).fetchone()["id"])
+            rows = db.execute(
+                "SELECT id FROM image_occurrences WHERE source_path = ? ORDER BY block_index",
+                (source_path,),
+            ).fetchall()
+        expected_rows = kb.list_document_image_occurrences(document_id)
+        expected_by_id = {int(item["id"]): item["context_text"] for item in expected_rows}
+        self.assertEqual(len(rows), 2)
+
+        # Simulate an old inline value and a long context not represented inside
+        # the canonical image block (as with a native PDF page resource).
+        unmatched = (
+            "Native page context retained inline because no canonical label exists. " * 5
+        )
+        with kb.database() as db:
+            db.execute(
+                """
+                UPDATE image_occurrences
+                SET context_text = ?, context_start_offset = NULL,
+                    context_end_offset = NULL, context_leading_whitespace = '',
+                    context_trailing_whitespace = '', context_compaction_attempted = 0
+                WHERE id = ?
+                """,
+                (expected_by_id[int(rows[0]["id"])], int(rows[0]["id"])),
+            )
+            db.execute(
+                """
+                UPDATE image_occurrences
+                SET context_text = ?, context_start_offset = NULL,
+                    context_end_offset = NULL, context_leading_whitespace = '',
+                    context_trailing_whitespace = '', context_compaction_attempted = 0
+                WHERE id = ?
+                """,
+                (unmatched, int(rows[1]["id"])),
+            )
+
+        # Delete the source before migration. Low free space must defer the
+        # complete source/document group without altering either context value.
+        path.unlink()
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=1_000_000_000, used=999_000_000, free=1_000_000
+            ),
+        ):
+            with kb.database() as db:
+                deferred = kb._compact_legacy_image_occurrence_contexts(db)
+        self.assertEqual(deferred, (0, 0, 1))
+        with kb.database() as db:
+            untouched = db.execute(
+                "SELECT context_text, context_compaction_attempted "
+                "FROM image_occurrences WHERE source_path = ? ORDER BY block_index",
+                (source_path,),
+            ).fetchall()
+        self.assertEqual([row["context_compaction_attempted"] for row in untouched], [0, 0])
+        self.assertEqual(untouched[0]["context_text"], expected_by_id[int(rows[0]["id"])])
+        self.assertEqual(untouched[1]["context_text"], unmatched)
+
+        with patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=2_000_000_000, used=0, free=2_000_000_000
+            ),
+        ):
+            with kb.database() as db:
+                migrated = kb._compact_legacy_image_occurrence_contexts(db)
+        self.assertEqual(migrated, (1, 1, 0))
+
+        with kb.database() as db:
+            migrated_rows = db.execute(
+                """
+                SELECT id, context_text, context_start_offset, context_end_offset,
+                       context_compaction_attempted
+                FROM image_occurrences WHERE source_path = ? ORDER BY block_index
+                """,
+                (source_path,),
+            ).fetchall()
+        self.assertEqual(migrated_rows[0]["context_text"], "")
+        self.assertIsNotNone(migrated_rows[0]["context_start_offset"])
+        self.assertEqual(migrated_rows[1]["context_text"], unmatched)
+        self.assertIsNone(migrated_rows[1]["context_start_offset"])
+        self.assertEqual([row["context_compaction_attempted"] for row in migrated_rows], [1, 1])
+        migrated_contexts = {
+            int(item["id"]): item["context_text"]
+            for item in kb.list_document_image_occurrences(document_id)
+        }
+        self.assertEqual(
+            migrated_contexts[int(rows[0]["id"])],
+            expected_by_id[int(rows[0]["id"])],
+        )
+        self.assertEqual(migrated_contexts[int(rows[1]["id"])], unmatched)
+
+    def test_reimport_without_embedded_image_preserves_previous_version_asset_links(self):
+        path = self.docs / "changing-book.epub"
+        write_epub(path)
+        asset_hash = hashlib.sha256(PNG_BYTES).hexdigest()
+
+        with self.import_offline():
+            first_import = kb.import_documents()
+        self.assertEqual(first_import["new_documents"], 1)
+
+        with kb.database() as db:
+            original_document_id = int(
+                db.execute(
+                    "SELECT document_id FROM source_files WHERE path = ?",
+                    (str(path.resolve()),),
+                ).fetchone()["document_id"]
+            )
+        original_occurrences = kb.list_document_image_occurrences(original_document_id)
+        self.assertEqual(len(original_occurrences), 2)
+        self.assertEqual({item["content_hash"] for item in original_occurrences}, {asset_hash})
+
+        # The same path is replaced by a revised EPUB which no longer embeds
+        # the illustration. Its previous imported document remains historical
+        # knowledge, including the original image BLOB and occurrence links.
+        write_epub(path, include_images=False)
+        with self.import_offline():
+            second_import = kb.import_documents(force=True)
+        self.assertEqual(second_import["failed_sources"], 0)
+
+        with kb.database() as db:
+            revised_document_id = int(
+                db.execute(
+                    "SELECT document_id FROM source_files WHERE path = ?",
+                    (str(path.resolve()),),
+                ).fetchone()["document_id"]
+            )
+        self.assertNotEqual(original_document_id, revised_document_id)
+        self.assertEqual(
+            kb.list_document_image_occurrences(original_document_id),
+            original_occurrences,
+        )
+        self.assertEqual(kb.list_document_image_occurrences(revised_document_id), [])
+        retained_asset = kb.load_image_asset(asset_hash)
+        self.assertIsNotNone(retained_asset)
+        self.assertEqual(retained_asset["data"], PNG_BYTES)
 
     def test_online_sqlite_backup_preserves_image_blobs_and_occurrence_links(self):
         path = self.docs / "backup-book.epub"
@@ -545,7 +948,7 @@ class DurableImageIngestionTests(unittest.TestCase):
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_blocks'"
                     ).fetchone()
                 )
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
                 chunk_columns = {
                     row["name"] for row in db.execute("PRAGMA table_info(chunks)")
                 }
@@ -559,7 +962,7 @@ class DurableImageIngestionTests(unittest.TestCase):
                 )
             kb.initialise_database()
             with kb.database() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
                 self.assertEqual(
                     db.execute("SELECT COUNT(*) FROM chunk_rebuild_staging").fetchone()[0],
                     0,

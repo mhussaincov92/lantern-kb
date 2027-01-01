@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -166,7 +167,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         kb.initialise_database()
 
         with kb.database() as migrated:
-            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(migrated.execute("PRAGMA user_version").fetchone()[0], 6)
             chunk_columns = {
                 row["name"] for row in migrated.execute("PRAGMA table_info(chunks)")
             }
@@ -230,6 +231,7 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(stored["source_identity"], path.resolve().as_posix())
         self.assertEqual(stored["block_schema_version"], 1)
         self.assertEqual(stored["serializer_version"], 3)
+        self.assertEqual(stored["storage_format_version"], 3)
         self.assertEqual([item["block_index"] for item in stored["blocks"]],
                          list(range(len(stored["blocks"]))))
         block_types = [item["block_type"] for item in stored["blocks"]]
@@ -242,6 +244,38 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 (stored["document_id"],),
             ).fetchone()
             canonical_text = document["extracted_text"]
+            initial_specs = kb.build_document_chunk_specs(
+                db, stored["document_id"], canonical_text
+            )
+            self.assertTrue(any(
+                spec.chunk_layout_version == kb.ROW_AWARE_CHUNK_LAYOUT_VERSION
+                for spec in initial_specs
+            ))
+            raw_blocks = db.execute(
+                "SELECT block_type, block_json FROM source_blocks WHERE source_path = ? ORDER BY block_index",
+                (str(path.resolve()),),
+            ).fetchall()
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(
+                db.execute(
+                    "SELECT storage_format_version FROM source_extractions WHERE source_path = ?",
+                    (str(path.resolve()),),
+                ).fetchone()[0],
+                3,
+            )
+
+        # Stored structure must not carry another copy of full prose or table
+        # cell values. The compatibility loader reconstructs those values from
+        # documents.extracted_text below.
+        for raw_block in raw_blocks:
+            payload = json.loads(raw_block["block_json"])
+            self.assertEqual(payload["storage_format"], 3)
+            if raw_block["block_type"] == "text":
+                self.assertNotIn("text", payload)
+            elif raw_block["block_type"] == "table":
+                self.assertNotIn("rows", payload)
+                self.assertNotIn("headers", payload)
+                self.assertNotIn("header_rows", payload)
 
         prior_end = 0
         for block in stored["blocks"]:
@@ -265,6 +299,154 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         self.assertEqual(restored["warnings"], stored["warnings"])
         with kb.database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
+            rebuilt_specs = kb.build_document_chunk_specs(
+                db, stored["document_id"], canonical_text
+            )
+        self.assertTrue(any(
+            spec.chunk_layout_version == kb.ROW_AWARE_CHUNK_LAYOUT_VERSION
+            and "Animal" in spec.chunk_context
+            for spec in rebuilt_specs
+        ))
+
+
+
+    def test_database_health_metrics_distinguish_main_file_from_sidecars(self):
+        main_path = kb.DATABASE_FILE
+        wal_path = Path(f"{main_path}-wal")
+        shm_path = Path(f"{main_path}-shm")
+        sizes = {
+            main_path: 11_000_000_000,
+            wal_path: 250_000_000,
+            shm_path: 65_536,
+        }
+
+        def fake_size(path):
+            return sizes.get(Path(path), 0)
+
+        with patch.object(kb, "_file_size_or_zero", side_effect=fake_size):
+            metrics = kb._database_storage_metrics()
+
+        self.assertEqual(metrics["database_size_bytes"], 11_000_000_000)
+        self.assertEqual(metrics["database_main_file_size_bytes"], 11_000_000_000)
+        self.assertEqual(metrics["database_wal_size_bytes"], 250_000_000)
+        self.assertEqual(metrics["database_shm_size_bytes"], 65_536)
+        self.assertEqual(
+            metrics["database_total_size_bytes"],
+            11_250_065_536,
+        )
+        self.assertTrue(metrics["database_storage_measured_at"].endswith("+00:00"))
+
+    def test_legacy_full_text_blocks_compact_after_source_disappears(self):
+        path = self.docs / "legacy-source.md"
+        source = (
+            "# Retained chapter\n\n"
+            "The chapter prose must remain available after the EPUB or source file disappears.\n\n"
+            "| Item | Description |\n"
+            "| --- | --- |\n"
+            "| Lantern | A local knowledge store |\n"
+            "| Archive | Preserved after source removal |\n"
+        )
+        path.write_text(source, encoding="utf-8")
+        imported = self.import_documents()
+        self.assertEqual(imported["new_documents"], 1)
+        original = self.source_record(path)
+
+        # Recreate the old storage format by putting the expanded compatibility
+        # payloads back into SQLite and lowering only this source's format marker.
+        with kb.database() as db:
+            for block in original["blocks"]:
+                db.execute(
+                    """
+                    UPDATE source_blocks SET block_json = ?
+                    WHERE source_path = ? AND block_index = ?
+                    """,
+                    (
+                        json.dumps(block["data"], ensure_ascii=False),
+                        str(path.resolve()),
+                        block["block_index"],
+                    ),
+                )
+            db.execute(
+                "UPDATE source_extractions SET storage_format_version = 1 WHERE source_path = ?",
+                (str(path.resolve()),),
+            )
+            document_id = original["document_id"]
+            canonical = db.execute(
+                "SELECT extracted_text FROM documents WHERE id = ?",
+                (document_id,),
+            ).fetchone()["extracted_text"]
+
+        path.unlink()
+        # The source directory is now empty. Compaction must work exclusively
+        # from the durable canonical SQLite text, not by reopening the source.
+        # First simulate a nearly full drive: the legacy block rows must remain
+        # untouched and can be retried once free space is available.
+        with patch.object(
+            kb, "AUTO_SCAN_ENABLED", False
+        ), patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(total=100, used=99, free=1),
+        ):
+            deferred = kb._run_startup_structural_compaction()
+        self.assertEqual(deferred, (0, 1))
+        self.assertEqual(
+            self.source_record(path)["storage_format_version"],
+            1,
+        )
+
+        with patch.object(
+            kb, "AUTO_SCAN_ENABLED", False
+        ), patch.object(
+            kb.shutil,
+            "disk_usage",
+            return_value=SimpleNamespace(
+                total=1_000_000_000,
+                used=0,
+                free=1_000_000_000,
+            ),
+        ):
+            result = kb._run_startup_structural_compaction()
+        self.assertEqual(result, (1, 0))
+        restored = self.source_record(path)
+        self.assertEqual(restored["storage_format_version"], 3)
+        self.assertEqual(restored["document_id"], document_id)
+        self.assertEqual(
+            restored["blocks"],
+            original["blocks"],
+        )
+        table = next(item for item in restored["blocks"] if item["block_type"] == "table")
+        self.assertEqual(table["data"]["rows"][0], ["Lantern", "A local knowledge store"])
+        self.assertIn(
+            "The chapter prose must remain available",
+            canonical,
+        )
+        with kb.database() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT storage_format_version FROM source_extractions WHERE source_path = ?",
+                    (str(path.resolve()),),
+                ).fetchone()[0],
+                3,
+            )
+            self.assertEqual(
+                db.execute(
+                    "SELECT extracted_text FROM documents WHERE id = ?",
+                    (document_id,),
+                ).fetchone()["extracted_text"],
+                canonical,
+            )
+            stored_payloads = [
+                json.loads(row["block_json"])
+                for row in db.execute(
+                    "SELECT block_json FROM source_blocks WHERE source_path = ?",
+                    (str(path.resolve()),),
+                )
+            ]
+        self.assertTrue(stored_payloads)
+        self.assertTrue(all(item["storage_format"] == 3 for item in stored_payloads))
+        self.assertFalse(any("text" in item for item in stored_payloads if item["type"] == "text"))
+        self.assertFalse(any("rows" in item for item in stored_payloads if item["type"] == "table"))
 
     def test_distinct_sources_keep_distinct_provenance_when_document_content_is_deduplicated(self):
         first = self.docs / "first.txt"

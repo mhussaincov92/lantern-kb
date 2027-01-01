@@ -2261,6 +2261,24 @@ async def app_lifespan(application: FastAPI):
             application.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
             application.state.chat_semaphore_loop = asyncio.get_running_loop()
             initialise_database()
+            try:
+                compacted_sources, deferred_sources = await asyncio.to_thread(
+                    _run_startup_structural_compaction
+                )
+                if compacted_sources or deferred_sources:
+                    log.info(
+                        "Startup structural migration: %d source record(s) compacted, %d deferred.",
+                        compacted_sources,
+                        deferred_sources,
+                    )
+            except Exception as exc:
+                # A failed migration must not prevent the API from starting.
+                # The old representation remains readable and the next import
+                # can safely retry the per-source transaction.
+                log.warning(
+                    "Startup structural migration was deferred (%s); existing records remain available.",
+                    type(exc).__name__,
+                )
             if RETRIEVAL_ENABLED and EMBEDDING_QUERY_ENABLED:
                 try:
                     rebuild_and_publish_cache(_current_embedding_identity())
@@ -2616,16 +2634,24 @@ def read_only_database() -> Iterator[sqlite3.Connection]:
 
 
 def load_source_extraction(source_path: str | Path) -> dict | None:
-    """Load a source's durable extraction record without reopening its file."""
+    """Load a source's durable extraction record without reopening its file.
+
+    Compact structural rows are rehydrated from the canonical document text.
+    This preserves the existing API shape while the database stores each text
+    value only once.
+    """
     path = str(source_path)
     with read_only_database() as db:
         metadata = db.execute(
             """
-            SELECT source_path, document_id, source_identity, source_sha256,
-                   extraction_profile, block_schema_version, serializer_version,
-                   page_spans_json, warnings_json, imported_at
-            FROM source_extractions
-            WHERE source_path = ?
+            SELECT se.source_path, se.document_id, se.source_identity,
+                   se.source_sha256, se.extraction_profile,
+                   se.block_schema_version, se.serializer_version,
+                   se.storage_format_version, se.page_spans_json,
+                   se.warnings_json, se.imported_at, d.extracted_text AS canonical_text
+            FROM source_extractions AS se
+            JOIN documents AS d ON d.id = se.document_id
+            WHERE se.source_path = ?
             """,
             (path,),
         ).fetchone()
@@ -2643,21 +2669,64 @@ def load_source_extraction(source_path: str | Path) -> dict | None:
         ).fetchall()
 
     result = dict(metadata)
+    canonical_text = result.pop("canonical_text")
     result["page_spans"] = json.loads(result.pop("page_spans_json"))
     result["warnings"] = json.loads(result.pop("warnings_json"))
-    result["blocks"] = [
-        {
+    restored_blocks = []
+    for row in blocks:
+        start = int(row["start_offset"])
+        end = int(row["end_offset"])
+        payload = json.loads(row["block_json"])
+        if payload.get("storage_format") in SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS:
+            if start < 0 or end <= start or end > len(canonical_text):
+                raise ValueError("Stored structural block offsets are outside canonical text.")
+            canonical_range = canonical_text[start:end]
+            section_path = json.loads(row["section_path_json"])
+            if row["block_type"] == "text":
+                leading = str(payload.pop("leading_whitespace", ""))
+                trailing = str(payload.pop("trailing_whitespace", ""))
+                payload.pop("storage_format", None)
+                payload.update({
+                    "type": "text",
+                    "text": leading + canonical_range + trailing,
+                    "page_number": row["page_number"],
+                    "location": row["location"],
+                    "section_path": section_path,
+                })
+            elif row["block_type"] == "table":
+                table = structured_extraction.restore_compact_table(
+                    canonical_range,
+                    payload,
+                    page_number=row["page_number"],
+                    section_path=tuple(section_path),
+                    location=str(row["location"] or ""),
+                )
+                # Preserve the historical JSON-compatible list/dict shape
+                # returned by load_source_extraction().
+                payload = json.loads(json.dumps(
+                    {"type": "table", **asdict(table)},
+                    ensure_ascii=False,
+                ))
+            else:
+                image = structured_extraction.restore_compact_image(
+                    canonical_range,
+                    payload,
+                )
+                payload = json.loads(json.dumps(
+                    {"type": "image", **asdict(image)},
+                    ensure_ascii=False,
+                ))
+        restored_blocks.append({
             "block_index": int(row["block_index"]),
             "block_type": row["block_type"],
-            "start_offset": int(row["start_offset"]),
-            "end_offset": int(row["end_offset"]),
+            "start_offset": start,
+            "end_offset": end,
             "page_number": row["page_number"],
             "section_path": json.loads(row["section_path_json"]),
             "location": row["location"],
-            "data": json.loads(row["block_json"]),
-        }
-        for row in blocks
-    ]
+            "data": payload,
+        })
+    result["blocks"] = restored_blocks
     return result
 
 
@@ -2692,18 +2761,39 @@ def load_image_asset(content_hash: str) -> dict | None:
     }
 
 
+IMAGE_OCCURRENCE_CONTEXT_SELECT = """
+    CASE
+        WHEN io.context_start_offset IS NOT NULL
+         AND io.context_end_offset IS NOT NULL
+         AND io.context_start_offset >= 0
+         AND io.context_end_offset > io.context_start_offset
+         AND io.context_end_offset <= length(d.extracted_text)
+        THEN COALESCE(io.context_leading_whitespace, '')
+             || substr(
+                    d.extracted_text,
+                    io.context_start_offset + 1,
+                    io.context_end_offset - io.context_start_offset
+                )
+             || COALESCE(io.context_trailing_whitespace, '')
+        ELSE io.context_text
+    END AS context_text
+"""
+
+
 def list_document_image_occurrences(document_id: int) -> list[dict]:
-    """Return occurrence metadata without loading image BLOBs into memory."""
+    """Return occurrence metadata and reconstruct canonical-range context."""
     with read_only_database() as db:
         rows = db.execute(
-            """
+            f"""
             SELECT
                 io.id, io.document_id, ia.content_hash, ia.media_type,
                 ia.byte_size, io.source_path, io.source_member, io.block_index,
                 io.text_start_offset, io.text_end_offset, io.location,
-                io.section, io.alt_text, io.caption, io.context_text,
+                io.section, io.alt_text, io.caption,
+                {IMAGE_OCCURRENCE_CONTEXT_SELECT},
                 io.association_method, io.imported_at
             FROM image_occurrences AS io
+            JOIN documents AS d ON d.id = io.document_id
             JOIN image_assets AS ia ON ia.id = io.asset_id
             WHERE io.document_id = ?
             ORDER BY io.block_index, io.id
@@ -2723,13 +2813,14 @@ def list_image_occurrences_for_chunk(
         raise ValueError("Chunk offsets must be non-negative and ordered.")
     with read_only_database() as db:
         rows = db.execute(
-            """
+            f"""
             SELECT
-                io.id, io.document_id, ia.content_hash, ia.media_type,
+                io.id, io.document_id, io.block_index, ia.content_hash, ia.media_type,
                 ia.byte_size, io.location, io.section, io.alt_text,
-                io.caption, io.context_text, io.source_member,
+                io.caption, {IMAGE_OCCURRENCE_CONTEXT_SELECT}, io.source_member,
                 io.text_start_offset, io.text_end_offset, io.association_method
             FROM image_occurrences AS io
+            JOIN documents AS d ON d.id = io.document_id
             JOIN image_assets AS ia ON ia.id = io.asset_id
             WHERE io.document_id = ?
               AND io.text_start_offset < ?
@@ -2801,6 +2892,11 @@ def initialise_database() -> None:
                 alt_text          TEXT NOT NULL DEFAULT '',
                 caption           TEXT NOT NULL DEFAULT '',
                 context_text      TEXT NOT NULL DEFAULT '',
+                context_start_offset INTEGER,
+                context_end_offset   INTEGER,
+                context_leading_whitespace TEXT NOT NULL DEFAULT '',
+                context_trailing_whitespace TEXT NOT NULL DEFAULT '',
+                context_compaction_attempted INTEGER NOT NULL DEFAULT 0,
                 association_method TEXT NOT NULL DEFAULT 'source-order',
                 imported_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(document_id) REFERENCES documents(id) ON DELETE CASCADE,
@@ -2839,6 +2935,25 @@ def initialise_database() -> None:
                     "extraction_profile TEXT NOT NULL DEFAULT ''"
                 )
 
+            occurrence_columns = {
+                row["name"] for row in db.execute(
+                    "PRAGMA table_info(image_occurrences)"
+                )
+            }
+            occurrence_migrations = (
+                ("context_start_offset", "INTEGER"),
+                ("context_end_offset", "INTEGER"),
+                ("context_leading_whitespace", "TEXT NOT NULL DEFAULT ''"),
+                ("context_trailing_whitespace", "TEXT NOT NULL DEFAULT ''"),
+                ("context_compaction_attempted", "INTEGER NOT NULL DEFAULT 0"),
+            )
+            for column_name, definition in occurrence_migrations:
+                if column_name not in occurrence_columns:
+                    db.execute(
+                        f"ALTER TABLE image_occurrences ADD COLUMN "
+                        f"{column_name} {definition}"
+                    )
+
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS source_extractions (
@@ -2849,6 +2964,7 @@ def initialise_database() -> None:
                     extraction_profile   TEXT NOT NULL,
                     block_schema_version INTEGER NOT NULL,
                     serializer_version   INTEGER NOT NULL,
+                    storage_format_version INTEGER NOT NULL DEFAULT 1,
                     page_spans_json      TEXT NOT NULL DEFAULT '[]',
                     warnings_json        TEXT NOT NULL DEFAULT '[]',
                     imported_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2859,6 +2975,14 @@ def initialise_database() -> None:
                 )
                 """
             )
+            extraction_columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(source_extractions)")
+            }
+            if "storage_format_version" not in extraction_columns:
+                db.execute(
+                    "ALTER TABLE source_extractions ADD COLUMN "
+                    "storage_format_version INTEGER NOT NULL DEFAULT 1"
+                )
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS source_blocks (
@@ -2936,8 +3060,8 @@ def initialise_database() -> None:
 
             retrieval_index.initialise_schema(db)
             schema_version = int(db.execute("PRAGMA user_version").fetchone()[0])
-            if schema_version < 4:
-                db.execute("PRAGMA user_version = 4")
+            if schema_version < 6:
+                db.execute("PRAGMA user_version = 6")
             db.commit()
         except Exception:
             db.rollback()
@@ -3017,22 +3141,117 @@ def _extract_html_text(source: str) -> str:
     return content
 
 
+EPUB_ARCHIVE_MAX_MEMBERS = 10_000
+EPUB_ARCHIVE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+EPUB_ARCHIVE_MAX_MEMBER_BYTES = 16 * 1024 * 1024
+EPUB_ARCHIVE_MAX_COMPRESSION_RATIO = 1_000
+
+
+def _validate_epub_archive(archive: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, ...]:
+    """Reject ambiguous or resource-heavy EPUB ZIP structures before reading members."""
+    infos = tuple(archive.infolist())
+    if not infos or len(infos) > EPUB_ARCHIVE_MAX_MEMBERS:
+        raise ValueError(
+            f"EPUB archive must contain 1 to {EPUB_ARCHIVE_MAX_MEMBERS:,} members"
+        )
+
+    seen_names: set[str] = set()
+    total_uncompressed = 0
+    for info in infos:
+        name = info.filename
+        if (
+            not isinstance(name, str)
+            or not name
+            or "\x00" in name
+            or "\\" in name
+        ):
+            raise ValueError("EPUB archive contains an invalid member path")
+        normalized_name = name[:-1] if name.endswith("/") else name
+        if (
+            not normalized_name
+            or normalized_name.startswith("/")
+            or re.match(r"^[A-Za-z]:", normalized_name)
+            or any(part in {"", ".", ".."} for part in normalized_name.split("/"))
+        ):
+            raise ValueError(f"EPUB archive member path is unsafe: {name}")
+        if normalized_name in seen_names:
+            raise ValueError(f"EPUB archive contains a duplicate member: {name}")
+        seen_names.add(normalized_name)
+
+        if info.flag_bits & 0x1:
+            raise ValueError(f"Encrypted EPUB archive member is not supported: {name}")
+        if info.file_size < 0 or info.compress_size < 0:
+            raise ValueError(f"EPUB archive member has invalid sizes: {name}")
+        if info.file_size > EPUB_ARCHIVE_MAX_MEMBER_BYTES:
+            raise ValueError(f"EPUB member is too large: {name}")
+        if info.file_size > 0 and info.compress_size == 0:
+            raise ValueError(f"Invalid compressed EPUB member: {name}")
+        if (
+            info.compress_size > 0
+            and info.file_size / info.compress_size > EPUB_ARCHIVE_MAX_COMPRESSION_RATIO
+        ):
+            raise ValueError(f"Suspicious compression ratio in EPUB member: {name}")
+
+        total_uncompressed += info.file_size
+        if total_uncompressed > EPUB_ARCHIVE_MAX_TOTAL_BYTES:
+            raise ValueError("EPUB archive exceeds the 128 MiB uncompressed import limit")
+
+    return infos
+
+
 def _safe_epub_member(archive: zipfile.ZipFile, member: str) -> bytes:
     info = archive.getinfo(member)
-    if info.file_size > 16 * 1024 * 1024:
+    if info.flag_bits & 0x1:
+        raise ValueError(f"Encrypted EPUB archive member is not supported: {member}")
+    if info.file_size < 0 or info.compress_size < 0:
+        raise ValueError(f"EPUB archive member has invalid sizes: {member}")
+    if info.file_size > EPUB_ARCHIVE_MAX_MEMBER_BYTES:
         raise ValueError(f"EPUB member is too large: {member}")
     if info.file_size > 0 and info.compress_size == 0:
         raise ValueError(f"Invalid compressed EPUB member: {member}")
-    if info.compress_size and info.file_size / info.compress_size > 1000:
+    if (
+        info.compress_size
+        and info.file_size / info.compress_size > EPUB_ARCHIVE_MAX_COMPRESSION_RATIO
+    ):
         raise ValueError(f"Suspicious compression ratio in EPUB member: {member}")
-    return archive.read(info)
+
+    # Read through ZipExtFile under a hard cap rather than trusting only the
+    # central-directory size. Reading to EOF also makes zipfile verify the CRC.
+    with archive.open(info, "r") as member_stream:
+        data = member_stream.read(EPUB_ARCHIVE_MAX_MEMBER_BYTES + 1)
+    if len(data) > EPUB_ARCHIVE_MAX_MEMBER_BYTES:
+        raise ValueError(f"EPUB member is too large: {member}")
+    if len(data) != info.file_size:
+        raise ValueError(f"EPUB member size does not match its archive metadata: {member}")
+    return data
 
 
 def _parse_epub_xml(data: bytes, member: str):
-    # EPUB package XML does not need DTDs or entity declarations. Reject them
-    # explicitly rather than allowing document-supplied entity expansion.
+    # EPUB package XML does not need DTDs or entity declarations. Check both
+    # the original bytes and the declared XML byte encoding: raw ASCII scans
+    # alone miss UTF-16/UTF-32 documents containing encoded declaration text.
     upper = data.upper()
-    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+    if data.startswith(b"\x00\x00\xfe\xff") or data[:4] == b"\x00\x00\x00<":
+        encoding = "utf-32-be"
+    elif data.startswith(b"\xff\xfe\x00\x00") or data[:4] == b"<\x00\x00\x00":
+        encoding = "utf-32-le"
+    elif data.startswith(b"\xfe\xff") or data[:4] == b"\x00<\x00?":
+        encoding = "utf-16-be"
+    elif data.startswith(b"\xff\xfe") or data[:4] == b"<\x00?\x00":
+        encoding = "utf-16-le"
+    else:
+        encoding = "utf-8"
+    try:
+        decoded_upper = data.decode(encoding, errors="ignore").upper()
+        encoded_declaration = "<!DOCTYPE" in decoded_upper or "<!ENTITY" in decoded_upper
+    except (LookupError, UnicodeError):
+        # ElementTree will provide the definitive malformed-encoding error.
+        encoded_declaration = False
+    if (
+        b"<!DOCTYPE" in upper
+        or b"<!ENTITY" in upper
+        or encoded_declaration
+    ):
         raise ValueError(f"DTD/entity declarations are not allowed in EPUB: {member}")
     return ET.fromstring(data)
 
@@ -3044,9 +3263,7 @@ def _xml_local_name(tag: str) -> str:
 def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
     """Extract EPUB spine text and keep each embedded image beside its chapter context."""
     with zipfile.ZipFile(path) as archive:
-        infos = archive.infolist()
-        if len(infos) > 10000 or sum(info.file_size for info in infos) > 128 * 1024 * 1024:
-            raise ValueError("EPUB archive exceeds safe import limits")
+        infos = _validate_epub_archive(archive)
         names = {info.filename for info in infos}
         if "META-INF/container.xml" not in names:
             raise ValueError("EPUB is missing META-INF/container.xml")
@@ -3070,6 +3287,7 @@ def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
 
         metadata: list[str] = []
         manifest: dict[str, str] = {}
+        manifest_ids: set[str] = set()
         spine: list[str] = []
         for node in package.iter():
             local = _xml_local_name(node.tag)
@@ -3078,10 +3296,17 @@ def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
                 value = " ".join(node.text.split())
                 if f"{label}: {value}" not in metadata:
                     metadata.append(f"{label}: {value}")
-            elif local == "item" and node.attrib.get("id") and node.attrib.get("href"):
-                media_type = node.attrib.get("media-type", "").lower()
-                if media_type in {"application/xhtml+xml", "text/html"}:
-                    manifest[node.attrib["id"]] = node.attrib["href"]
+            elif local == "item":
+                item_id = node.attrib.get("id", "")
+                if item_id:
+                    if item_id in manifest_ids:
+                        raise ValueError(f"EPUB manifest contains a duplicate item ID: {item_id}")
+                    manifest_ids.add(item_id)
+                href = node.attrib.get("href", "")
+                if item_id and href:
+                    media_type = node.attrib.get("media-type", "").lower()
+                    if media_type in {"application/xhtml+xml", "text/html"}:
+                        manifest[item_id] = href
             elif local == "itemref" and node.attrib.get("idref"):
                 spine.append(node.attrib["idref"])
 
@@ -3414,6 +3639,10 @@ IMAGE_OCR_EXTS = frozenset({
 MAX_IMAGE_ASSET_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT = 64 * 1024 * 1024
 MAX_IMAGE_OCCURRENCES_PER_DOCUMENT = 5000
+IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES = 128
+IMAGE_OCCURRENCE_CONTEXT_BATCH_SIZE = 256
+IMAGE_OCCURRENCE_CONTEXT_COMPACTION_MIN_FREE_BYTES = 64 * 1024 * 1024
+IMAGE_OCCURRENCE_CONTEXT_COMPACTION_FREE_SPACE_MULTIPLIER = 2
 
 # Increase this when parser behaviour changes in a way not already represented
 # by the structured block/serializer versions or dependency/configuration data.
@@ -3437,6 +3666,10 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
         "docx_archive_max_total_bytes": DOCX_ARCHIVE_MAX_TOTAL_BYTES,
         "docx_archive_max_member_bytes": DOCX_ARCHIVE_MAX_MEMBER_BYTES,
         "docx_archive_max_compression_ratio": DOCX_ARCHIVE_MAX_COMPRESSION_RATIO,
+        "epub_archive_max_members": EPUB_ARCHIVE_MAX_MEMBERS,
+        "epub_archive_max_total_bytes": EPUB_ARCHIVE_MAX_TOTAL_BYTES,
+        "epub_archive_max_member_bytes": EPUB_ARCHIVE_MAX_MEMBER_BYTES,
+        "epub_archive_max_compression_ratio": EPUB_ARCHIVE_MAX_COMPRESSION_RATIO,
         "image_extensions": sorted(IMAGE_EXTS),
         "max_image_asset_bytes": MAX_IMAGE_ASSET_BYTES,
         "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
@@ -3480,6 +3713,427 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+
+STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION = 3
+SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS = frozenset({2, 3})
+STRUCTURAL_COMPACTION_MIN_FREE_BYTES = 64 * 1024 * 1024
+STRUCTURAL_COMPACTION_FREE_SPACE_MULTIPLIER = 2
+
+
+
+def _compact_structural_block_payload(
+    block: structured_extraction.ExtractionBlock,
+    canonical_block: str = "",
+) -> dict:
+    """Build source-block metadata without repeating large canonical text."""
+    if isinstance(block, structured_extraction.TextBlock):
+        leading = block.text[:len(block.text) - len(block.text.lstrip())]
+        trailing = block.text[len(block.text.rstrip()):]
+        payload: dict[str, object] = {
+            "type": "text",
+            "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+            "kind": block.kind,
+            # Location is short provenance metadata, not the canonical prose.
+            "location": block.location,
+        }
+        if leading:
+            payload["leading_whitespace"] = leading
+        if trailing:
+            payload["trailing_whitespace"] = trailing
+        return payload
+    if isinstance(block, structured_extraction.TableBlock):
+        payload = structured_extraction.compact_table_metadata(block)
+        payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
+        return payload
+    if isinstance(block, structured_extraction.ImageBlock):
+        # Long textual image metadata is stored once in canonical extracted
+        # text and restored from validated offsets. Fields which are not
+        # represented in the canonical block remain inline for full fidelity.
+        return {
+            "type": "image",
+            "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+            **structured_extraction.compact_image_metadata(block, canonical_block),
+        }
+    raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
+
+
+def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int]:
+    """Compact old block JSON from canonical text, one source per transaction.
+
+    This migration never reopens source files. A source's canonical document
+    text and image BLOBs remain untouched. If any block cannot be validated
+    against its canonical range, that source is left entirely in legacy form.
+    """
+    sources = db.execute(
+        """
+        SELECT se.source_path, se.document_id
+        FROM source_extractions AS se
+        WHERE se.storage_format_version < ?
+        ORDER BY se.source_path
+        """,
+        (STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,),
+    ).fetchall()
+    compacted = 0
+    skipped = 0
+    for source in sources:
+        raise_if_shutting_down()
+        source_path = str(source["source_path"])
+        document_text = db.execute(
+            "SELECT extracted_text FROM documents WHERE id = ?",
+            (int(source["document_id"]),),
+        ).fetchone()
+        if document_text is None:
+            skipped += 1
+            continue
+        canonical_text = str(document_text["extracted_text"])
+        rows = db.execute(
+            """
+            SELECT block_index, block_type, start_offset, end_offset,
+                   page_number, section_path_json, location, block_json
+            FROM source_blocks
+            WHERE source_path = ?
+            ORDER BY block_index
+            """,
+            (source_path,),
+        ).fetchall()
+        legacy_payload_bytes = sum(
+            len(str(row["block_json"]).encode("utf-8"))
+            for row in rows
+        )
+        required_free_bytes = max(
+            STRUCTURAL_COMPACTION_MIN_FREE_BYTES,
+            legacy_payload_bytes * STRUCTURAL_COMPACTION_FREE_SPACE_MULTIPLIER
+            + STRUCTURAL_COMPACTION_MIN_FREE_BYTES,
+        )
+        try:
+            filesystem_free_bytes = int(
+                shutil.disk_usage(DATABASE_FILE.parent).free
+            )
+        except OSError as exc:
+            skipped += 1
+            log.warning(
+                "Structural compaction deferred for %s; filesystem free space could not be checked (%s).",
+                Path(source_path).name,
+                type(exc).__name__,
+            )
+            continue
+        if filesystem_free_bytes < required_free_bytes:
+            skipped += 1
+            log.warning(
+                "Structural compaction deferred for %s: free space %.1f MiB is below the %.1f MiB migration safety requirement.",
+                Path(source_path).name,
+                filesystem_free_bytes / (1024 * 1024),
+                required_free_bytes / (1024 * 1024),
+            )
+            continue
+
+        updates: list[tuple[str, str, int]] = []
+        valid = True
+        try:
+            for row in rows:
+                start = int(row["start_offset"])
+                end = int(row["end_offset"])
+                if start < 0 or end <= start or end > len(canonical_text):
+                    raise ValueError("block offsets are outside canonical text")
+                canonical_range = canonical_text[start:end]
+                payload = json.loads(row["block_json"])
+                if not isinstance(payload, dict):
+                    raise ValueError("block JSON is not an object")
+                stored_format = payload.get("storage_format")
+                if stored_format == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+                    continue
+                block_type = str(row["block_type"])
+                if stored_format == 2:
+                    # Version 2 already compacted prose and tables. Advance
+                    # their format marker without reconstructing or rewriting
+                    # canonical values. Image blocks are compacted now because
+                    # their long context/OCR strings were still duplicated.
+                    if block_type in {"text", "table"}:
+                        compacted_payload = dict(payload)
+                        compacted_payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
+                    elif block_type == "image":
+                        original = dict(payload)
+                        original.pop("type", None)
+                        original.pop("storage_format", None)
+                        image = structured_extraction.ImageBlock(**original)
+                        compacted_payload = _compact_structural_block_payload(
+                            image, canonical_range
+                        )
+                    else:
+                        raise ValueError("unknown structural block type")
+                elif block_type == "text":
+                    original_text = payload.get("text")
+                    if not isinstance(original_text, str) or original_text.strip() != canonical_range:
+                        raise ValueError("legacy text block does not match its canonical range")
+                    compacted_payload = {
+                        "type": "text",
+                        "storage_format": STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
+                        "kind": str(payload.get("kind", "paragraph")),
+                        "location": str(row["location"] or payload.get("location", "")),
+                    }
+                    leading = original_text[:len(original_text) - len(original_text.lstrip())]
+                    trailing = original_text[len(original_text.rstrip()):]
+                    if leading:
+                        compacted_payload["leading_whitespace"] = leading
+                    if trailing:
+                        compacted_payload["trailing_whitespace"] = trailing
+                elif block_type == "table":
+                    original = dict(payload)
+                    original.pop("type", None)
+                    original.pop("storage_format", None)
+                    table = structured_extraction.TableBlock(**original)
+                    table_match = re.match(r"^\[TABLE\s+(\d+):", canonical_range)
+                    if table_match is None:
+                        raise ValueError("legacy table marker is missing")
+                    serialized = structured_extraction.serialize_table_for_chunking(
+                        table, int(table_match.group(1))
+                    )[0]
+                    if serialized != canonical_range:
+                        raise ValueError("legacy table does not match its canonical range")
+                    compacted_payload = structured_extraction.compact_table_metadata(table)
+                    compacted_payload["storage_format"] = STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION
+                    compacted_payload["type"] = "table"
+                    restored = structured_extraction.restore_compact_table(
+                        canonical_range,
+                        compacted_payload,
+                        page_number=row["page_number"],
+                        section_path=tuple(json.loads(row["section_path_json"] or "[]")),
+                        location=str(row["location"] or ""),
+                    )
+                    if structured_extraction.serialize_table_for_chunking(
+                        restored, int(table_match.group(1))
+                    )[0] != canonical_range:
+                        raise ValueError("compacted table did not round-trip to canonical text")
+                elif block_type == "image":
+                    original = dict(payload)
+                    original.pop("type", None)
+                    original.pop("storage_format", None)
+                    image = structured_extraction.ImageBlock(**original)
+                    compacted_payload = _compact_structural_block_payload(
+                        image, canonical_range
+                    )
+                else:
+                    raise ValueError("unknown structural block type")
+                updates.append((
+                    json.dumps(
+                        compacted_payload,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    source_path,
+                    int(row["block_index"]),
+                ))
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError, OverflowError) as exc:
+            valid = False
+            log.warning(
+                "Kept legacy structural metadata for source %s; compaction validation failed (%s).",
+                Path(source_path).name,
+                type(exc).__name__,
+            )
+
+        if not valid:
+            skipped += 1
+            continue
+
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.executemany(
+                """
+                UPDATE source_blocks SET block_json = ?
+                WHERE source_path = ? AND block_index = ?
+                """,
+                updates,
+            )
+            db.execute(
+                """
+                UPDATE source_extractions SET storage_format_version = ?
+                WHERE source_path = ?
+                """,
+                (STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION, source_path),
+            )
+            db.commit()
+            compacted += 1
+        except Exception:
+            db.rollback()
+            raise
+
+        if compacted % 25 == 0:
+            try:
+                db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.DatabaseError:
+                log.debug("WAL checkpoint deferred during structural compaction.", exc_info=True)
+
+    if compacted or skipped:
+        log.info(
+            "Structural storage compaction finished: %d source records compacted, %d left unchanged.",
+            compacted,
+            skipped,
+        )
+    return compacted, skipped
+
+
+def _run_startup_structural_compaction() -> tuple[int, int]:
+    """Run the idempotent legacy-structure migration while startup owns the DB lock."""
+    db = connect_db(read_only=False)
+    try:
+        return _compact_legacy_structural_records(db)
+    finally:
+        db.close()
+
+
+def _compact_legacy_image_occurrence_contexts(
+    db: sqlite3.Connection,
+) -> tuple[int, int, int]:
+    """Compact exact duplicate context and retain all unmatched source text.
+
+    The migration reads only canonical SQLite text, never source files. It
+    commits one source/document group at a time and defers safely if the disk
+    free-space guard is not met. Returns compacted, inline and skipped counts.
+    """
+    sources = db.execute(
+        """
+        SELECT DISTINCT source_path, document_id
+        FROM image_occurrences
+        WHERE context_compaction_attempted = 0
+        ORDER BY source_path, document_id
+        """
+    ).fetchall()
+    compacted_rows = 0
+    retained_inline_rows = 0
+    skipped_groups = 0
+
+    for source in sources:
+        raise_if_shutting_down()
+        source_path = str(source["source_path"])
+        document_id = int(source["document_id"])
+        canonical_row = db.execute(
+            "SELECT extracted_text FROM documents WHERE id = ?",
+            (document_id,),
+        ).fetchone()
+        if canonical_row is None:
+            skipped_groups += 1
+            continue
+        canonical_text = str(canonical_row["extracted_text"])
+        context_bytes_row = db.execute(
+            """
+            SELECT COALESCE(SUM(length(CAST(context_text AS BLOB))), 0)
+            FROM image_occurrences
+            WHERE source_path = ? AND document_id = ?
+              AND context_compaction_attempted = 0
+            """,
+            (source_path, document_id),
+        ).fetchone()
+        legacy_context_bytes = int(context_bytes_row[0] or 0)
+        if legacy_context_bytes:
+            required_free_bytes = max(
+                IMAGE_OCCURRENCE_CONTEXT_COMPACTION_MIN_FREE_BYTES,
+                legacy_context_bytes
+                * IMAGE_OCCURRENCE_CONTEXT_COMPACTION_FREE_SPACE_MULTIPLIER
+                + IMAGE_OCCURRENCE_CONTEXT_COMPACTION_MIN_FREE_BYTES,
+            )
+            try:
+                free_bytes = int(shutil.disk_usage(DATABASE_FILE.parent).free)
+            except OSError as exc:
+                skipped_groups += 1
+                log.warning(
+                    "Image occurrence context compaction deferred for %s; "
+                    "filesystem free space could not be checked (%s).",
+                    Path(source_path).name,
+                    type(exc).__name__,
+                )
+                continue
+            if free_bytes < required_free_bytes:
+                skipped_groups += 1
+                log.warning(
+                    "Image occurrence context compaction deferred for %s: "
+                    "free space %.1f MiB is below %.1f MiB required.",
+                    Path(source_path).name,
+                    free_bytes / (1024 * 1024),
+                    required_free_bytes / (1024 * 1024),
+                )
+                continue
+
+        db.execute("BEGIN IMMEDIATE")
+        last_id = 0
+        try:
+            while True:
+                batch = db.execute(
+                    """
+                    SELECT id, text_start_offset, text_end_offset, context_text
+                    FROM image_occurrences
+                    WHERE source_path = ? AND document_id = ?
+                      AND context_compaction_attempted = 0 AND id > ?
+                    ORDER BY id LIMIT ?
+                    """,
+                    (source_path, document_id, last_id,
+                     IMAGE_OCCURRENCE_CONTEXT_BATCH_SIZE),
+                ).fetchall()
+                if not batch:
+                    break
+                updates = []
+                for row in batch:
+                    context = str(row["context_text"] or "")
+                    stored_context = context
+                    context_start = None
+                    context_end = None
+                    leading = ""
+                    trailing = ""
+                    if context:
+                        source_start = int(row["text_start_offset"])
+                        source_end = int(row["text_end_offset"])
+                        if (
+                            0 <= source_start < source_end
+                            and source_end <= len(canonical_text)
+                            and len(context.encode("utf-8"))
+                            >= IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES
+                        ):
+                            canonical_block = canonical_text[source_start:source_end]
+                            field_span = structured_extraction.image_text_field_span(
+                                canonical_block,
+                                "context_text",
+                                context,
+                                minimum_field_bytes=IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES,
+                            )
+                            if field_span is not None:
+                                (relative_start, relative_end), leading, trailing = field_span
+                                context_start = source_start + relative_start
+                                context_end = source_start + relative_end
+                                stored_context = ""
+                        if stored_context:
+                            retained_inline_rows += 1
+                    updates.append((
+                        stored_context, context_start, context_end,
+                        leading, trailing, 1, int(row["id"])
+                    ))
+                db.executemany(
+                    """
+                    UPDATE image_occurrences
+                    SET context_text = ?, context_start_offset = ?,
+                        context_end_offset = ?, context_leading_whitespace = ?,
+                        context_trailing_whitespace = ?, context_compaction_attempted = ?
+                    WHERE id = ?
+                    """,
+                    updates,
+                )
+                last_id = int(batch[-1]["id"])
+                compacted_rows += sum(1 for item in updates if item[1] is not None)
+                if len(batch) < IMAGE_OCCURRENCE_CONTEXT_BATCH_SIZE:
+                    break
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    if compacted_rows or retained_inline_rows or skipped_groups:
+        log.info(
+            "Image occurrence context migration: %d compacted, %d retained inline, "
+            "%d source/document groups deferred.",
+            compacted_rows, retained_inline_rows, skipped_groups,
+        )
+    return compacted_rows, retained_inline_rows, skipped_groups
+
+
 def _store_structural_extraction(
     db: sqlite3.Connection,
     *,
@@ -3487,6 +4141,7 @@ def _store_structural_extraction(
     document_id: int,
     extraction: structured_extraction.ExtractionResult,
     block_spans: tuple[structured_extraction.SerializedBlockSpan, ...],
+    canonical_text: str,
     profile_fingerprint: str,
 ) -> None:
     """Replace one source's structural record atomically inside the import transaction."""
@@ -3502,9 +4157,9 @@ def _store_structural_extraction(
         INSERT INTO source_extractions (
             source_path, document_id, source_identity, source_sha256,
             extraction_profile, block_schema_version, serializer_version,
-            page_spans_json, warnings_json
+            storage_format_version, page_spans_json, warnings_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             source_path,
@@ -3514,6 +4169,7 @@ def _store_structural_extraction(
             profile_fingerprint,
             int(extraction.block_schema_version),
             int(extraction.serializer_version),
+            STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION,
             json.dumps(
                 [asdict(span) for span in extraction.page_spans],
                 ensure_ascii=False, sort_keys=True, separators=(",", ":"),
@@ -3536,7 +4192,8 @@ def _store_structural_extraction(
         else:  # pragma: no cover - ExtractionResult validates this union
             raise TypeError(f"Unsupported extraction block: {type(block).__name__}")
 
-        payload = {"type": block_type, **asdict(block)}
+        canonical_block = canonical_text[int(span.start_offset):int(span.end_offset)]
+        payload = _compact_structural_block_payload(block, canonical_block)
         db.execute(
             """
             INSERT INTO source_blocks (
@@ -4162,9 +4819,20 @@ def _source_table_chunk_descriptors(
             payload = json.loads(row["block_json"])
             if not isinstance(payload, dict):
                 raise ValueError("Stored table block must be a JSON object.")
-            payload.pop("type", None)
-            table = structured_extraction.TableBlock(**payload)
             table_number_match = re.match(r"^\[TABLE\s+(\d+):", canonical_block)
+            if payload.get("storage_format") in SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS:
+                if table_number_match is None:
+                    raise ValueError("Canonical table marker is missing.")
+                table = structured_extraction.restore_compact_table(
+                    canonical_block,
+                    payload,
+                    page_number=row["page_number"],
+                    section_path=tuple(section_path),
+                    location=location,
+                )
+            else:
+                payload.pop("type", None)
+                table = structured_extraction.TableBlock(**payload)
             if table_number_match is None:
                 raise ValueError("Canonical table marker is missing.")
             serialized, prefix, row_spans, suffix = (
@@ -5621,8 +6289,9 @@ def _store_image_extraction(
     source_path: str,
     assets: tuple[structured_extraction.ImageAsset, ...],
     occurrences: tuple[structured_extraction.SerializedImageOccurrence, ...],
+    canonical_text: str,
 ) -> tuple[int, int]:
-    """Atomically persist unique image bytes and every source-specific occurrence."""
+    """Persist image bytes and occurrence provenance without duplicate long context."""
     asset_ids: dict[str, int] = {}
     new_assets = 0
     new_occurrences = 0
@@ -5666,14 +6335,33 @@ def _store_image_extraction(
         if asset_id is None:
             continue
         if not (
-            0 <= occurrence.start_offset <= occurrence.end_offset
+            0 <= occurrence.start_offset < occurrence.end_offset
             and occurrence.end_offset <= 256 * 1024 * 1024
+            and occurrence.end_offset <= len(canonical_text)
         ):
             raise ValueError("Image occurrence has invalid serialized text offsets.")
 
         location = block.location[:2000]
         section = block.section[:1000]
         context = block.context_text[:8000]
+        context_start = None
+        context_end = None
+        context_leading = ""
+        context_trailing = ""
+        canonical_block = canonical_text[
+            occurrence.start_offset:occurrence.end_offset
+        ]
+        compacted_context = structured_extraction.image_text_field_span(
+            canonical_block,
+            "context_text",
+            context,
+            minimum_field_bytes=IMAGE_OCCURRENCE_CONTEXT_MIN_BYTES,
+        )
+        if compacted_context is not None:
+            (relative_start, relative_end), context_leading, context_trailing = compacted_context
+            context_start = occurrence.start_offset + relative_start
+            context_end = occurrence.start_offset + relative_end
+            context = ""
         alt_text = block.alt_text[:2000]
         caption = block.caption[:4000]
         method = (
@@ -5688,9 +6376,12 @@ def _store_image_extraction(
             INSERT OR IGNORE INTO image_occurrences (
                 document_id, asset_id, source_path, source_member, block_index,
                 text_start_offset, text_end_offset, location, section,
-                alt_text, caption, context_text, association_method
+                alt_text, caption, context_text, context_start_offset,
+                context_end_offset, context_leading_whitespace,
+                context_trailing_whitespace, context_compaction_attempted,
+                association_method
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 document_id,
@@ -5705,6 +6396,11 @@ def _store_image_extraction(
                 alt_text,
                 caption,
                 context,
+                context_start,
+                context_end,
+                context_leading,
+                context_trailing,
+                1,
                 method,
             ),
         )
@@ -5834,6 +6530,10 @@ def import_documents(
 
     db = connect_db(read_only=False)
     try:
+        # Compact legacy structural JSON from canonical SQLite text. This works
+        # even when original EPUB/PDF/DOCX source files have disappeared.
+        _compact_legacy_structural_records(db)
+        _compact_legacy_image_occurrence_contexts(db)
         for path, source_root in discovered_sources:
             raise_if_shutting_down()
             if str(path) in unstable_source_paths:
@@ -5982,11 +6682,19 @@ def import_documents(
                         document_id=document_id,
                         extraction=extraction,
                         block_spans=block_spans,
+                        canonical_text=extracted,
                         profile_fingerprint=profile_fingerprint,
                     )
+                    # Replace occurrences for this canonical document
+                    # version only. If a source file changes, its previous
+                    # document and image references remain available as
+                    # historical imported knowledge.
                     db.execute(
-                        "DELETE FROM image_occurrences WHERE source_path = ?",
-                        (source_path,),
+                        """
+                        DELETE FROM image_occurrences
+                        WHERE source_path = ? AND document_id = ?
+                        """,
+                        (source_path, document_id),
                     )
                     stored_assets, stored_occurrences = _store_image_extraction(
                         db,
@@ -5994,6 +6702,7 @@ def import_documents(
                         source_path=source_path,
                         assets=extraction.assets,
                         occurrences=image_spans,
+                        canonical_text=extracted,
                     )
                     if document_created:
                         commit_database_change(db)
@@ -7151,11 +7860,23 @@ def health() -> dict:
 
 
 def _database_storage_metrics() -> dict:
-    """Return cheap, read-only SQLite file metrics for local diagnostics."""
+    """Return cheap, read-only SQLite file metrics for local diagnostics.
+
+    database_size_bytes remains the historical main-file-only value.
+    database_total_size_bytes includes the main file and SQLite sidecars.
+    """
     wal_path = Path(f"{DATABASE_FILE}-wal")
+    shm_path = Path(f"{DATABASE_FILE}-shm")
+    main_size = _file_size_or_zero(DATABASE_FILE)
+    wal_size = _file_size_or_zero(wal_path)
+    shm_size = _file_size_or_zero(shm_path)
     metrics = {
-        "database_size_bytes": _file_size_or_zero(DATABASE_FILE),
-        "database_wal_size_bytes": _file_size_or_zero(wal_path),
+        "database_size_bytes": main_size,
+        "database_main_file_size_bytes": main_size,
+        "database_wal_size_bytes": wal_size,
+        "database_shm_size_bytes": shm_size,
+        "database_total_size_bytes": main_size + wal_size + shm_size,
+        "database_storage_measured_at": datetime.now(timezone.utc).isoformat(),
         "database_journal_mode": "unknown",
         "database_page_count": None,
         "database_freelist_pages": None,
@@ -7309,17 +8030,51 @@ def _run_database_maintenance() -> dict:
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 db.commit()
             before_size = _file_size_or_zero(DATABASE_FILE)
-            db.execute("VACUUM")
-            after_size = _file_size_or_zero(DATABASE_FILE)
-            reclaimed = max(0, before_size - after_size)
-            result.update({"compacted": True, "reclaimed_bytes": reclaimed})
-            with _maintenance_state_lock:
-                _maintenance_state.last_compaction_at = _utc_now_iso()
-                _maintenance_state.last_compaction_reclaimed_bytes = reclaimed
-            log.info(
-                "SQLite compaction completed; reclaimed %.1f MiB.",
-                reclaimed / (1024 * 1024),
-            )
+            try:
+                filesystem_free_bytes = int(
+                    shutil.disk_usage(DATABASE_FILE.parent).free
+                )
+            except OSError as exc:
+                # If the filesystem free-space probe fails, keep the reusable
+                # SQLite pages and defer VACUUM rather than guess that there is
+                # enough room for its temporary database.
+                result.update({
+                    "compaction_reason": "filesystem_free_space_unavailable",
+                    "vacuum_required_free_bytes": (
+                        before_size * 2 + 64 * 1024 * 1024
+                    ),
+                })
+                log.warning(
+                    "SQLite VACUUM skipped because filesystem free space could not be checked (%s).",
+                    type(exc).__name__,
+                )
+            else:
+                # SQLite VACUUM may need temporary space approaching twice the
+                # current database size. Keep an additional 64 MiB safety margin.
+                required_free_bytes = before_size * 2 + 64 * 1024 * 1024
+                result.update({
+                    "filesystem_free_bytes": filesystem_free_bytes,
+                    "vacuum_required_free_bytes": required_free_bytes,
+                })
+                if filesystem_free_bytes < required_free_bytes:
+                    result["compaction_reason"] = "insufficient_filesystem_space"
+                    log.warning(
+                        "SQLite VACUUM skipped: free space %.1f MiB is below the %.1f MiB safety requirement.",
+                        filesystem_free_bytes / (1024 * 1024),
+                        required_free_bytes / (1024 * 1024),
+                    )
+                else:
+                    db.execute("VACUUM")
+                    after_size = _file_size_or_zero(DATABASE_FILE)
+                    reclaimed = max(0, before_size - after_size)
+                    result.update({"compacted": True, "reclaimed_bytes": reclaimed})
+                    with _maintenance_state_lock:
+                        _maintenance_state.last_compaction_at = _utc_now_iso()
+                        _maintenance_state.last_compaction_reclaimed_bytes = reclaimed
+                    log.info(
+                        "SQLite compaction completed; reclaimed %.1f MiB.",
+                        reclaimed / (1024 * 1024),
+                    )
         else:
             result["compaction_reason"] = "below_configured_free_space_threshold"
             log.debug(
@@ -7902,12 +8657,12 @@ def get_image_asset_metadata(content_hash: str) -> dict:
         if asset is None:
             raise HTTPException(status_code=404, detail="Asset not found.")
         rows = db.execute(
-            """
+            f"""
             SELECT
                 io.id, io.document_id, d.filename, io.source_member,
                 io.block_index, io.text_start_offset, io.text_end_offset,
                 io.location, io.section, io.alt_text, io.caption,
-                io.context_text, io.association_method
+                {IMAGE_OCCURRENCE_CONTEXT_SELECT}, io.association_method
             FROM image_occurrences AS io
             JOIN documents AS d ON d.id = io.document_id
             JOIN image_assets AS ia ON ia.id = io.asset_id

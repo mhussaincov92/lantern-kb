@@ -194,6 +194,77 @@ class HTMLAndEPUBIngestionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "compression ratio"):
                 kb._safe_epub_member(archive, "META-INF/container.xml")
 
+
+    def test_epub_archive_preflight_rejects_duplicate_member_names(self):
+        source = self.root / "duplicate-member.epub"
+        with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:
+            book.writestr("mimetype", "application/epub+zip")
+            book.writestr("mimetype", "application/epub+zip")
+        with zipfile.ZipFile(source) as archive:
+            with self.assertRaisesRegex(ValueError, "duplicate member"):
+                kb._validate_epub_archive(archive)
+
+    def test_epub_archive_preflight_rejects_encrypted_members(self):
+        from types import SimpleNamespace
+
+        encrypted = SimpleNamespace(
+            filename="OPS/chapter.xhtml",
+            file_size=20,
+            compress_size=10,
+            flag_bits=0x1,
+        )
+        archive = SimpleNamespace(infolist=lambda: [encrypted])
+        with self.assertRaisesRegex(ValueError, "Encrypted EPUB"):
+            kb._validate_epub_archive(archive)
+
+    def test_epub_archive_preflight_rejects_unsafe_member_paths(self):
+        from types import SimpleNamespace
+
+        unsafe = SimpleNamespace(
+            filename="OPS/../outside.xhtml",
+            file_size=20,
+            compress_size=10,
+            flag_bits=0,
+        )
+        archive = SimpleNamespace(infolist=lambda: [unsafe])
+        with self.assertRaisesRegex(ValueError, "member path is unsafe"):
+            kb._validate_epub_archive(archive)
+
+    def test_epub_member_reader_checks_actual_read_size(self):
+        from types import SimpleNamespace
+
+        class OversizedStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def read(self, size):
+                return b"x" * size
+
+        member = SimpleNamespace(
+            filename="OPS/chapter.xhtml",
+            file_size=kb.EPUB_ARCHIVE_MAX_MEMBER_BYTES,
+            compress_size=kb.EPUB_ARCHIVE_MAX_MEMBER_BYTES,
+            flag_bits=0,
+        )
+        archive = SimpleNamespace(
+            getinfo=lambda name: member,
+            open=lambda info, mode: OversizedStream(),
+        )
+        with self.assertRaisesRegex(ValueError, "too large"):
+            kb._safe_epub_member(archive, "OPS/chapter.xhtml")
+
+    def test_epub_rejects_utf16_dtd_and_entity_declarations(self):
+        malicious_xml = (
+            '<!DOCTYPE container [<!ENTITY x "expanded">]>'
+            '<container><rootfiles/></container>'
+        ).encode("utf-16")
+
+        with self.assertRaisesRegex(ValueError, "DTD/entity"):
+            kb._parse_epub_xml(malicious_xml, "META-INF/container.xml")
+
     def test_epub_rejects_dtd_and_entity_declarations(self):
         source = self.root / "unsafe.epub"
         with zipfile.ZipFile(source, "w", compression=zipfile.ZIP_DEFLATED) as book:

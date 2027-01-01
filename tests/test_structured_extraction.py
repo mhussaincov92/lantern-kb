@@ -622,6 +622,64 @@ class StructuredExtractionTests(unittest.TestCase):
             "Already extracted text",
         )
 
+    def test_compact_image_metadata_round_trips_long_canonical_text_fields(self):
+        repeated = "A long source passage around the illustration. " * 12
+        image = extraction.ImageBlock(
+            alt_text="A detailed anatomical diagram " * 10,
+            caption="The complete caption preserves all its descriptive wording. " * 8,
+            ocr_text="Recognised labels and measurements " * 12,
+            location="EPUB chapter 4, figure 2",
+            section="A detailed chapter heading " * 8,
+            context_text=repeated,
+            source_member="OPS/images/figure.png",
+            section_path=("Chapter Four", "Detailed subsection"),
+        )
+        canonical = extraction._render_image_block(image, 3)
+        compact = extraction.compact_image_metadata(image, canonical)
+
+        for field in ("alt_text", "caption", "ocr_text", "context_text"):
+            self.assertNotIn(field, compact)
+            self.assertIn(f"{field}_range", compact)
+        self.assertEqual(
+            extraction.restore_compact_image(canonical, compact),
+            image,
+        )
+
+    def test_compact_image_keeps_noncanonical_pdf_page_context_inline(self):
+        context = "Native page context is retained exactly. " * 12
+        image = extraction.ImageBlock(
+            location="PDF page 7, image 2",
+            context_text=context,
+        )
+        canonical = extraction._render_image_block(image, 1)
+        self.assertNotIn("Nearby source text:", canonical)
+
+        compact = extraction.compact_image_metadata(image, canonical)
+
+        self.assertEqual(compact["context_text"], context)
+        self.assertNotIn("context_text_range", compact)
+        self.assertEqual(
+            extraction.restore_compact_image(canonical, compact),
+            image,
+        )
+
+    def test_compact_image_rejects_tampered_ranges(self):
+        image = extraction.ImageBlock(
+            caption="A long figure caption. " * 12,
+            location="EPUB chapter 2",
+        )
+        canonical = extraction._render_image_block(image, 1)
+        compact = extraction.compact_image_metadata(image, canonical)
+        compact["caption_range"] = [0, len(canonical) + 1]
+
+        with self.assertRaisesRegex(ValueError, "outside canonical text"):
+            extraction.restore_compact_image(canonical, compact)
+
+        compact = extraction.compact_image_metadata(image, canonical)
+        compact["caption_range"] = [0, 4]
+        with self.assertRaisesRegex(ValueError, "does not match its canonical label"):
+            extraction.restore_compact_image(canonical, compact)
+
     def test_result_contract_versions_and_source_hash_are_validated(self):
         with self.assertRaisesRegex(ValueError, "64-character SHA-256"):
             extraction.ExtractionResult(

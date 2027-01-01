@@ -99,6 +99,14 @@ class DocxArchiveSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Encrypted DOCX"):
             self.validate_members([member])
 
+    def test_duplicate_archive_member_names_are_rejected(self):
+        members = [
+            zip_member("word/document.xml", 100, 80),
+            zip_member("word/document.xml", 120, 90),
+        ]
+        with self.assertRaisesRegex(ValueError, "duplicate member"):
+            self.validate_members(members)
+
     def test_archive_preflight_runs_before_python_docx_parser(self):
         path = Path("blocked.docx")
         with patch.object(

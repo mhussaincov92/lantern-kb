@@ -1,0 +1,59 @@
+name: LanternKB quick checks
+
+on:
+  push:
+    branches:
+      - main
+      - feature/native-pipeline-adapters
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "tests/fixtures/**"
+  pull_request:
+    branches:
+      - main
+      - feature/native-pipeline-adapters
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "tests/fixtures/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lanternkb-quick-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick-tests:
+    name: Fast cross-platform checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Install core dependencies
+        run: uv sync
+
+      - name: Run fast contract and utility tests
+        run: |
+          uv run python -m unittest discover -s tests -p "test_adapter_registration_contracts.py" -v
+          uv run python -m unittest discover -s tests -p "test_adapter_response_contracts.py" -v
+          uv run python -m unittest discover -s tests -p "test_embedding_identity.py" -v
+          uv run python -m unittest discover -s tests -p "test_request_size_limit.py" -v
+          uv run python -m unittest discover -s tests -p "test_retrieval_fusion.py" -v
+          uv run python -m unittest discover -s tests -p "test_sqlite_storage_report.py" -v
+          uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v
+          uv run python -m unittest discover -s tests -p "test_acer_acceptance_probe.py" -v
+          uv run python -m unittest discover -s tests -p "test_ollama_acceptance_probe.py" -v
