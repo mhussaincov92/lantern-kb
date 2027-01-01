@@ -336,10 +336,10 @@ def run(document_count: int, work_dir: Path | None = None) -> dict:
             recovered = kb.import_documents()
         if recovered["failed_sources"] or recovered["indexing_failures"]:
             raise AssertionError(f"Chunk recovery failed after source deletion: {recovered}")
-        if recovered["backfilled_docs"] != document_count:
+        if recovered["backfilled_documents"] != document_count:
             raise AssertionError(
                 f"Expected {document_count} documents to be indexed from SQLite, "
-                f"got {recovered['backfilled_docs']}."
+                f"got {recovered['backfilled_documents']}."
             )
         with kb.database() as db:
             chunk_count = db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
