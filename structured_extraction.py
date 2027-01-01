@@ -14,7 +14,7 @@ import io
 import json
 import math
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from statistics import median
@@ -729,6 +729,107 @@ def _render_image_block(block: ImageBlock, number: int) -> str:
     if block.ocr_confidence is not None:
         lines.append(f"OCR confidence: {block.ocr_confidence:.3f}")
     return "\n".join(lines)
+
+
+_IMAGE_CANONICAL_TEXT_FIELDS = {
+    "alt_text": "Alternative text: ",
+    "caption": "Caption: ",
+    "section": "Section: ",
+    "context_text": "Nearby source text: ",
+    "ocr_text": "Recognised text (OCR): ",
+}
+
+
+def _image_field_span(
+    canonical_block: str,
+    prefix: str,
+    original_value: str,
+) -> tuple[int, int] | None:
+    """Find a field's exact trimmed value after its unambiguous image label."""
+    value = str(original_value)
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    marker = "\\n" + prefix
+    marker_start = canonical_block.find(marker)
+    if marker_start < 0:
+        if not canonical_block.startswith(prefix):
+            return None
+        value_start = len(prefix)
+    else:
+        value_start = marker_start + len(marker)
+    value_end = value_start + len(trimmed)
+    if canonical_block[value_start:value_end] != trimmed:
+        return None
+    return value_start, value_end
+
+
+def compact_image_metadata(
+    block: ImageBlock,
+    canonical_block: str,
+    *,
+    minimum_field_bytes: int = 128,
+) -> dict[str, object]:
+    """Store long image text once, using offsets into the canonical image block.
+
+    A field is compacted only when the serializer's labelled value can be
+    matched byte-for-byte (as Python characters) inside the canonical block.
+    PDF page context and any other unmatched values remain inline. This is a
+    preservation-first optimisation: inability to prove a range never drops
+    metadata.
+    """
+    if (
+        isinstance(minimum_field_bytes, bool)
+        or not isinstance(minimum_field_bytes, int)
+        or minimum_field_bytes < 0
+    ):
+        raise ValueError("minimum_field_bytes must be a non-negative integer")
+
+    payload: dict[str, object] = asdict(block)
+    for field, prefix in _IMAGE_CANONICAL_TEXT_FIELDS.items():
+        original_value = str(getattr(block, field) or "")
+        if len(original_value.encode("utf-8")) < minimum_field_bytes:
+            continue
+        span = _image_field_span(canonical_block, prefix, original_value)
+        if span is None:
+            continue
+        leading = original_value[:len(original_value) - len(original_value.lstrip())]
+        trailing = original_value[len(original_value.rstrip()):]
+        payload.pop(field, None)
+        payload[f"{field}_range"] = [span[0], span[1]]
+        if leading:
+            payload[f"{field}_leading_whitespace"] = leading
+        if trailing:
+            payload[f"{field}_trailing_whitespace"] = trailing
+    return payload
+
+
+def restore_compact_image(
+    canonical_block: str,
+    payload: dict[str, object],
+) -> ImageBlock:
+    """Rehydrate compact image text fields from their validated canonical ranges."""
+    restored = dict(payload)
+    for field in _IMAGE_CANONICAL_TEXT_FIELDS:
+        raw_span = restored.pop(f"{field}_range", None)
+        leading = restored.pop(f"{field}_leading_whitespace", "")
+        trailing = restored.pop(f"{field}_trailing_whitespace", "")
+        if raw_span is None:
+            continue
+        if (
+            not isinstance(raw_span, list)
+            or len(raw_span) != 2
+            or any(isinstance(value, bool) or not isinstance(value, int) for value in raw_span)
+        ):
+            raise ValueError(f"Compact image {field} range is malformed.")
+        start, end = raw_span
+        if start < 0 or end <= start or end > len(canonical_block):
+            raise ValueError(f"Compact image {field} range is outside canonical text.")
+        restored[field] = str(leading) + canonical_block[start:end] + str(trailing)
+
+    restored.pop("type", None)
+    restored.pop("storage_format", None)
+    return ImageBlock(**restored)
 
 
 def serialize_extraction_with_block_spans(
