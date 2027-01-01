@@ -48,6 +48,9 @@ jobs:
       - name: Run focused SQLite structural metadata tests
         run: uv run python -m unittest discover -s tests -p "test_sqlite_structural_metadata.py" -v
 
+      - name: Stress-test 1,000 EPUB imports and source-loss recovery
+        run: uv run python tools/storage_scalability_stress.py --documents 1000
+
       - name: Run focused row-aware chunking tests
         run: uv run python -m unittest discover -s tests -p "test_row_aware_chunking.py" -v
 
