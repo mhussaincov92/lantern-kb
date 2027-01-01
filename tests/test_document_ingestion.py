@@ -182,6 +182,34 @@ class DocumentIngestionTests(unittest.TestCase):
         self.assertIn(docx_text, stored["reference.docx"])
         self.assertIn('"Column 1"="Table content" | "Column 2"="also extracted"', stored["reference.docx"])
 
+    def test_malformed_sources_are_isolated_and_valid_text_still_imports(self):
+        (self.docs_dir / "broken.epub").write_bytes(b"not a ZIP archive")
+        (self.docs_dir / "broken.pdf").write_bytes(b"%PDF-1.7\\nnot a valid PDF body")
+        (self.docs_dir / "broken.docx").write_bytes(b"not an OOXML ZIP archive")
+        valid_text = (
+            "Valid text still imports when neighbouring files are damaged."
+            + "\\ufffd"
+        )
+        (self.docs_dir / "valid.txt").write_bytes(
+            b"Valid text still imports when neighbouring files are damaged.\\xff"
+        )
+
+        with (
+            patch.object(kb, "EMBEDDING_INDEXING_ENABLED", False),
+            patch.object(kb, "FILE_STABILITY_CHECK_SECONDS", 0),
+        ):
+            result = kb.import_documents()
+
+        self.assertEqual(result["new_documents"], 1)
+        self.assertEqual(result["failed_sources"], 3)
+        self.assertEqual(result["source_failures"], 3)
+        self.assertEqual(result["documents_in_database"], 1)
+        with kb.database() as db:
+            rows = db.execute("SELECT filename, extracted_text FROM documents").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["filename"], "valid.txt")
+        self.assertEqual(rows[0]["extracted_text"], valid_text)
+
     def test_multiple_document_roots_are_recursively_imported(self):
         second_root = self.root / "second-source"
         nested = second_root / "nested" / "reference"

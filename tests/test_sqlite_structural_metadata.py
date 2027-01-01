@@ -382,18 +382,22 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
         # First simulate a nearly full drive: the legacy block rows must remain
         # untouched and can be retried once free space is available.
         with patch.object(
+            kb, "AUTO_SCAN_ENABLED", False
+        ), patch.object(
             kb.shutil,
             "disk_usage",
             return_value=SimpleNamespace(total=100, used=99, free=1),
         ):
-            deferred = self.import_documents()
-        self.assertEqual(deferred["failed_sources"], 0)
+            deferred = kb._run_startup_structural_compaction()
+        self.assertEqual(deferred, (0, 1))
         self.assertEqual(
             self.source_record(path)["storage_format_version"],
             1,
         )
 
         with patch.object(
+            kb, "AUTO_SCAN_ENABLED", False
+        ), patch.object(
             kb.shutil,
             "disk_usage",
             return_value=SimpleNamespace(
@@ -402,8 +406,8 @@ class SQLiteStructuralMetadataTests(unittest.TestCase):
                 free=1_000_000_000,
             ),
         ):
-            result = self.import_documents()
-        self.assertEqual(result["failed_sources"], 0)
+            result = kb._run_startup_structural_compaction()
+        self.assertEqual(result, (1, 0))
         restored = self.source_record(path)
         self.assertEqual(restored["storage_format_version"], 2)
         self.assertEqual(restored["document_id"], document_id)

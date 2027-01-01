@@ -2492,10 +2492,6 @@ def extract_pdf(
     if reader_factory is None:
         from pypdf import PdfReader as reader_factory
 
-    reader = reader_factory(str(path))
-    if len(reader.pages) > max_pages:
-        raise ValueError(f"PDF exceeds the {max_pages:,}-page extraction limit.")
-
     try:
         from pypdf._page import PageObject
     except ImportError:  # pragma: no cover - supported pypdf versions expose this type
@@ -2535,6 +2531,19 @@ def extract_pdf(
         raise ValueError("PDF OCR max_page_pixels must be between 1000000 and 20000000.")
     if not isinstance(ocr_language, str) or not ocr_language.strip() or len(ocr_language) > 24:
         raise ValueError("PDF OCR language must be a non-empty short language code.")
+
+    reader = reader_factory(str(path))
+    try:
+        if len(reader.pages) > max_pages:
+            raise ValueError(f"PDF exceeds the {max_pages:,}-page extraction limit.")
+    except Exception:
+        close_reader = getattr(reader, "close", None)
+        if callable(close_reader):
+            try:
+                close_reader()
+            except Exception:
+                pass
+        raise
 
     layout_session = None
     if layout_adapter is not None:
@@ -2849,7 +2858,7 @@ def extract_pdf(
             # Native text, tables and optional OCR precede image resource occurrences.
             blocks.extend(page_image_blocks)
     finally:
-        for session in (ocr_session, layout_session):
+        for session in (ocr_session, layout_session, reader):
             close = getattr(session, "close", None)
             if callable(close):
                 try:

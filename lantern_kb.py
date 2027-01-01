@@ -2261,6 +2261,24 @@ async def app_lifespan(application: FastAPI):
             application.state.chat_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CHATS)
             application.state.chat_semaphore_loop = asyncio.get_running_loop()
             initialise_database()
+            try:
+                compacted_sources, deferred_sources = await asyncio.to_thread(
+                    _run_startup_structural_compaction
+                )
+                if compacted_sources or deferred_sources:
+                    log.info(
+                        "Startup structural migration: %d source record(s) compacted, %d deferred.",
+                        compacted_sources,
+                        deferred_sources,
+                    )
+            except Exception as exc:
+                # A failed migration must not prevent the API from starting.
+                # The old representation remains readable and the next import
+                # can safely retry the per-source transaction.
+                log.warning(
+                    "Startup structural migration was deferred (%s); existing records remain available.",
+                    type(exc).__name__,
+                )
             if RETRIEVAL_ENABLED and EMBEDDING_QUERY_ENABLED:
                 try:
                     rebuild_and_publish_cache(_current_embedding_identity())
@@ -3071,15 +3089,89 @@ def _extract_html_text(source: str) -> str:
     return content
 
 
+EPUB_ARCHIVE_MAX_MEMBERS = 10_000
+EPUB_ARCHIVE_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+EPUB_ARCHIVE_MAX_MEMBER_BYTES = 16 * 1024 * 1024
+EPUB_ARCHIVE_MAX_COMPRESSION_RATIO = 1_000
+
+
+def _validate_epub_archive(archive: zipfile.ZipFile) -> tuple[zipfile.ZipInfo, ...]:
+    """Reject ambiguous or resource-heavy EPUB ZIP structures before reading members."""
+    infos = tuple(archive.infolist())
+    if not infos or len(infos) > EPUB_ARCHIVE_MAX_MEMBERS:
+        raise ValueError(
+            f"EPUB archive must contain 1 to {EPUB_ARCHIVE_MAX_MEMBERS:,} members"
+        )
+
+    seen_names: set[str] = set()
+    total_uncompressed = 0
+    for info in infos:
+        name = info.filename
+        if (
+            not isinstance(name, str)
+            or not name
+            or "\x00" in name
+            or "\\" in name
+        ):
+            raise ValueError("EPUB archive contains an invalid member path")
+        normalized_name = name[:-1] if name.endswith("/") else name
+        if (
+            not normalized_name
+            or normalized_name.startswith("/")
+            or re.match(r"^[A-Za-z]:", normalized_name)
+            or any(part in {"", ".", ".."} for part in normalized_name.split("/"))
+        ):
+            raise ValueError(f"EPUB archive member path is unsafe: {name}")
+        if normalized_name in seen_names:
+            raise ValueError(f"EPUB archive contains a duplicate member: {name}")
+        seen_names.add(normalized_name)
+
+        if info.flag_bits & 0x1:
+            raise ValueError(f"Encrypted EPUB archive member is not supported: {name}")
+        if info.file_size < 0 or info.compress_size < 0:
+            raise ValueError(f"EPUB archive member has invalid sizes: {name}")
+        if info.file_size > EPUB_ARCHIVE_MAX_MEMBER_BYTES:
+            raise ValueError(f"EPUB member is too large: {name}")
+        if info.file_size > 0 and info.compress_size == 0:
+            raise ValueError(f"Invalid compressed EPUB member: {name}")
+        if (
+            info.compress_size > 0
+            and info.file_size / info.compress_size > EPUB_ARCHIVE_MAX_COMPRESSION_RATIO
+        ):
+            raise ValueError(f"Suspicious compression ratio in EPUB member: {name}")
+
+        total_uncompressed += info.file_size
+        if total_uncompressed > EPUB_ARCHIVE_MAX_TOTAL_BYTES:
+            raise ValueError("EPUB archive exceeds the 128 MiB uncompressed import limit")
+
+    return infos
+
+
 def _safe_epub_member(archive: zipfile.ZipFile, member: str) -> bytes:
     info = archive.getinfo(member)
-    if info.file_size > 16 * 1024 * 1024:
+    if info.flag_bits & 0x1:
+        raise ValueError(f"Encrypted EPUB archive member is not supported: {member}")
+    if info.file_size < 0 or info.compress_size < 0:
+        raise ValueError(f"EPUB archive member has invalid sizes: {member}")
+    if info.file_size > EPUB_ARCHIVE_MAX_MEMBER_BYTES:
         raise ValueError(f"EPUB member is too large: {member}")
     if info.file_size > 0 and info.compress_size == 0:
         raise ValueError(f"Invalid compressed EPUB member: {member}")
-    if info.compress_size and info.file_size / info.compress_size > 1000:
+    if (
+        info.compress_size
+        and info.file_size / info.compress_size > EPUB_ARCHIVE_MAX_COMPRESSION_RATIO
+    ):
         raise ValueError(f"Suspicious compression ratio in EPUB member: {member}")
-    return archive.read(info)
+
+    # Read through ZipExtFile under a hard cap rather than trusting only the
+    # central-directory size. Reading to EOF also makes zipfile verify the CRC.
+    with archive.open(info, "r") as member_stream:
+        data = member_stream.read(EPUB_ARCHIVE_MAX_MEMBER_BYTES + 1)
+    if len(data) > EPUB_ARCHIVE_MAX_MEMBER_BYTES:
+        raise ValueError(f"EPUB member is too large: {member}")
+    if len(data) != info.file_size:
+        raise ValueError(f"EPUB member size does not match its archive metadata: {member}")
+    return data
 
 
 def _parse_epub_xml(data: bytes, member: str):
@@ -3098,9 +3190,7 @@ def _xml_local_name(tag: str) -> str:
 def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
     """Extract EPUB spine text and keep each embedded image beside its chapter context."""
     with zipfile.ZipFile(path) as archive:
-        infos = archive.infolist()
-        if len(infos) > 10000 or sum(info.file_size for info in infos) > 128 * 1024 * 1024:
-            raise ValueError("EPUB archive exceeds safe import limits")
+        infos = _validate_epub_archive(archive)
         names = {info.filename for info in infos}
         if "META-INF/container.xml" not in names:
             raise ValueError("EPUB is missing META-INF/container.xml")
@@ -3124,6 +3214,7 @@ def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
 
         metadata: list[str] = []
         manifest: dict[str, str] = {}
+        manifest_ids: set[str] = set()
         spine: list[str] = []
         for node in package.iter():
             local = _xml_local_name(node.tag)
@@ -3132,10 +3223,17 @@ def _extract_epub_result(path: Path) -> structured_extraction.ExtractionResult:
                 value = " ".join(node.text.split())
                 if f"{label}: {value}" not in metadata:
                     metadata.append(f"{label}: {value}")
-            elif local == "item" and node.attrib.get("id") and node.attrib.get("href"):
-                media_type = node.attrib.get("media-type", "").lower()
-                if media_type in {"application/xhtml+xml", "text/html"}:
-                    manifest[node.attrib["id"]] = node.attrib["href"]
+            elif local == "item":
+                item_id = node.attrib.get("id", "")
+                if item_id:
+                    if item_id in manifest_ids:
+                        raise ValueError(f"EPUB manifest contains a duplicate item ID: {item_id}")
+                    manifest_ids.add(item_id)
+                href = node.attrib.get("href", "")
+                if item_id and href:
+                    media_type = node.attrib.get("media-type", "").lower()
+                    if media_type in {"application/xhtml+xml", "text/html"}:
+                        manifest[item_id] = href
             elif local == "itemref" and node.attrib.get("idref"):
                 spine.append(node.attrib["idref"])
 
@@ -3491,6 +3589,10 @@ def extraction_profile_fingerprint(source_extension: str | None = None) -> str:
         "docx_archive_max_total_bytes": DOCX_ARCHIVE_MAX_TOTAL_BYTES,
         "docx_archive_max_member_bytes": DOCX_ARCHIVE_MAX_MEMBER_BYTES,
         "docx_archive_max_compression_ratio": DOCX_ARCHIVE_MAX_COMPRESSION_RATIO,
+        "epub_archive_max_members": EPUB_ARCHIVE_MAX_MEMBERS,
+        "epub_archive_max_total_bytes": EPUB_ARCHIVE_MAX_TOTAL_BYTES,
+        "epub_archive_max_member_bytes": EPUB_ARCHIVE_MAX_MEMBER_BYTES,
+        "epub_archive_max_compression_ratio": EPUB_ARCHIVE_MAX_COMPRESSION_RATIO,
         "image_extensions": sorted(IMAGE_EXTS),
         "max_image_asset_bytes": MAX_IMAGE_ASSET_BYTES,
         "max_total_image_bytes_per_document": MAX_TOTAL_IMAGE_BYTES_PER_DOCUMENT,
@@ -3768,6 +3870,15 @@ def _compact_legacy_structural_records(db: sqlite3.Connection) -> tuple[int, int
             skipped,
         )
     return compacted, skipped
+
+
+def _run_startup_structural_compaction() -> tuple[int, int]:
+    """Run the idempotent legacy-structure migration while startup owns the DB lock."""
+    db = connect_db(read_only=False)
+    try:
+        return _compact_legacy_structural_records(db)
+    finally:
+        db.close()
 
 
 def _store_structural_extraction(
