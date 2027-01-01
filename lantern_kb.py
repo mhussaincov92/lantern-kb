@@ -3179,14 +3179,13 @@ def _parse_epub_xml(data: bytes, member: str):
     # the original bytes and the declared XML byte encoding: raw ASCII scans
     # alone miss UTF-16/UTF-32 documents containing encoded declaration text.
     upper = data.upper()
-    encoded_declaration = False
-    if data.startswith((b"\\x00\\x00\\xfe\\xff",)) or data[:4] == b"\\x00\\x00\\x00<":
+    if data.startswith(b"\x00\x00\xfe\xff") or data[:4] == b"\x00\x00\x00<":
         encoding = "utf-32-be"
-    elif data.startswith((b"\\xff\\xfe\\x00\\x00",)) or data[:4] == b"<\\x00\\x00\\x00":
+    elif data.startswith(b"\xff\xfe\x00\x00") or data[:4] == b"<\x00\x00\x00":
         encoding = "utf-32-le"
-    elif data.startswith(b"\\xfe\\xff") or data[:4] == b"\\x00<\\x00?":
+    elif data.startswith(b"\xfe\xff") or data[:4] == b"\x00<\x00?":
         encoding = "utf-16-be"
-    elif data.startswith(b"\\xff\\xfe") or data[:4] == b"<\\x00?\\x00":
+    elif data.startswith(b"\xff\xfe") or data[:4] == b"<\x00?\x00":
         encoding = "utf-16-le"
     else:
         encoding = "utf-8"
@@ -3195,7 +3194,7 @@ def _parse_epub_xml(data: bytes, member: str):
         encoded_declaration = "<!DOCTYPE" in decoded_upper or "<!ENTITY" in decoded_upper
     except (LookupError, UnicodeError):
         # ElementTree will provide the definitive malformed-encoding error.
-        pass
+        encoded_declaration = False
     if (
         b"<!DOCTYPE" in upper
         or b"<!ENTITY" in upper
