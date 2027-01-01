@@ -4,6 +4,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +20,7 @@ class SQLiteStorageReportTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.database_path = Path(self.temporary.name) / "storage-report.sqlite3"
-        with sqlite3.connect(self.database_path) as db:
+        with closing(sqlite3.connect(self.database_path)) as db:
             db.executescript(
                 """
                 CREATE TABLE documents (id INTEGER PRIMARY KEY, extracted_text TEXT NOT NULL);
@@ -39,6 +40,7 @@ class SQLiteStorageReportTests(unittest.TestCase):
                 INSERT INTO chunks(embedding, chunk_context) VALUES (X'010203', 'chunk context');
                 """
             )
+            db.commit()
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -65,7 +67,7 @@ class SQLiteStorageReportTests(unittest.TestCase):
         self.assertEqual(tables["source_blocks"]["row_count"], 2)
         self.assertEqual(self.database_path.stat().st_mtime_ns, original_mtime)
 
-        with sqlite3.connect(self.database_path) as db:
+        with closing(sqlite3.connect(self.database_path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
 
@@ -88,7 +90,7 @@ class SQLiteStorageReportTests(unittest.TestCase):
 
     def test_wal_snapshot_can_be_read_without_mutating_the_database(self):
         wal_path = Path(str(self.database_path) + "-wal")
-        with sqlite3.connect(self.database_path) as writer:
+        with closing(sqlite3.connect(self.database_path)) as writer:
             writer.execute("PRAGMA journal_mode=WAL")
             writer.execute("INSERT INTO documents(extracted_text) VALUES ('wal-only row')")
             writer.commit()
