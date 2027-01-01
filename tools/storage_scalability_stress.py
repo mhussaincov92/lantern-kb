@@ -406,11 +406,20 @@ def run(
         ]
         if len(retained_image_blocks) != 2:
             raise AssertionError("Image block metadata was not retained after source deletion.")
-        if not all(
-            "Book 0000 chapter one paragraph 01" in image.get("context_text", "")
+        retained_contexts = [
+            image.get("context_text", "")
             for image in retained_image_blocks
+        ]
+        if not any(
+            "Book 0000 chapter one paragraph 01" in context
+            for context in retained_contexts
         ):
-            raise AssertionError("Long image context could not be reconstructed from canonical text.")
+            raise AssertionError("First-chapter image context could not be reconstructed.")
+        if not any(
+            "Book 0000 chapter two paragraph 01" in context
+            for context in retained_contexts
+        ):
+            raise AssertionError("Second-chapter image context could not be reconstructed.")
 
         retained_asset = kb.load_image_asset(digest)
         if retained_asset is None or retained_asset["data"] != PNG_BYTES:
