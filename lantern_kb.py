@@ -4618,7 +4618,7 @@ def _source_table_chunk_descriptors(
             if not isinstance(payload, dict):
                 raise ValueError("Stored table block must be a JSON object.")
             table_number_match = re.match(r"^\[TABLE\s+(\d+):", canonical_block)
-            if payload.get("storage_format") == STRUCTURAL_BLOCK_STORAGE_FORMAT_VERSION:
+            if payload.get("storage_format") in SUPPORTED_COMPACT_STRUCTURAL_FORMAT_VERSIONS:
                 if table_number_match is None:
                     raise ValueError("Canonical table marker is missing.")
                 table = structured_extraction.restore_compact_table(
